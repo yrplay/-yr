@@ -9,8 +9,10 @@ import {
   CANONICAL_HIJRI_MONTHS,
   calculateSubscriptionStats,
   deduplicateSubscriptionsByCycle,
+  isExplicitCustomCycleSpan,
   normalizeHijriCycleLabel,
-  parseHijriCycle
+  parseHijriCycle,
+  resolveTrackSubscriptionFee
 } from '../services/subscriptionMath';
 import { getHijriParts } from '../utils/hijriDate';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
@@ -34,15 +36,46 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const activeHijriYear = currentHijriParts.year >= 1448 ? currentHijriParts.year : 1448;
   const activeHijriMonthIndex =
     currentHijriParts.month >= 1 && currentHijriParts.month <= 12 ? currentHijriParts.month : 6;
+  const todayHijriDay = currentHijriParts.day;
   const defaultActiveCycle = `${CANONICAL_HIJRI_MONTHS[activeHijriMonthIndex - 1]} ${activeHijriYear}هـ`;
 
+  const knownCustomCycles = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const pushCycle = (raw?: string | null) => {
+      const cleaned = (raw || '').trim();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      list.push(cleaned);
+    };
+
+    (tracks || []).forEach(t => {
+      if (t.isArchived) return;
+      pushCycle(t.subscriptionFee?.customCycleSpan);
+      pushCycle(t.subscriptionFee?.autoPricing?.customCycleSpan);
+    });
+
+    (studentSubscriptions || []).forEach(sub => {
+      if (!sub?.cycleMonth || (sub.id && LEGACY_SEED_SUBSCRIPTION_IDS.has(sub.id))) return;
+      if (isExplicitCustomCycleSpan(sub.cycleMonth)) {
+        pushCycle(sub.cycleMonth);
+      }
+    });
+
+    return list;
+  }, [tracks, studentSubscriptions]);
+
   const currentCycle = useMemo(() => {
-    const parsed = parseHijriCycle(settings?.currentHijriMonth, activeHijriYear);
+    const rawSetting = (settings?.currentHijriMonth || '').trim();
+    if (rawSetting && (knownCustomCycles.includes(rawSetting) || isExplicitCustomCycleSpan(rawSetting))) {
+      return rawSetting;
+    }
+    const parsed = parseHijriCycle(rawSetting, activeHijriYear);
     if (parsed && parsed.hijriYear === activeHijriYear) {
       return parsed.canonicalLabel;
     }
     return defaultActiveCycle;
-  }, [settings?.currentHijriMonth, activeHijriYear, defaultActiveCycle]);
+  }, [settings?.currentHijriMonth, activeHijriYear, defaultActiveCycle, knownCustomCycles]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
@@ -66,7 +99,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   // فلتر دورة التحصيل بحسب الأشهر (يبدأ افتراضياً بالشهر الهجري الحالي النشط)
   const [selectedCycleFilter, setSelectedCycleFilter] = useState<string>(() => currentCycle);
 
-  // قائمة دورات الأشهر المتاحة للاختيار مرتبة ترتيباً هجرياً صارماً من محرم (1) إلى ذو الحجة (12)
+  // قائمة دورات الأشهر المتاحة للاختيار مرتبة ترتيباً هجرياً صارماً من محرم (1) إلى ذو الحجة (12) + الدورات المخصصة لمنتصف الشهر
   const availableCycles = useMemo(() => {
     const cycleMap = new Map<string, { hijriYear: number; monthIndex: number; label: string }>();
 
@@ -123,17 +156,33 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       }
     }
 
-    return Array.from(cycleMap.values())
+    const baseMonths = Array.from(cycleMap.values())
       .sort((a, b) => a.hijriYear - b.hijriYear || a.monthIndex - b.monthIndex)
       .map(entry => entry.label);
-  }, [activeHijriYear, currentCycle, studentSubscriptions, students]);
+
+    // 4. إضافة الدورات المخصصة لمنتصف الشهر المعرّفة في المسارات أو السجلات المحفوظة
+    const seenLabels = new Set(baseMonths);
+    const customList: string[] = [];
+    knownCustomCycles.forEach(label => {
+      if (!seenLabels.has(label)) {
+        seenLabels.add(label);
+        customList.push(label);
+      }
+    });
+    if (currentCycle && !seenLabels.has(currentCycle)) {
+      customList.push(currentCycle);
+    }
+
+    return [...baseMonths, ...customList];
+  }, [activeHijriYear, currentCycle, studentSubscriptions, students, knownCustomCycles]);
 
   const getStudentSubscriptions = (studentId: string, cycleFilter = selectedCycleFilter) =>
     deduplicateSubscriptionsByCycle(
       (studentSubscriptions || []).filter(subscription => subscription.studentId === studentId),
       currentCycle,
       cycleFilter,
-      activeHijriYear
+      activeHijriYear,
+      knownCustomCycles
     );
 
   // قفل أمني: حصر قسم الاشتراكات والمالية على الإدارة العليا أو من يملك صلاحية إدارة المالية
@@ -161,8 +210,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     return tracks.find(t => t.id === selectedTrackId) || null;
   }, [tracks, selectedTrackId]);
 
-  // رسم الاشتراك المعتمد للمسار النشط أو العام
-  const effectiveFee = activeTrack?.subscriptionFee?.amount ?? defaultFee;
+  // رسم الاشتراك المعتمد للمسار النشط أو العام (مع التسعير التلقائي الحي بحسب اليوم الهجري)
+  const resolvedActiveTrackFee = useMemo(
+    () => (activeTrack ? resolveTrackSubscriptionFee(activeTrack, todayHijriDay, defaultFee) : null),
+    [activeTrack, todayHijriDay, defaultFee]
+  );
+  const effectiveFee = resolvedActiveTrackFee?.amount ?? defaultFee;
 
   // الطالبات الخاضعات للعرض المالي (معزولة بالمسار عند تحديده، أو كافة الطالبات)
   const scopedStudents = useMemo(() => {
@@ -200,15 +253,31 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     );
   }, [allStudents, searchQuery]);
 
+  const resolveStudentDefaultFee = (st: { id: string; trackId?: string; circleId?: string }) => {
+    const circle = circles.find(c => c.id === st.circleId);
+    const stTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId));
+    return resolveTrackSubscriptionFee(stTrack, todayHijriDay, effectiveFee).amount;
+  };
+
   // الإحصاءات المالية المباشرة للطالبات النشطات دائماً في العدادات الأساسية (أو للتبويب المعروض)
   const activeStats = useMemo(
-    () => calculateSubscriptionStats(activeScopedStudents, studentSubscriptions || [], currentCycle, selectedCycleFilter, effectiveFee),
-    [activeScopedStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle]
+    () =>
+      calculateSubscriptionStats(activeScopedStudents, studentSubscriptions || [], currentCycle, selectedCycleFilter, effectiveFee, {
+        getStudentDefaultFee: resolveStudentDefaultFee,
+        knownCustomCycles,
+        fallbackHijriYear: activeHijriYear
+      }),
+    [activeScopedStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear]
   );
 
   const displayedTabStats = useMemo(
-    () => calculateSubscriptionStats(allStudents, studentSubscriptions || [], currentCycle, selectedCycleFilter, effectiveFee),
-    [allStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle]
+    () =>
+      calculateSubscriptionStats(allStudents, studentSubscriptions || [], currentCycle, selectedCycleFilter, effectiveFee, {
+        getStudentDefaultFee: resolveStudentDefaultFee,
+        knownCustomCycles,
+        fallbackHijriYear: activeHijriYear
+      }),
+    [allStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear]
   );
 
   // العدادات العلوية تعرض إحصاءات الاشتراكات النشطة افتراضياً (وعند فتح تبويب المؤرشفة تعرض إحصاءات المؤرشفة)
@@ -224,35 +293,46 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         return stTrackId === t.id;
       });
       const trackStudents = deduplicateStudentsByName(rawTrackStudents);
-      const fee = t.subscriptionFee?.amount ?? defaultFee;
+      const feeInfo = resolveTrackSubscriptionFee(t, todayHijriDay, defaultFee);
+      const fee = feeInfo.amount;
       const trackStats = calculateSubscriptionStats(
         trackStudents,
         studentSubscriptions || [],
         currentCycle,
         selectedCycleFilter,
-        fee
+        fee,
+        { knownCustomCycles, fallbackHijriYear: activeHijriYear }
       );
       return {
         track: t,
         studentsCount: trackStudents.length,
         fee,
+        feeInfo,
         stats: trackStats
       };
     });
-  }, [tracks, students, circles, studentSubscriptions, currentCycle, selectedCycleFilter, defaultFee]);
+  }, [tracks, students, circles, studentSubscriptions, currentCycle, selectedCycleFilter, defaultFee, todayHijriDay, knownCustomCycles, activeHijriYear]);
+
+  const normalizeSelectedOrCustomCycle = (raw: string | undefined | null): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return currentCycle;
+    if (knownCustomCycles.includes(trimmed) || isExplicitCustomCycleSpan(trimmed)) return trimmed;
+    return normalizeHijriCycleLabel(trimmed, activeHijriYear) || currentCycle;
+  };
 
   const handleOpenPayment = (studentId: string) => {
     const student = students.find(s => s.id === studentId);
-    const assignedTrackId = student?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
+    const circle = circles.find(c => c.id === student?.circleId);
+    const assignedTrackId = student?.trackId || circle?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
     const targetTrack = tracks.find(t => t.id === assignedTrackId);
-    const studentFee = targetTrack?.subscriptionFee?.amount ?? effectiveFee;
+    const studentFee = resolveTrackSubscriptionFee(targetTrack, todayHijriDay, effectiveFee).amount;
 
     // جلب سجل الاشتراك المعروض حالياً للطالبة لضمان التطابق الكامل مع الجدول
     const existing = getStudentSubscriptions(studentId, selectedCycleFilter)[0];
     const writeCycle =
       selectedCycleFilter === 'all'
-        ? (existing?.cycleMonth ? normalizeHijriCycleLabel(existing.cycleMonth, activeHijriYear) : currentCycle)
-        : normalizeHijriCycleLabel(selectedCycleFilter, activeHijriYear);
+        ? (existing?.cycleMonth ? normalizeSelectedOrCustomCycle(existing.cycleMonth) : currentCycle)
+        : normalizeSelectedOrCustomCycle(selectedCycleFilter);
 
     if (existing) {
       const req = existing.requiredAmount ?? studentFee;
@@ -272,7 +352,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         ...existing,
         studentId,
         trackId: existing.trackId || assignedTrackId,
-        cycleMonth: normalizeHijriCycleLabel(existing.cycleMonth || writeCycle, activeHijriYear),
+        cycleMonth: normalizeSelectedOrCustomCycle(existing.cycleMonth || writeCycle),
         requiredAmount: req,
         paidAmount: resolvedStatus === 'exempt' ? 0 : paid,
         status: resolvedStatus,
@@ -299,9 +379,8 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const handleSavePayment = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!selectedSub || !selectedSub.studentId) return;
-    const normalizedSubCycle = normalizeHijriCycleLabel(
-      selectedSub.cycleMonth || (selectedCycleFilter === 'all' ? currentCycle : selectedCycleFilter),
-      activeHijriYear
+    const normalizedSubCycle = normalizeSelectedOrCustomCycle(
+      selectedSub.cycleMonth || (selectedCycleFilter === 'all' ? currentCycle : selectedCycleFilter)
     );
     await saveStudentSubscription({
       ...selectedSub,
@@ -311,11 +390,43 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     setSelectedSub(null);
   };
 
+  // توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط مع الحفاظ على أي مستحقات مسجلة مسبقاً دون تغيير
+  const handleGenerateMissingCycleDues = async () => {
+    setIsSavingFeeSettings(true);
+    try {
+      const targetCycle = normalizeSelectedOrCustomCycle(
+        editingCycle || (selectedCycleFilter === 'all' ? currentCycle : selectedCycleFilter)
+      );
+      for (const st of activeScopedStudents) {
+        const existing = getStudentSubscriptions(st.id, targetCycle)[0];
+        if (existing) continue;
+        const circle = circles.find(c => c.id === st.circleId);
+        const stTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId));
+        const feeInfo = resolveTrackSubscriptionFee(stTrack, todayHijriDay, Number(editingDefaultFee) || defaultFee);
+        await saveStudentSubscription({
+          studentId: st.id,
+          trackId: stTrack?.id || st.trackId || 'general',
+          cycleMonth: targetCycle,
+          requiredAmount: feeInfo.amount,
+          paidAmount: 0,
+          status: 'pending',
+          notes: feeInfo.isAutoPricingActive ? `تسعير تلقائي (${feeInfo.label})` : ''
+        });
+      }
+      setSelectedCycleFilter(targetCycle);
+      setShowFeeSettingsModal(false);
+    } catch (err) {
+      console.error('Error generating cycle dues:', err);
+    } finally {
+      setIsSavingFeeSettings(false);
+    }
+  };
+
   // حفظ وتحديث الرسوم العامة ودورة التحصيل
   const handleSaveFeeSettings = async () => {
     setIsSavingFeeSettings(true);
     try {
-      const normalizedCycle = normalizeHijriCycleLabel(editingCycle, activeHijriYear) || defaultActiveCycle;
+      const normalizedCycle = normalizeSelectedOrCustomCycle(editingCycle) || defaultActiveCycle;
       await updateSettings({
         defaultSubscriptionFee: Number(editingDefaultFee) || 150,
         currentHijriMonth: normalizedCycle,
@@ -323,29 +434,40 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       });
       setSelectedCycleFilter(normalizedCycle);
 
-      // إذا طلبت الإدارة تطبيق الرسم الجديد على الطالبات النشطات فقط (حفاظاً على السجلات التاريخية للمؤرشفات)
+      // إذا طلبت الإدارة تطبيق الرسم الجديد على الطالبات النشطات فقط (حفاظاً على السجلات التاريخية والمستحقات المسجلة مسبقاً)
       if (applyToExisting && activeScopedStudents.length > 0) {
         for (const st of activeScopedStudents) {
           const existing = getStudentSubscriptions(st.id, normalizedCycle)[0];
-          const newFee = Number(editingDefaultFee) || 150;
+          const circle = circles.find(c => c.id === st.circleId);
+          const stTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId));
+          const fallbackNewFee = Number(editingDefaultFee) || 150;
+          const resolvedFeeInfo = resolveTrackSubscriptionFee(stTrack, todayHijriDay, fallbackNewFee);
+          const newFee = stTrack?.subscriptionFee?.autoPricing?.enabled ? resolvedFeeInfo.amount : fallbackNewFee;
+
           if (existing) {
-            if (existing.status !== 'exempt') {
-              const paid = existing.paidAmount || 0;
-              const newStatus = paid >= newFee ? 'paid' : paid > 0 ? 'partial' : 'pending';
+            const hasRecordedDues =
+              existing.status === 'exempt' ||
+              existing.status === 'paid' ||
+              existing.status === 'partial' ||
+              existing.status === 'overdue' ||
+              (existing.paidAmount ?? 0) > 0 ||
+              Boolean(existing.receiptNumber?.trim());
+            if (!hasRecordedDues) {
               await saveStudentSubscription({
                 ...existing,
                 requiredAmount: newFee,
-                status: newStatus
+                status: 'pending'
               });
             }
           } else {
             await saveStudentSubscription({
               studentId: st.id,
-              trackId: st.trackId || 'general',
+              trackId: stTrack?.id || st.trackId || 'general',
               cycleMonth: normalizedCycle,
               requiredAmount: newFee,
               paidAmount: 0,
-              status: 'pending'
+              status: 'pending',
+              notes: resolvedFeeInfo.isAutoPricingActive ? `تسعير تلقائي (${resolvedFeeInfo.label})` : ''
             });
           }
         }
@@ -374,12 +496,19 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               {activeTrack ? `سجل اشتراكات ${activeTrack.name}` : 'الاشتراكات والمالية العامة (كافة المسارات)'}
             </h1>
           </div>
-          <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-            {activeTrack 
-              ? `إدارة وتحصيل اشتراكات الطالبات المسجلات حصراً في ${activeTrack.name} (الرسم المقرر: ${effectiveFee} ${currency})`
-              : 'سجل تحصيل ومتابعة رسوم واشتراكات طالبات المقرأة مباشرة مع إصدار وتوثيق سندات السداد لكافة المسارات'
-            }
-          </p>
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              {activeTrack 
+                ? `إدارة وتحصيل اشتراكات الطالبات المسجلات حصراً في ${activeTrack.name} (الرسم المقرر: ${effectiveFee} ${currency})`
+                : 'سجل تحصيل ومتابعة رسوم واشتراكات طالبات المقرأة مباشرة مع إصدار وتوثيق سندات السداد لكافة المسارات'
+              }
+            </p>
+            {resolvedActiveTrackFee?.isAutoPricingActive && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold">
+                {resolvedActiveTrackFee.statusBadge}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* القسم الأيمن في الترويسة: أزرار الإجراءات الأيقونية جنباً إلى جنب وفلتر دورة التحصيل */}
@@ -509,7 +638,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {trackLedgers.map(({ track: t, studentsCount, fee, stats: tStats }) => {
+            {trackLedgers.map(({ track: t, studentsCount, fee, feeInfo, stats: tStats }) => {
               const collectionRate = tStats.totalExpected > 0
                 ? Math.min(100, Math.round((tStats.totalCollected / tStats.totalExpected) * 100))
                 : 0;
@@ -531,6 +660,11 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                         <span className="text-[11px] text-stone-500 block">
                           الرسم: <strong className="text-stone-800 dark:text-stone-200">{fee} {currency}</strong> ({t.subscriptionFee?.period === 'term' ? 'فصلياً' : 'شهرياً'})
                         </span>
+                        {feeInfo.isAutoPricingActive && (
+                          <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-lg bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
+                            {feeInfo.statusBadge}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -719,8 +853,8 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <tbody className="divide-y divide-stone-100 dark:divide-stone-800 text-stone-700 dark:text-stone-200">
               {filteredStudents.map((st, idx) => {
                 const circle = circles.find(c => c.id === st.circleId);
-                const studentTrack = tracks.find(t => t.id === st.trackId) || tracks[0];
-                const studentTrackFee = studentTrack?.subscriptionFee?.amount ?? effectiveFee;
+                const studentTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId)) || tracks[0];
+                const studentTrackFee = resolveTrackSubscriptionFee(studentTrack, todayHijriDay, effectiveFee).amount;
                 const sub = getStudentSubscriptions(st.id)[0];
 
                 const isExempt = Boolean(sub && (sub.status === 'exempt' || sub.paymentMethod === 'exempt'));
@@ -1191,7 +1325,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   اسم دورة التحصيل الحالية
                 </label>
                 <select
-                  value={normalizeHijriCycleLabel(editingCycle, activeHijriYear) || defaultActiveCycle}
+                  value={normalizeSelectedOrCustomCycle(editingCycle)}
                   onChange={e => setEditingCycle(e.target.value)}
                   className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2.5 text-xs font-bold text-stone-800 dark:text-stone-100 outline-hidden focus:border-[#8E5364] cursor-pointer"
                 >
@@ -1203,6 +1337,11 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       </option>
                     );
                   })}
+                  {knownCustomCycles.map(customOption => (
+                    <option key={customOption} value={customOption} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
+                      {customOption}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1218,7 +1357,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 />
               </div>
 
-              <div className="p-3 bg-[#FAF7F5] dark:bg-stone-800/60 rounded-2xl border border-[#E2D5CC] dark:border-stone-700/60">
+              <div className="p-3 bg-[#FAF7F5] dark:bg-stone-800/60 rounded-2xl border border-[#E2D5CC] dark:border-stone-700/60 space-y-2.5">
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1228,13 +1367,22 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   />
                   <div>
                     <span className="text-[11px] text-stone-800 dark:text-stone-200 font-bold block">
-                      تطبيق الرسم الجديد فوراً على سجلات الطالبات النشطات ({activeScopedStudents.length} طالبة)
+                      تطبيق الرسم الجديد فوراً على الطالبات غير المسدّدات ({activeScopedStudents.length} طالبة)
                     </span>
                     <span className="text-[10px] text-stone-500 block mt-0.5 leading-relaxed">
-                      عند التفعيل، سيتم تحديث المبلغ المطلوب في كشف الطالبات النشطات غير المعفيات تلقائياً بالقيمة الجديدة ({editingDefaultFee} {editingCurrency}) دون المساس بالسجلات المؤرشفة.
+                      يُطبّق تلقائياً التسعير النشط لكل مسار ويحافظ على أي مستحقات أو مدفوعات مسجلة مسبقاً دون تغيير.
                     </span>
                   </div>
                 </label>
+
+                <button
+                  type="button"
+                  disabled={isSavingFeeSettings}
+                  onClick={handleGenerateMissingCycleDues}
+                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                >
+                  توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط
+                </button>
               </div>
             </div>
 
@@ -1243,7 +1391,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 type="button"
                 disabled={isSavingFeeSettings}
                 onClick={handleSaveFeeSettings}
-                className="flex-1 py-2.5 bg-[#8E5364] hover:bg-[#744251] text-white rounded-xl text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                className="flex-1 py-2.5 bg-theme-primary hover:bg-theme-primary-hover text-white rounded-xl text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>{isSavingFeeSettings ? 'جاري الحفظ والتطبيق...' : 'حفظ واعتماد التعديلات'}</span>

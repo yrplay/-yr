@@ -1,4 +1,5 @@
-import type { StudentSubscription } from '../types';
+import type { StudentSubscription, Track, TrackAutoPricingConfig } from '../types';
+import { getHijriParts } from '../utils/hijriDate';
 
 export const CANONICAL_HIJRI_MONTHS = [
   'محرم',
@@ -15,8 +16,123 @@ export const CANONICAL_HIJRI_MONTHS = [
   'ذو الحجة'
 ] as const;
 
+export const DEFAULT_TRACK_AUTO_PRICING: TrackAutoPricingConfig = {
+  enabled: false,
+  earlyRegistration: { startDay: 1, endDay: 9, price: 50 },
+  generalRegistration: { startDay: 10, endDay: 13, price: 60 },
+  customCycleSpan: ''
+};
+
+export interface ResolvedTrackFeeInfo {
+  amount: number;
+  tier: 'early' | 'general' | 'standard';
+  label: string;
+  statusBadge: string;
+  hijriDay: number;
+  isAutoPricingActive: boolean;
+  customCycleSpan?: string;
+}
+
 export const toWesternDigits = (value: string): string =>
   value.replace(/[٠-٩]/g, ch => String(ch.charCodeAt(0) - 0x0660));
+
+const clampHijriDay = (day: number): number => Math.min(30, Math.max(1, Math.round(day) || 1));
+
+export const extractHijriDayFromInput = (input?: number | string | Date | null): number => {
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    return clampHijriDay(input);
+  }
+  if (typeof input === 'string') {
+    const trimmed = toWesternDigits(input).trim();
+    const match = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (match) {
+      const year = Number(match[1]);
+      const day = Number(match[3]);
+      if (year >= 1300 && year <= 1599) {
+        return clampHijriDay(day);
+      }
+    }
+    if (trimmed) {
+      return clampHijriDay(getHijriParts(trimmed).day);
+    }
+  }
+  if (input instanceof Date) {
+    return clampHijriDay(getHijriParts(input).day);
+  }
+  return clampHijriDay(getHijriParts().day);
+};
+
+const isDayInHijriRange = (day: number, rawStart: number, rawEnd: number): boolean => {
+  const start = clampHijriDay(rawStart);
+  const end = clampHijriDay(rawEnd);
+  if (start <= end) {
+    return day >= start && day <= end;
+  }
+  return day >= start || day <= end;
+};
+
+export const resolveTrackSubscriptionFee = (
+  track: Pick<Track, 'subscriptionFee'> | null | undefined,
+  hijriDayOrDate?: number | string | Date | null,
+  fallbackDefaultFee = 150
+): ResolvedTrackFeeInfo => {
+  const hijriDay = extractHijriDayFromInput(hijriDayOrDate);
+  const subFee = track?.subscriptionFee;
+  const baseAmount = Number(subFee?.amount ?? fallbackDefaultFee ?? 150);
+  const auto = subFee?.autoPricing;
+  const customCycleSpan = (subFee?.customCycleSpan || auto?.customCycleSpan || '').trim() || undefined;
+
+  if (auto?.enabled) {
+    const early = auto.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration;
+    const general = auto.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration;
+    const earlyPrice = Math.max(0, Number(early.price ?? 50));
+    const generalPrice = Math.max(0, Number(general.price ?? 60));
+
+    if (isDayInHijriRange(hijriDay, early.startDay ?? 1, early.endDay ?? 9)) {
+      return {
+        amount: earlyPrice,
+        tier: 'early',
+        label: 'تسجيل مبكر',
+        statusBadge: `السعر النشط حالياً: تسجيل مبكر (${earlyPrice} ﷼)`,
+        hijriDay,
+        isAutoPricingActive: true,
+        customCycleSpan
+      };
+    }
+
+    if (isDayInHijriRange(hijriDay, general.startDay ?? 10, general.endDay ?? 13)) {
+      return {
+        amount: generalPrice,
+        tier: 'general',
+        label: 'تسجيل عام',
+        statusBadge: `السعر النشط حالياً: تسجيل عام (${generalPrice} ﷼)`,
+        hijriDay,
+        isAutoPricingActive: true,
+        customCycleSpan
+      };
+    }
+
+    return {
+      amount: baseAmount,
+      tier: 'standard',
+      label: 'السعر الأساسي',
+      statusBadge: `السعر النشط حالياً: السعر الأساسي (${baseAmount} ﷼)`,
+      hijriDay,
+      isAutoPricingActive: true,
+      customCycleSpan
+    };
+  }
+
+  return {
+    amount: baseAmount,
+    tier: 'standard',
+    label: 'السعر الأساسي',
+    statusBadge: `السعر النشط حالياً: ${baseAmount} ﷼`,
+    hijriDay,
+    isAutoPricingActive: false,
+    customCycleSpan
+  };
+};
 
 const HIJRI_MONTH_VARIANTS: Array<{ index: number; canonical: string; patterns: string[] }> = [
   { index: 1, canonical: 'محرم', patterns: ['المحرم', 'محرم'] },
@@ -45,6 +161,12 @@ export interface ParsedHijriCycle {
   hasExplicitYear: boolean;
 }
 
+export const isExplicitCustomCycleSpan = (rawCycle: string | undefined | null): boolean => {
+  if (!rawCycle || typeof rawCycle !== 'string') return false;
+  const cleaned = rawCycle.trim();
+  return /^من\s+.+\s+إلى\s+/.test(cleaned) || cleaned.includes('منتصف الشهر');
+};
+
 export const parseHijriCycle = (
   rawCycle: string | undefined | null,
   fallbackHijriYear = 1448
@@ -52,6 +174,7 @@ export const parseHijriCycle = (
   if (!rawCycle || typeof rawCycle !== 'string') return null;
   const cleaned = toWesternDigits(rawCycle).trim().replace(/\s+/g, ' ');
   if (!cleaned) return null;
+  if (isExplicitCustomCycleSpan(cleaned)) return null;
 
   const matchedMonths: Array<{ index: number; canonical: string }> = [];
   for (const entry of HIJRI_MONTH_VARIANTS) {
@@ -104,27 +227,44 @@ export const deduplicateSubscriptionsByCycle = (
   subscriptions: StudentSubscription[],
   currentCycle: string,
   cycleFilter: string,
-  fallbackHijriYear = 1448
+  fallbackHijriYear = 1448,
+  knownCustomCycles?: Iterable<string>
 ) => {
   if (!subscriptions || subscriptions.length === 0) return [];
 
-  const normalizedCurrentCycle = normalizeHijriCycleLabel(currentCycle, fallbackHijriYear);
+  const customCycleSet = new Set<string>();
+  if (knownCustomCycles) {
+    for (const c of knownCustomCycles) {
+      const trimmed = (c || '').trim();
+      if (trimmed) customCycleSet.add(trimmed);
+    }
+  }
+
+  const normalizedCurrentCycle = customCycleSet.has((currentCycle || '').trim())
+    ? (currentCycle || '').trim()
+    : normalizeHijriCycleLabel(currentCycle, fallbackHijriYear);
   const normalizedFilter =
-    cycleFilter === 'all' ? 'all' : normalizeHijriCycleLabel(cycleFilter, fallbackHijriYear);
+    cycleFilter === 'all'
+      ? 'all'
+      : customCycleSet.has((cycleFilter || '').trim())
+      ? (cycleFilter || '').trim()
+      : normalizeHijriCycleLabel(cycleFilter, fallbackHijriYear);
 
   // The "all" view must retain the latest record for every canonical cycle, not only
   // the latest record across the student's entire subscription history.
   const byCycle = new Map<string, StudentSubscription>();
   subscriptions.forEach(subscription => {
-    const parsed = parseHijriCycle(subscription.cycleMonth, fallbackHijriYear);
     const rawCycle = (subscription.cycleMonth || '').trim();
-    // Keep valid non-Hijri cycle identifiers (e.g. named terms) as opaque keys.
+    const isKnownCustom = Boolean(rawCycle && (customCycleSet.has(rawCycle) || isExplicitCustomCycleSpan(rawCycle)));
+    const parsed = isKnownCustom ? null : parseHijriCycle(rawCycle, fallbackHijriYear);
+
+    // Keep valid custom cycle identifiers (e.g. "من ١٥ رجب إلى ١٥ شعبان").
     // Only discard legacy strings that combine multiple Hijri months and cannot
     // be assigned unambiguously to one collection cycle.
     const matchedMonthCount = HIJRI_MONTH_VARIANTS.filter(entry =>
       entry.patterns.some(pattern => rawCycle.includes(pattern))
     ).length;
-    if (rawCycle && !parsed && matchedMonthCount > 1) return;
+    if (rawCycle && !parsed && !isKnownCustom && matchedMonthCount > 1) return;
 
     const cycle = parsed ? parsed.canonicalLabel : (rawCycle || normalizedCurrentCycle);
     if (normalizedFilter !== 'all' && cycle !== normalizedFilter) return;
@@ -155,12 +295,17 @@ export const deduplicateSubscriptionsByCycle = (
   return [...byCycle.values()];
 };
 
-export const calculateSubscriptionStats = (
-  students: Array<{ id: string }>,
+export const calculateSubscriptionStats = <TStudent extends { id: string }>(
+  students: TStudent[],
   subscriptions: StudentSubscription[],
   currentCycle: string,
   cycleFilter: string,
-  defaultFee: number
+  defaultFee: number,
+  options?: {
+    getStudentDefaultFee?: (student: TStudent) => number;
+    knownCustomCycles?: Iterable<string>;
+    fallbackHijriYear?: number;
+  }
 ) => {
   let totalExpected = 0;
   let totalCollected = 0;
@@ -175,12 +320,18 @@ export const calculateSubscriptionStats = (
     const studentSubscriptions = deduplicateSubscriptionsByCycle(
       subscriptions.filter(subscription => subscription.studentId === student.id),
       currentCycle,
-      cycleFilter
+      cycleFilter,
+      options?.fallbackHijriYear ?? 1448,
+      options?.knownCustomCycles
     );
 
+    const studentDefaultFee = options?.getStudentDefaultFee
+      ? options.getStudentDefaultFee(student)
+      : defaultFee;
+
     if (studentSubscriptions.length === 0) {
-      totalExpected += defaultFee;
-      totalRemaining += defaultFee;
+      totalExpected += studentDefaultFee;
+      totalRemaining += studentDefaultFee;
       pendingCount++;
       return;
     }
@@ -195,7 +346,7 @@ export const calculateSubscriptionStats = (
       if (isExempt) return;
 
       hasNonExemptCycle = true;
-      const required = sub.requiredAmount ?? defaultFee;
+      const required = sub.requiredAmount ?? studentDefaultFee;
       const paid = sub.paidAmount ?? 0;
       const isPaid = sub.status === 'paid' || (paid >= required && required > 0);
       const remaining = isPaid ? 0 : Math.max(0, required - paid);

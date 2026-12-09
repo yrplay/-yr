@@ -19,6 +19,7 @@ import {
 import { TrackDetailView } from './TrackDetailView';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 import { optimizeImageFile } from '../utils/imageOptimizer';
+import { DEFAULT_TRACK_AUTO_PRICING, resolveTrackSubscriptionFee } from '../services/subscriptionMath';
 
 const TRACK_EMOJIS = [
   '🪴', '🌱', '🌿', '🌴', '🌸', '📖', '🌟', '💎', '🕊️', '📜',
@@ -141,7 +142,13 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       amount: 250,
       currency: 'ر.س',
       period: 'monthly' as 'monthly' | 'term' | 'annual',
-      notes: ''
+      notes: '',
+      customCycleSpan: '',
+      autoPricing: {
+        ...DEFAULT_TRACK_AUTO_PRICING,
+        earlyRegistration: { ...DEFAULT_TRACK_AUTO_PRICING.earlyRegistration },
+        generalRegistration: { ...DEFAULT_TRACK_AUTO_PRICING.generalRegistration }
+      }
     },
     systemRules: {
       earlyPreparation: true,
@@ -205,7 +212,28 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           amount: track.subscriptionFee?.amount ?? 250,
           currency: track.subscriptionFee?.currency || 'ر.س',
           period: track.subscriptionFee?.period || 'monthly',
-          notes: track.subscriptionFee?.notes || ''
+          notes: track.subscriptionFee?.notes || '',
+          customCycleSpan:
+            track.subscriptionFee?.customCycleSpan ||
+            track.subscriptionFee?.autoPricing?.customCycleSpan ||
+            '',
+          autoPricing: {
+            enabled: Boolean(track.subscriptionFee?.autoPricing?.enabled),
+            earlyRegistration: {
+              startDay: track.subscriptionFee?.autoPricing?.earlyRegistration?.startDay ?? 1,
+              endDay: track.subscriptionFee?.autoPricing?.earlyRegistration?.endDay ?? 9,
+              price: track.subscriptionFee?.autoPricing?.earlyRegistration?.price ?? 50
+            },
+            generalRegistration: {
+              startDay: track.subscriptionFee?.autoPricing?.generalRegistration?.startDay ?? 10,
+              endDay: track.subscriptionFee?.autoPricing?.generalRegistration?.endDay ?? 13,
+              price: track.subscriptionFee?.autoPricing?.generalRegistration?.price ?? 60
+            },
+            customCycleSpan:
+              track.subscriptionFee?.autoPricing?.customCycleSpan ||
+              track.subscriptionFee?.customCycleSpan ||
+              ''
+          }
         },
         systemRules: {
           earlyPreparation: track.systemRules?.earlyPreparation ?? true,
@@ -229,7 +257,13 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           amount: 250,
           currency: 'ر.س',
           period: 'monthly',
-          notes: ''
+          notes: '',
+          customCycleSpan: '',
+          autoPricing: {
+            ...DEFAULT_TRACK_AUTO_PRICING,
+            earlyRegistration: { ...DEFAULT_TRACK_AUTO_PRICING.earlyRegistration },
+            generalRegistration: { ...DEFAULT_TRACK_AUTO_PRICING.generalRegistration }
+          }
         },
         systemRules: {
           earlyPreparation: true,
@@ -264,12 +298,21 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     e.preventDefault();
     if (!trackForm.name.trim()) return;
     const cleanedTextLogo = (trackForm.textLogo || '').trim();
+    const cleanedCycleSpan = (trackForm.subscriptionFee.customCycleSpan || '').trim();
     const normalizedPayload = {
       ...trackForm,
       logoUrl: trackForm.logoUrl || '',
       textLogo: trackForm.logoUrl ? '' : cleanedTextLogo,
       logoText: trackForm.logoUrl ? '' : cleanedTextLogo,
-      icon: normalizeEntityIcon(trackForm.icon, '📖')
+      icon: normalizeEntityIcon(trackForm.icon, '📖'),
+      subscriptionFee: {
+        ...trackForm.subscriptionFee,
+        customCycleSpan: cleanedCycleSpan,
+        autoPricing: {
+          ...trackForm.subscriptionFee.autoPricing,
+          customCycleSpan: cleanedCycleSpan
+        }
+      }
     };
     try {
       if (editingTrack) {
@@ -1488,6 +1531,271 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white"
                   />
                 </div>
+
+                {/* التسعير التلقائي حسب موعد التسجيل (هجري) */}
+                {(() => {
+                  const autoPricing = trackForm.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING;
+                  const resolvedPreview = resolveTrackSubscriptionFee(
+                    { subscriptionFee: trackForm.subscriptionFee },
+                    undefined,
+                    trackForm.subscriptionFee.amount
+                  );
+
+                  return (
+                    <div className="pt-2.5 mt-1 border-t border-stone-200/80 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[11px] font-bold text-stone-800">
+                            التسعير التلقائي حسب موعد التسجيل (هجري)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoPricing.enabled}
+                          onClick={() =>
+                            setTrackForm(prev => ({
+                              ...prev,
+                              subscriptionFee: {
+                                ...prev.subscriptionFee,
+                                autoPricing: {
+                                  ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                  enabled: !autoPricing.enabled
+                                }
+                              }
+                            }))
+                          }
+                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer shrink-0 ${
+                            autoPricing.enabled
+                              ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                              : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                          }`}
+                        >
+                          <span
+                            className={`w-7 h-4 rounded-full p-0.5 transition flex items-center ${
+                              autoPricing.enabled ? 'bg-white/30 justify-start' : 'bg-stone-200 justify-end'
+                            }`}
+                          >
+                            <span className="w-3 h-3 rounded-full bg-white shadow-xs block" />
+                          </span>
+                          <span>تفعيل التسعير التلقائي (تسجيل مبكر / تسجيل عام)</span>
+                        </button>
+                      </div>
+
+                      {autoPricing.enabled && (
+                        <div className="space-y-2.5 p-3 bg-white rounded-2xl border border-[#E5C3B3] shadow-2xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-100">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold">
+                              <Calendar className="w-3.5 h-3.5 shrink-0" />
+                              <span>{resolvedPreview.statusBadge}</span>
+                            </span>
+                            <span className="text-[10px] text-stone-400 font-mono">
+                              اليوم الهجري: {resolvedPreview.hijriDay}
+                            </span>
+                          </div>
+
+                          {/* الصف الأول: التسجيل المبكر */}
+                          <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                            <span className="block text-[11px] font-bold text-theme-primary">
+                              التسجيل المبكر (Early Registration)
+                            </span>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={30}
+                                  value={autoPricing.earlyRegistration.startDay}
+                                  onChange={e => {
+                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          earlyRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                            startDay: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={30}
+                                  value={autoPricing.earlyRegistration.endDay}
+                                  onChange={e => {
+                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          earlyRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                            endDay: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={autoPricing.earlyRegistration.price}
+                                  onChange={e => {
+                                    const val = Math.max(0, Number(e.target.value) || 0);
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          earlyRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                            price: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* الصف الثاني: التسجيل العام */}
+                          <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                            <span className="block text-[11px] font-bold text-stone-700">
+                              التسجيل العام (General Registration)
+                            </span>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={30}
+                                  value={autoPricing.generalRegistration.startDay}
+                                  onChange={e => {
+                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          generalRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                            startDay: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={30}
+                                  value={autoPricing.generalRegistration.endDay}
+                                  onChange={e => {
+                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          generalRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                            endDay: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={autoPricing.generalRegistration.price}
+                                  onChange={e => {
+                                    const val = Math.max(0, Number(e.target.value) || 0);
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          generalRegistration: {
+                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                            price: val
+                                          }
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* مدة الدورة المخصصة (اختياري) */}
+                          <div>
+                            <label className="block text-[10px] font-bold text-stone-600 mb-1">
+                              مدة الدورة المخصصة (اختياري)
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="مثال: من ١٥ رجب إلى ١٥ شعبان أو منتصف الشهر إلى منتصف الشهر التالي"
+                              value={trackForm.subscriptionFee.customCycleSpan || ''}
+                              onChange={e =>
+                                setTrackForm(prev => ({
+                                  ...prev,
+                                  subscriptionFee: {
+                                    ...prev.subscriptionFee,
+                                    customCycleSpan: e.target.value,
+                                    autoPricing: {
+                                      ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                      customCycleSpan: e.target.value
+                                    }
+                                  }
+                                }))
+                              }
+                              className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-[#FCFAF8] font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-theme-primary/25 focus:border-theme-primary"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* متطلبات الواجبات ونظام وسير عمل المسار */}

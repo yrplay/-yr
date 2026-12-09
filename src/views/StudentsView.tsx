@@ -6,7 +6,7 @@ import {
   Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X
 } from 'lucide-react';
 import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived } from '../types';
-import { formatHijriShort, HijriJoinDateSelector } from '../utils/hijriDate';
+import { formatHijriShort, getHijriParts, HijriJoinDateSelector } from '../utils/hijriDate';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
 interface StudentsViewProps {
@@ -120,6 +120,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     } else {
       const defaultTrackId = (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1');
       const availableCirclesInTrack = circles.filter(c => !c.trackId || c.trackId === defaultTrackId);
+      const todayHijri = getHijriParts();
+      const todayHijriIso = `${todayHijri.year}-${String(todayHijri.month).padStart(2, '0')}-${String(todayHijri.day).padStart(2, '0')}`;
       setEditingStudent(null);
       setStudentForm({
         name: '',
@@ -131,7 +133,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         circleId: availableCirclesInTrack[0]?.id || circles[0]?.id || '',
         status: 'active',
         notes: '',
-        joinDate: '1448-01-01'
+        joinDate: todayHijriIso
       });
     }
     setStudentModalOpen(true);

@@ -27,7 +27,13 @@ import {
   createOperationId
 } from '../services/cloudSyncHelpers';
 import { summarizeDailyPageProgress } from '../services/recitationProgress';
-import { getTodayISO } from '../utils/hijriDate';
+import { getHijriParts, getTodayISO } from '../utils/hijriDate';
+import {
+  CANONICAL_HIJRI_MONTHS,
+  extractHijriDayFromInput,
+  normalizeHijriCycleLabel,
+  resolveTrackSubscriptionFee
+} from '../services/subscriptionMath';
 import {
   resolveUserWelcomeConfig,
   writeLocalWelcomeMessages,
@@ -3211,16 +3217,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const createStudent = async (student: Partial<Student>) => {
     const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
     const circle = currentCircles.find((c: Circle) => c.id === student.circleId);
+    const currentHijri = getHijriParts();
+    const defaultJoinHijri = `${currentHijri.year}-${String(currentHijri.month).padStart(2, '0')}-${String(currentHijri.day).padStart(2, '0')}`;
     const newStudent: Student = {
       id: student.id || `s-${Date.now()}`,
       code: student.code || `GH-${Math.floor(100 + Math.random() * 900)}`,
       name: student.name || 'طالبة جديدة',
       phone: student.phone || '',
       email: student.email || '',
-      joinDate: student.joinDate || '1448-01-01',
+      joinDate: student.joinDate || defaultJoinHijri,
       status: student.status || 'active',
-      trackId: student.trackId || circle?.trackId || (tracks[0]?.id ?? 't-1'),
+      trackId: student.trackId || circle?.trackId || (currentTracks[0]?.id ?? 't-1'),
       circleId: student.circleId || circles[0]?.id || '',
       partnerStudentId: student.partnerStudentId,
       partnerStudentName: student.partnerStudentName,
@@ -3238,13 +3247,76 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(next));
       }
     } catch {}
+
+    // إذا كان التسعير التلقائي مفعلاً على مسار الطالبة، يتم اعتماد رسوم التسجيل تلقائياً حسب اليوم الهجري
+    let updatedSubsPayload: StudentSubscription[] | undefined;
+    const targetTrack = currentTracks.find((t: Track) => t.id === newStudent.trackId);
+    if (targetTrack?.subscriptionFee?.autoPricing?.enabled) {
+      const regHijriDay = extractHijriDayFromInput(student.joinDate || currentHijri.day);
+      const resolvedFee = resolveTrackSubscriptionFee(
+        targetTrack,
+        regHijriDay,
+        settings?.defaultSubscriptionFee ?? 150
+      );
+      const activeYear = currentHijri.year >= 1448 ? currentHijri.year : 1448;
+      const activeMonthIdx = currentHijri.month >= 1 && currentHijri.month <= 12 ? currentHijri.month : 6;
+      const fallbackMonth = `${CANONICAL_HIJRI_MONTHS[activeMonthIdx - 1]} ${activeYear}هـ`;
+      const customSpan = (
+        targetTrack.subscriptionFee?.customCycleSpan ||
+        targetTrack.subscriptionFee?.autoPricing?.customCycleSpan ||
+        ''
+      ).trim();
+      const cycleMonth =
+        customSpan ||
+        (settings?.currentHijriMonth
+          ? normalizeHijriCycleLabel(settings.currentHijriMonth, activeYear)
+          : fallbackMonth);
+
+      const currentSubs: StudentSubscription[] =
+        masterStateRef.current.studentSubscriptions || studentSubscriptions || [];
+      const alreadyExists = currentSubs.some(
+        s => s.studentId === newStudent.id && s.cycleMonth === cycleMonth
+      );
+      if (!alreadyExists) {
+        const autoSub: StudentSubscription = {
+          id: `sub_${newStudent.id}_${cycleMonth.replace(/\s+/g, '_')}`,
+          studentId: newStudent.id,
+          trackId: newStudent.trackId,
+          cycleMonth,
+          requiredAmount: resolvedFee.amount,
+          paidAmount: 0,
+          status: 'pending',
+          paymentMethod: 'bank_transfer',
+          paymentDate: getTodayISO(),
+          receiptNumber: '',
+          signatureUrl: '',
+          notes: `تسعير تلقائي (${resolvedFee.label})`,
+          updatedAt: new Date().toISOString()
+        };
+        const nextSubs = [...currentSubs, autoSub];
+        masterStateRef.current.studentSubscriptions = nextSubs;
+        setStudentSubscriptions(nextSubs);
+        updatedSubsPayload = nextSubs;
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('ghaith_subscriptions_local_v1', JSON.stringify(nextSubs));
+          }
+        } catch {}
+      }
+    }
+
     const nextLogs = appendAuditEntry(
       'create',
       'student',
       `تسجيل طالبة جديدة: ${newStudent.name}${circle ? ` في ${circle.name}` : ''}`,
       newStudent.id
     );
-    persistState({ students: next, auditLogs: nextLogs, _immediateSync: true });
+    persistState({
+      students: next,
+      ...(updatedSubsPayload ? { studentSubscriptions: updatedSubsPayload } : {}),
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
     showToast(`تم تسجيل الطالبة "${newStudent.name}" بنجاح`);
     return newStudent;
   };

@@ -165,11 +165,26 @@ export interface TrackSystemRules {
   masteryGuide: MasteryGuideConfig; // معايير الدليل الخاصة بالمسار
 }
 
+export interface TrackSubscriptionPricingTier {
+  startDay: number;
+  endDay: number;
+  price: number;
+}
+
+export interface TrackAutoPricingConfig {
+  enabled: boolean;
+  earlyRegistration: TrackSubscriptionPricingTier;
+  generalRegistration: TrackSubscriptionPricingTier;
+  customCycleSpan?: string;
+}
+
 export interface TrackSubscriptionFee {
   amount: number;                   // مبلغ الاشتراك
   currency: string;                 // العملة (ر.س)
   period: 'monthly' | 'term' | 'annual'; // دورية الدفع
   notes?: string;                   // ملاحظات أو شروط الرسوم
+  autoPricing?: TrackAutoPricingConfig; // التسعير التلقائي حسب موعد التسجيل الهجري
+  customCycleSpan?: string;         // مدة الدورة المخصصة (مثلاً: من ١٥ رجب إلى ١٥ شعبان)
 }
 
 // 3. واجهة المسار المحدثة
