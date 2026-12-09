@@ -3,9 +3,9 @@ import { useApp } from '../context/AppContext';
 import {
   Users, Search, Filter, Plus, Edit, Archive, HeartHandshake,
   UserCheck, Shield, Phone, Mail, Award, ArrowUpDown, ChevronLeft,
-  Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X
+  Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X, ClipboardCheck
 } from 'lucide-react';
-import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived } from '../types';
+import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived, isSaqaaTrack } from '../types';
 import { formatHijriShort, getHijriParts, HijriJoinDateSelector } from '../utils/hijriDate';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
@@ -41,6 +41,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [studentToCopy, setStudentToCopy] = useState<any>(null);
   const [copyTargetTrackId, setCopyTargetTrackId] = useState<string>('');
   const [copyTargetCircleId, setCopyTargetCircleId] = useState<string>('');
+  const [archiveModalStudent, setArchiveModalStudent] = useState<{ id: string; name: string } | null>(null);
+
+  const [partnerChoiceMode, setPartnerChoiceMode] = useState<'internal' | 'external'>('internal');
+  const [externalPartnerName, setExternalPartnerName] = useState('');
+  const [externalPartnerContact, setExternalPartnerContact] = useState('');
+  const [multiTrackConfirm, setMultiTrackConfirm] = useState<{
+    payload: any;
+    editingId?: string;
+    targetTrackStatus: StudentStatus;
+    matches: any[];
+    matchStatuses: Record<string, StudentStatus>;
+  } | null>(null);
 
   // Form state
   const [studentForm, setStudentForm] = useState({
@@ -49,11 +61,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     phone: '',
     telegramUsername: '',
     email: '',
+    residence: '',
+    age: '',
+    referralSource: '',
     trackId: '',
     circleId: '',
     status: 'active' as StudentStatus,
     notes: '',
-    joinDate: '1448-01-01'
+    joinDate: '1448-01-01',
+    dailyMemorizationTarget: 'half_page' as 'half_page' | 'full_page',
+    planApprovalStatus: 'pending' as 'approved' | 'pending'
   });
 
   // Automatically open modal when quickModalAction is triggered
@@ -111,15 +128,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         phone: student.phone || '',
         telegramUsername: cleanTelegramUsername(student.telegramUsername || ''),
         email: student.email || '',
+        residence: student.residence || '',
+        age: student.age !== undefined && student.age !== null ? String(student.age) : '',
+        referralSource: student.referralSource || '',
         trackId: currentTrackId,
         circleId: student.circleId,
         status: student.status,
         notes: student.notes || '',
-        joinDate: student.joinDate || '1448-01-01'
+        joinDate: student.joinDate || '1448-01-01',
+        dailyMemorizationTarget: student.dailyMemorizationTarget || 'half_page',
+        planApprovalStatus: student.planApprovalStatus || 'pending'
       });
     } else {
       const defaultTrackId = (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1');
-      const availableCirclesInTrack = circles.filter(c => !c.trackId || c.trackId === defaultTrackId);
+      const availableCirclesInTrack = circles.filter(c => !c.isArchived && (!c.trackId || c.trackId === defaultTrackId));
       const todayHijri = getHijriParts();
       const todayHijriIso = `${todayHijri.year}-${String(todayHijri.month).padStart(2, '0')}-${String(todayHijri.day).padStart(2, '0')}`;
       setEditingStudent(null);
@@ -129,14 +151,38 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         phone: '05',
         telegramUsername: '',
         email: '',
+        residence: '',
+        age: '',
+        referralSource: '',
         trackId: defaultTrackId,
-        circleId: availableCirclesInTrack[0]?.id || circles[0]?.id || '',
+        circleId: availableCirclesInTrack[0]?.id || circles.find(c => !c.isArchived)?.id || circles[0]?.id || '',
         status: 'active',
         notes: '',
-        joinDate: todayHijriIso
+        joinDate: todayHijriIso,
+        dailyMemorizationTarget: 'half_page',
+        planApprovalStatus: 'pending'
       });
     }
     setStudentModalOpen(true);
+  };
+
+  const normalizeNameMatch = (v?: string) => (v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const normalizePhoneMatch = (v?: string) => {
+    const digits = (v || '').replace(/\D/g, '');
+    return digits.length >= 7 ? digits.slice(-9) : '';
+  };
+  const normalizeTgMatch = (v?: string) => cleanTelegramUsername(v || '').replace(/^@/, '').toLowerCase();
+
+  const finalizeStudentSave = async (payload: any, editingId?: string) => {
+    if (editingId) {
+      await updateStudent(editingId, payload);
+      if (selectedCircleId !== 'all' && payload.circleId && payload.circleId !== selectedCircleId) {
+        setSelectedCircleId('all');
+      }
+    } else {
+      await createStudent(payload);
+    }
+    setStudentModalOpen(false);
   };
 
   const handleSaveStudent = async (e: React.FormEvent) => {
@@ -144,29 +190,113 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     if (!studentForm.name.trim()) return;
     const circle = circles.find(c => c.id === studentForm.circleId);
     const trackId = studentForm.trackId || circle?.trackId || tracks[0]?.id;
+    const targetTrack = tracks.find(t => t.id === trackId);
+    const isTargetSaqaa = isSaqaaTrack(targetTrack);
 
+    const { dailyMemorizationTarget, planApprovalStatus, age, ...baseForm } = studentForm;
+    const cleanedTelegram = cleanTelegramUsername(studentForm.telegramUsername);
     const payload = {
-      ...studentForm,
-      telegramUsername: cleanTelegramUsername(studentForm.telegramUsername),
-      trackId
+      ...baseForm,
+      age: age.trim() ? Number(age) || age.trim() : undefined,
+      residence: studentForm.residence.trim() || undefined,
+      referralSource: studentForm.referralSource.trim() || undefined,
+      telegramUsername: cleanedTelegram,
+      trackId,
+      ...(isTargetSaqaa ? { dailyMemorizationTarget, planApprovalStatus } : {})
     };
 
-    if (editingStudent) {
-      await updateStudent(editingStudent.id, payload);
-    } else {
-      await createStudent(payload);
+    const nameKey = normalizeNameMatch(payload.name);
+    const phoneKey = normalizePhoneMatch(payload.phone);
+    const tgKey = normalizeTgMatch(cleanedTelegram);
+
+    const otherTrackMatches = students.filter(s => {
+      if (editingStudent && s.id === editingStudent.id) return false;
+      const stCircle = circles.find(c => c.id === s.circleId);
+      const stTrackId = s.trackId || stCircle?.trackId;
+      if (stTrackId === trackId) return false;
+      const sameName = Boolean(nameKey && normalizeNameMatch(s.name) === nameKey);
+      const samePhone = Boolean(phoneKey && normalizePhoneMatch(s.phone) === phoneKey);
+      const sameTg = Boolean(tgKey && normalizeTgMatch(s.telegramUsername) === tgKey);
+      return sameName || samePhone || sameTg;
+    });
+
+    if (otherTrackMatches.length > 0) {
+      const initialMatchStatuses: Record<string, StudentStatus> = {};
+      otherTrackMatches.forEach(m => {
+        initialMatchStatuses[m.id] = m.status;
+      });
+      setMultiTrackConfirm({
+        payload,
+        editingId: editingStudent?.id,
+        targetTrackStatus: payload.status,
+        matches: otherTrackMatches,
+        matchStatuses: initialMatchStatuses
+      });
+      return;
     }
-    setStudentModalOpen(false);
+
+    await finalizeStudentSave(payload, editingStudent?.id);
+  };
+
+  const handleConfirmMultiTrackSave = async () => {
+    if (!multiTrackConfirm) return;
+    const { payload, editingId, targetTrackStatus, matches, matchStatuses } = multiTrackConfirm;
+    for (const m of matches) {
+      const nextStatus = matchStatuses[m.id] || m.status;
+      if (nextStatus !== m.status) {
+        await updateStudent(m.id, {
+          status: nextStatus,
+          archived: nextStatus === 'archived',
+          archivedReason: nextStatus === 'archived' ? 'تعديل حالة القيد من نافذة تعدد المسارات' : undefined
+        });
+      }
+    }
+    const finalPayload = {
+      ...payload,
+      status: targetTrackStatus,
+      archived: targetTrackStatus === 'archived'
+    };
+    setMultiTrackConfirm(null);
+    await finalizeStudentSave(finalPayload, editingId);
   };
 
   const handleOpenPartnerModal = (student: any) => {
     setSelectedStudentForPartner(student);
     setTargetPartnerId(student.partnerStudentId || '');
+    const stCircle = circles.find(c => c.id === student.circleId);
+    const stTrack = tracks.find(t => t.id === (student.trackId || stCircle?.trackId));
+    const isSaqaaPartner = isSaqaaTrack(stTrack);
+    const partnerMode = stTrack?.partnerMode || 'flexible';
+    if (isSaqaaPartner && partnerMode === 'flexible' && student.externalPartnerName && !student.partnerStudentId) {
+      setPartnerChoiceMode('external');
+      setExternalPartnerName(student.externalPartnerName || '');
+      setExternalPartnerContact(student.externalPartnerContact || '');
+    } else {
+      setPartnerChoiceMode('internal');
+      setExternalPartnerName(student.externalPartnerName || '');
+      setExternalPartnerContact(student.externalPartnerContact || '');
+    }
     setPartnerModalOpen(true);
   };
 
   const handleSavePartner = async () => {
-    if (!selectedStudentForPartner || !targetPartnerId) return;
+    if (!selectedStudentForPartner) return;
+    const stCircle = circles.find(c => c.id === selectedStudentForPartner.circleId);
+    const stTrack = tracks.find(t => t.id === (selectedStudentForPartner.trackId || stCircle?.trackId));
+    const isSaqaaPartner = isSaqaaTrack(stTrack);
+    const partnerMode = stTrack?.partnerMode || 'flexible';
+
+    if (isSaqaaPartner && partnerMode === 'flexible' && partnerChoiceMode === 'external') {
+      if (!externalPartnerName.trim()) return;
+      await assignPartner(selectedStudentForPartner.id, null, {
+        name: externalPartnerName.trim(),
+        contact: externalPartnerContact.trim() || undefined
+      });
+      setPartnerModalOpen(false);
+      return;
+    }
+
+    if (!targetPartnerId) return;
     await assignPartner(selectedStudentForPartner.id, targetPartnerId);
     setPartnerModalOpen(false);
   };
@@ -435,7 +565,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               {filteredStudents.map((student) => {
                 const score = allStudentScores[student.id];
                 const circle = circles.find(c => c.id === student.circleId);
+                const studentTrack = tracks.find(t => t.id === (student.trackId || circle?.trackId));
+                const isSaqaaStudent = isSaqaaTrack(studentTrack);
                 const isArchivedRow = isStudentArchived(student);
+                const isSardDhatiArchived = isSaqaaStudent && isArchivedRow && (student.archivedReason || '').includes('سرد ذاتي');
 
                 return (
                   <tr key={student.id} className="hover:bg-[#FCF9FA] transition group">
@@ -447,9 +580,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       <div className="font-bold text-stone-900 text-sm group-hover:text-[#8E5364] transition flex flex-wrap items-center gap-1.5">
                         <span className="privacy-student-name">{student.name}</span>
                         {((score?.absentUnexcusedCount ?? 0) >= 3 || isArchivedRow) && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
-                            <span>{circle?.isArchived ? 'حلقة مؤرشفة' : 'مؤرشفة / منقطعة'}</span>
+                          <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-1 ${
+                            isSardDhatiArchived
+                              ? 'bg-[#FAF6F2] text-theme-primary border-[#E2D5CC]'
+                              : 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3]'
+                          }`}>
+                            {isSardDhatiArchived ? (
+                              <ClipboardCheck className="w-3 h-3 text-theme-primary" />
+                            ) : (
+                              <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
+                            )}
+                            <span>
+                              {isSardDhatiArchived
+                                ? 'سرد ذاتي'
+                                : circle?.isArchived
+                                ? 'حلقة مؤرشفة'
+                                : 'مؤرشفة / منقطعة'}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -462,6 +609,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         )}
                         {student.joinDate ? <span>• انضمت: {formatHijriShort(student.joinDate)}</span> : null}
                       </div>
+                      {isSaqaaStudent && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className="px-2 py-0.5 rounded-md bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC] text-[10px] font-bold">
+                            {student.dailyMemorizationTarget === 'full_page' ? 'صفحة كاملة يومياً' : 'نصف صفحة يومياً'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                            student.planApprovalStatus === 'approved'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}>
+                            {student.planApprovalStatus === 'approved' ? 'الخطة معتمدة' : 'بانتظار خطة الطالبة'}
+                          </span>
+                        </div>
+                      )}
                       {isArchivedRow && (student.archivedReason || circle?.isArchived) && (
                         <div className="text-[10px] text-[#A14A2A] font-semibold mt-0.5">
                           سبب الأرشفة: {student.archivedReason || 'أرشفة الحلقة التابعة لها'}
@@ -478,11 +639,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </td>
 
                     <td className="p-3.5">
-                      {student.partnerStudentName ? (
+                      {student.partnerStudentName || student.externalPartnerName ? (
                         <div className="flex items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 bg-[#F5ECE8] text-[#7A4B37] px-2.5 py-1 rounded-full text-[11px] font-medium">
                             <HeartHandshake className="w-3 h-3 text-[#9A5643]" />
-                            <span className="privacy-student-name">{student.partnerStudentName}</span>
+                            <span className="privacy-student-name">{student.partnerStudentName || student.externalPartnerName}</span>
+                            {!student.partnerStudentName && student.externalPartnerName && (
+                              <span className="text-[9px] text-[#9A5643] font-bold">(خارج الدورة)</span>
+                            )}
                           </span>
                           <button
                             onClick={() => handleOpenPartnerModal(student)}
@@ -550,12 +714,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : !isArchivedRow && student.status === 'suspended'
                           ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                          : isSardDhatiArchived
+                          ? 'bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC]'
                           : 'bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF]'
                       }`}>
                         {!isArchivedRow && student.status === 'active'
                           ? 'نشطة'
                           : !isArchivedRow && student.status === 'suspended'
                           ? 'موقوفة'
+                          : isSardDhatiArchived
+                          ? 'سرد ذاتي'
                           : 'مؤرشفة'}
                       </span>
                     </td>
@@ -595,7 +763,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => archiveStudent(student.id, 'نقل إلى قسم المؤرشفات (تجاوز حد الغياب)')}
+                              onClick={() => {
+                                if (isSaqaaStudent) {
+                                  setArchiveModalStudent({ id: student.id, name: student.name });
+                                } else {
+                                  archiveStudent(student.id, 'نقل إلى قسم المؤرشفات (تجاوز حد الغياب)');
+                                }
+                              }}
                               className="w-8 h-8 bg-white hover:bg-stone-50 text-theme-primary border border-stone-200 rounded-lg inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
                               title="نقل إلى قسم المؤرشفات"
                               aria-label="نقل إلى قسم المؤرشفات"
@@ -759,6 +933,39 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">مقر السكن (المدينة / البلد)</label>
+                  <input
+                    type="text"
+                    placeholder="مثال: الرياض / السعودية"
+                    value={studentForm.residence}
+                    onChange={e => setStudentForm({ ...studentForm, residence: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">العمر</label>
+                  <input
+                    type="text"
+                    placeholder="مثال: ٢٤"
+                    value={studentForm.age}
+                    onChange={e => setStudentForm({ ...studentForm, age: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">من أين عرفت حلقتنا؟</label>
+                  <input
+                    type="text"
+                    placeholder="مثال: تيليجرام / صديقة / تويتر"
+                    value={studentForm.referralSource}
+                    onChange={e => setStudentForm({ ...studentForm, referralSource: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-bold text-stone-700 mb-1">حالة القيد</label>
@@ -781,6 +988,44 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Conditional Saqaa Al-Ghaym Plan Selectors */}
+              {isSaqaaTrack(tracks.find(t => t.id === studentForm.trackId)) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC]">
+                  <div>
+                    <label className="block text-xs font-bold text-theme-primary mb-1">مقدار الحفظ اليومي</label>
+                    <select
+                      value={studentForm.dailyMemorizationTarget}
+                      onChange={e =>
+                        setStudentForm({
+                          ...studentForm,
+                          dailyMemorizationTarget: e.target.value as 'half_page' | 'full_page'
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs bg-white font-bold text-stone-800"
+                    >
+                      <option value="half_page">نصف صفحة يومياً</option>
+                      <option value="full_page">صفحة كاملة يومياً</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-theme-primary mb-1">حالة اعتماد الخطة</label>
+                    <select
+                      value={studentForm.planApprovalStatus}
+                      onChange={e =>
+                        setStudentForm({
+                          ...studentForm,
+                          planApprovalStatus: e.target.value as 'approved' | 'pending'
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs bg-white font-bold text-stone-800"
+                    >
+                      <option value="approved">الخطة معتمدة</option>
+                      <option value="pending">بانتظار خطة الطالبة</option>
+                    </select>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-stone-700 mb-1">ملاحظات المعلمة والمشرفة</label>
@@ -864,72 +1109,268 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       )}
 
       {/* Partner Assignment Modal */}
-      {partnerModalOpen && selectedStudentForPartner && (
-        <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-stone-200 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center gap-2 mb-3">
-              <span className="text-2xl">🤝</span>
-              <div>
-                <h3 className="font-bold text-stone-900 text-base font-quran">
-                  تعيين الرفيقة القرآنية
-                </h3>
-                <p className="text-xs text-stone-500">
-                  للطالبة: <strong>{selectedStudentForPartner.name}</strong>
-                </p>
+      {partnerModalOpen && selectedStudentForPartner && (() => {
+        const stCircle = circles.find(c => c.id === selectedStudentForPartner.circleId);
+        const stTrack = tracks.find(t => t.id === (selectedStudentForPartner.trackId || stCircle?.trackId));
+        const isSaqaaPartnerTrack = isSaqaaTrack(stTrack);
+        const trackPartnerMode = stTrack?.partnerMode || 'flexible';
+        const isFlexibleSaqaa = isSaqaaPartnerTrack && trackPartnerMode === 'flexible';
+        const isMandatorySaqaa = isSaqaaPartnerTrack && trackPartnerMode === 'mandatory';
+        const allowedCircles = circles.filter(c => {
+          if (c.isArchived) return false;
+          if (isMandatorySaqaa && stTrack) {
+            return c.trackId === stTrack.id;
+          }
+          return true;
+        });
+
+        return (
+          <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-stone-200 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center gap-2 mb-3">
+                <span className="text-2xl">🤝</span>
+                <div>
+                  <h3 className="font-bold text-stone-900 text-base font-quran">
+                    تعيين الرفيقة القرآنية
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    للطالبة: <strong>{selectedStudentForPartner.name}</strong>
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs text-stone-600 mb-4 leading-relaxed bg-[#FAF6F2] p-3 rounded-2xl border border-[#EFE8E2]">
+                {isMandatorySaqaa
+                  ? 'نمط الرفيقة لهذا المسار إلزامي (من داخل الدورة فقط): يتم اختيار الرفيقة من طالبات المسار نفسه.'
+                  : isFlexibleSaqaa
+                  ? 'نمط الرفيقة لهذا المسار مرن: يمكنك اختيار رفيقة من داخل الدورة أو تدوين اسم وبيانات رفيقة من خارج الدورة.'
+                  : 'يتم ربط الطالبة برفيقتها للتعاون في تحدي الخميس، والمراجعة الثنائية المتبادلة، واكتشاف الأخطاء، وحفظ السجلات المشتركة.'}
+              </p>
+
+              <div className="space-y-4">
+                {isFlexibleSaqaa && (
+                  <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC]">
+                    <button
+                      type="button"
+                      onClick={() => setPartnerChoiceMode('internal')}
+                      className={`py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        partnerChoiceMode === 'internal'
+                          ? 'bg-theme-primary text-white shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      من داخل الدورة / المقرأة
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPartnerChoiceMode('external')}
+                      className={`py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        partnerChoiceMode === 'external'
+                          ? 'bg-theme-primary text-white shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      من خارج الدورة
+                    </button>
+                  </div>
+                )}
+
+                {isFlexibleSaqaa && partnerChoiceMode === 'external' ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-stone-700 mb-1">اسم الرفيقة (من خارج الدورة) *</label>
+                      <input
+                        type="text"
+                        placeholder="مثال: أم عبد الرحمن (رفيقة خارجية)"
+                        value={externalPartnerName}
+                        onChange={e => setExternalPartnerName(e.target.value)}
+                        className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs focus:ring-2 focus:ring-[#8E5364]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-stone-700 mb-1">رقم التواصل أو معرّف تيليجرام (اختياري)</label>
+                      <input
+                        type="text"
+                        placeholder="مثال: @partner أو 05xxxxxxxx"
+                        value={externalPartnerContact}
+                        onChange={e => setExternalPartnerContact(e.target.value)}
+                        className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">
+                      {isMandatorySaqaa
+                        ? 'اختاري الرفيقة (من داخل الدورة / المسار نفسه فقط):'
+                        : 'اختاري الرفيقة (من أي حلقة في غيث الغيم):'}
+                    </label>
+                    <select
+                      value={targetPartnerId}
+                      onChange={e => setTargetPartnerId(e.target.value)}
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
+                    >
+                      <option value="">-- اختاري طالبة --</option>
+                      {allowedCircles.map(c => {
+                        const cStudents = students.filter(
+                          s => s.circleId === c.id && s.id !== selectedStudentForPartner.id && !isStudentArchived(s)
+                        );
+                        if (cStudents.length === 0) return null;
+                        return (
+                          <optgroup key={c.id} label={`حلقة: ${c.name} (${c.teacherName})`}>
+                            {cStudents.map(s => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.code}) {s.partnerStudentId ? `[مقترنة مع: ${s.partnerStudentName}]` : '[متاحة]'}
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
+                  <button
+                    type="button"
+                    onClick={() => setPartnerModalOpen(false)}
+                    className="px-4 py-2.5 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition active:scale-95 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSavePartner}
+                    disabled={
+                      isFlexibleSaqaa && partnerChoiceMode === 'external'
+                        ? !externalPartnerName.trim()
+                        : !targetPartnerId
+                    }
+                    style={{ backgroundColor: settings.primaryColor || '#8E5364' }}
+                    className="px-6 py-2.5 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition hover:brightness-105 active:scale-95 cursor-pointer touch-manipulation"
+                  >
+                    تأكيد تعيين الرفيقة
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Multi-Track Enrollment Confirmation Modal */}
+      {multiTrackConfirm && (
+        <div className="fixed inset-0 bg-stone-900/55 backdrop-blur-xs z-[60] flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 shadow-2xl border border-[#E2D5CC] space-y-4 text-right">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-[#FAF6F2] border border-[#E2D5CC] text-theme-primary flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-stone-900 text-sm font-quran">
+                    رصد تسجيل الطالبة في أكثر من مسار
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    تم العثور على سجل مطابق للطالبة «{multiTrackConfirm.payload.name}» في مسار آخر. تحكمي بحالة القيد لكل مسار:
+                  </p>
+                </div>
               </div>
             </div>
 
-            <p className="text-xs text-stone-600 mb-4 leading-relaxed bg-[#FAF6F2] p-3 rounded-2xl border border-[#EFE8E2]">
-              يتم ربط الطالبة برفيقتها للتعاون في <strong>تحدي الخميس</strong>، والمراجعة الثنائية المتبادلة، واكتشاف الأخطاء، وحفظ السجلات المشتركة.
-            </p>
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {/* Target Track Row */}
+              {(() => {
+                const targetTrack = tracks.find(t => t.id === multiTrackConfirm.payload.trackId);
+                const targetCircle = circles.find(c => c.id === multiTrackConfirm.payload.circleId);
+                const isTargetActive = multiTrackConfirm.targetTrackStatus === 'active';
+                return (
+                  <div className="p-3 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-stone-900">
+                        {targetTrack?.name || 'المسار المحدد'} <span className="text-[10px] text-theme-primary">(الحفظ الحالي)</span>
+                      </div>
+                      <div className="text-[11px] text-stone-500">{targetCircle?.name || 'الحلقة المحددة'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMultiTrackConfirm(prev =>
+                          prev
+                            ? {
+                                ...prev,
+                                targetTrackStatus: isTargetActive ? 'suspended' : 'active'
+                              }
+                            : prev
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        isTargetActive
+                          ? 'bg-theme-primary text-white border-theme-primary'
+                          : 'bg-white text-stone-600 border-stone-300'
+                      }`}
+                    >
+                      {isTargetActive ? 'نشطة ✓' : 'غير نشطة'}
+                    </button>
+                  </div>
+                );
+              })()}
 
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  اختاري الرفيقة (من أي حلقة في غيث الغيم):
-                </label>
-                <select
-                  value={targetPartnerId}
-                  onChange={e => setTargetPartnerId(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
-                >
-                  <option value="">-- اختاري طالبة من أي حلقة --</option>
-                  {circles.filter(c => !c.isArchived).map(c => {
-                    const cStudents = students.filter(
-                      s => s.circleId === c.id && s.id !== selectedStudentForPartner.id && !isStudentArchived(s)
-                    );
-                    if (cStudents.length === 0) return null;
-                    return (
-                      <optgroup key={c.id} label={`حلقة: ${c.name} (${c.teacherName})`}>
-                        {cStudents.map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.code}) {s.partnerStudentId ? `[مقترنة مع: ${s.partnerStudentName}]` : '[متاحة]'}
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-                </select>
-              </div>
+              {/* Existing Other-Track Matches */}
+              {multiTrackConfirm.matches.map(m => {
+                const mCircle = circles.find(c => c.id === m.circleId);
+                const mTrack = tracks.find(t => t.id === (m.trackId || mCircle?.trackId));
+                const currentStatus = multiTrackConfirm.matchStatuses[m.id] || m.status;
+                const isMatchActive = currentStatus === 'active';
+                return (
+                  <div key={m.id} className="p-3 rounded-2xl bg-white border border-stone-200 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-stone-900">{mTrack?.name || 'مسار آخر'}</div>
+                      <div className="text-[11px] text-stone-500">{mCircle?.name || 'حلقة سابقة'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMultiTrackConfirm(prev =>
+                          prev
+                            ? {
+                                ...prev,
+                                matchStatuses: {
+                                  ...prev.matchStatuses,
+                                  [m.id]: isMatchActive ? 'archived' : 'active'
+                                }
+                              }
+                            : prev
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        isMatchActive
+                          ? 'bg-theme-primary text-white border-theme-primary'
+                          : 'bg-stone-100 text-stone-600 border-stone-300'
+                      }`}
+                    >
+                      {isMatchActive ? 'نشطة ✓' : 'غير نشطة'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
-                <button
-                  type="button"
-                  onClick={() => setPartnerModalOpen(false)}
-                  className="px-4 py-2.5 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition active:scale-95 cursor-pointer"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSavePartner}
-                  disabled={!targetPartnerId}
-                  style={{ backgroundColor: settings.primaryColor || '#8E5364' }}
-                  className="px-6 py-2.5 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition hover:brightness-105 active:scale-95 cursor-pointer touch-manipulation"
-                >
-                  تأكيد تعيين الرفيقة
-                </button>
-              </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
+              <button
+                type="button"
+                onClick={() => setMultiTrackConfirm(null)}
+                className="px-4 py-2 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition cursor-pointer"
+              >
+                رجوع
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmMultiTrackSave}
+                className="px-5 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+              >
+                تأكيد وحفظ الحالات
+              </button>
             </div>
           </div>
         </div>
@@ -1028,6 +1469,71 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Saqaa Al-Ghaym Archive Reason Modal ("سرد ذاتي" vs "منقطعة") */}
+      {archiveModalStudent && (
+        <div className="fixed inset-0 bg-stone-900/55 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in" dir="rtl">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-[#E2D5CC] space-y-4 text-right">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-[#FAF6F2] border border-[#E2D5CC] text-theme-primary flex items-center justify-center">
+                  <Archive className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-stone-900 text-sm font-quran">نقل الطالبة للأرشيف (سقاء الغيم)</h3>
+                  <p className="text-[11px] text-stone-500">{archiveModalStudent.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArchiveModalStudent(null)}
+                className="w-8 h-8 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-500 flex items-center justify-center cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-stone-600 leading-relaxed">
+              اختاري تصنيف الطالبة عند الأرشفة مع الاحتفاظ بـ 100% من سجلاتها التاريخية وملف إنجازها:
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = archiveModalStudent;
+                  setArchiveModalStudent(null);
+                  await archiveStudent(target.id, 'سرد ذاتي (سقاء الغيم) — متابعة ذاتية مع حفظ كامل السجلات');
+                }}
+                className="w-full p-3.5 rounded-2xl bg-theme-primary hover:bg-theme-primary-hover text-white text-right transition shadow-xs cursor-pointer flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-bold text-xs">سرد ذاتي</div>
+                  <div className="text-[11px] text-white/85 mt-0.5">حفظ كامل السجلات مع تمييز حالتها عن الطالبات المنقطعات</div>
+                </div>
+                <ClipboardCheck className="w-4 h-4 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = archiveModalStudent;
+                  setArchiveModalStudent(null);
+                  await archiveStudent(target.id, 'منقطعة (سقاء الغيم) — فقد بطاقتين بدون عذر');
+                }}
+                className="w-full p-3.5 rounded-2xl bg-[#FDF6F2] hover:bg-[#F5E7DF] text-theme-primary border border-[#E5C3B3] text-right transition cursor-pointer flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-bold text-xs">منقطعة</div>
+                  <div className="text-[11px] text-stone-600 mt-0.5">نقل كطالبة منقطعة عن المسار</div>
+                </div>
+                <AlertTriangle className="w-4 h-4 shrink-0 text-theme-primary" />
+              </button>
+            </div>
           </div>
         </div>
       )}

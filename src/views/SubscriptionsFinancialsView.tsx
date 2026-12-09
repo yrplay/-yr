@@ -4,11 +4,12 @@ import {
   AlertCircle, Search, ArrowRight, ShieldAlert, Check, Edit3, Settings, Calendar, Filter, RotateCcw, Layers, Archive, X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { hasFullAccess, StudentSubscription, isStudentEffectivelyArchived, deduplicateStudentsByName } from '../types';
+import { hasFullAccess, StudentSubscription, isStudentEffectivelyArchived, deduplicateStudentsByName, isSaqaaTrack } from '../types';
 import {
   CANONICAL_HIJRI_MONTHS,
   calculateSubscriptionStats,
   deduplicateSubscriptionsByCycle,
+  formatCohortCycleSpan,
   isExplicitCustomCycleSpan,
   normalizeHijriCycleLabel,
   parseHijriCycle,
@@ -39,7 +40,18 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const todayHijriDay = currentHijriParts.day;
   const defaultActiveCycle = `${CANONICAL_HIJRI_MONTHS[activeHijriMonthIndex - 1]} ${activeHijriYear}هـ`;
 
+  // تحديد المسار النشط إن وجد عزل
+  const activeTrack = useMemo(() => {
+    if (!selectedTrackId || selectedTrackId === 'all') return null;
+    return tracks.find(t => t.id === selectedTrackId) || null;
+  }, [tracks, selectedTrackId]);
+
+  const isSaqaaActive = isSaqaaTrack(activeTrack);
+
   const knownCustomCycles = useMemo(() => {
+    if (!activeTrack || !isSaqaaActive) {
+      return [];
+    }
     const list: string[] = [];
     const seen = new Set<string>();
     const pushCycle = (raw?: string | null) => {
@@ -49,21 +61,54 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       list.push(cleaned);
     };
 
-    (tracks || []).forEach(t => {
-      if (t.isArchived) return;
-      pushCycle(t.subscriptionFee?.customCycleSpan);
-      pushCycle(t.subscriptionFee?.autoPricing?.customCycleSpan);
-    });
+    const cs = activeTrack.cohortSettings;
+    if (cs?.cohorts && cs.cohorts.length > 0) {
+      const sortedCohorts = [...cs.cohorts].sort((a, b) => {
+        const order = { active: 0, previous: 1, archived: 2 };
+        return (order[a.status] ?? 3) - (order[b.status] ?? 3);
+      });
+      sortedCohorts.forEach(c => {
+        pushCycle(
+          c.customCycleSpan ||
+            formatCohortCycleSpan({
+              cohortName: c.name,
+              startDay: c.startDay,
+              startMonth: c.startMonth,
+              startYear: c.startYear || activeHijriYear,
+              endDay: c.endDay,
+              endMonth: c.endMonth,
+              endYear: c.endYear || c.startYear || activeHijriYear
+            })
+        );
+      });
+    }
+
+    pushCycle(activeTrack.subscriptionFee?.customCycleSpan);
+    pushCycle(activeTrack.subscriptionFee?.autoPricing?.customCycleSpan);
+
+    if (cs?.startDay && cs?.startMonth && cs?.endDay && cs?.endMonth) {
+      pushCycle(
+        formatCohortCycleSpan({
+          cohortName: cs.cohortName || 'الدفعة الأولى',
+          startDay: cs.startDay,
+          startMonth: cs.startMonth,
+          startYear: cs.startYear || activeHijriYear,
+          endDay: cs.endDay,
+          endMonth: cs.endMonth,
+          endYear: cs.endYear || cs.startYear || activeHijriYear
+        })
+      );
+    }
 
     (studentSubscriptions || []).forEach(sub => {
       if (!sub?.cycleMonth || (sub.id && LEGACY_SEED_SUBSCRIPTION_IDS.has(sub.id))) return;
-      if (isExplicitCustomCycleSpan(sub.cycleMonth)) {
+      if (sub.trackId === activeTrack.id && !parseHijriCycle(sub.cycleMonth, activeHijriYear)) {
         pushCycle(sub.cycleMonth);
       }
     });
 
     return list;
-  }, [tracks, studentSubscriptions]);
+  }, [activeTrack, isSaqaaActive, studentSubscriptions, activeHijriYear]);
 
   const currentCycle = useMemo(() => {
     const rawSetting = (settings?.currentHijriMonth || '').trim();
@@ -185,6 +230,27 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       knownCustomCycles
     );
 
+  const prevTrackIdRef = React.useRef<string | null | undefined>(selectedTrackId);
+
+  React.useEffect(() => {
+    if (prevTrackIdRef.current !== selectedTrackId) {
+      prevTrackIdRef.current = selectedTrackId;
+      if (isSaqaaActive && knownCustomCycles.length > 0) {
+        setSelectedCycleFilter(knownCustomCycles[0]);
+        return;
+      }
+      if (!isSaqaaActive && isExplicitCustomCycleSpan(selectedCycleFilter)) {
+        setSelectedCycleFilter(defaultActiveCycle);
+        return;
+      }
+    }
+    if (isSaqaaActive && knownCustomCycles.length > 0 && selectedCycleFilter === defaultActiveCycle && !knownCustomCycles.includes(defaultActiveCycle)) {
+      setSelectedCycleFilter(knownCustomCycles[0]);
+    } else if (selectedCycleFilter !== 'all' && !availableCycles.includes(selectedCycleFilter)) {
+      setSelectedCycleFilter(defaultActiveCycle);
+    }
+  }, [selectedTrackId, isSaqaaActive, knownCustomCycles, selectedCycleFilter, availableCycles, defaultActiveCycle]);
+
   // قفل أمني: حصر قسم الاشتراكات والمالية على الإدارة العليا أو من يملك صلاحية إدارة المالية
   const canAccessFinances = isLeader || !!currentUser?.permissions?.canManageFinances;
   if (!canAccessFinances) {
@@ -203,12 +269,6 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       </div>
     );
   }
-
-  // تحديد المسار النشط إن وجد عزل
-  const activeTrack = useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return null;
-    return tracks.find(t => t.id === selectedTrackId) || null;
-  }, [tracks, selectedTrackId]);
 
   // رسم الاشتراك المعتمد للمسار النشط أو العام (مع التسعير التلقائي الحي بحسب اليوم الهجري)
   const resolvedActiveTrackFee = useMemo(
@@ -507,6 +567,28 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold">
                 {resolvedActiveTrackFee.statusBadge}
               </span>
+            )}
+            {isSaqaaActive && activeTrack?.subscriptionFee?.autoPricing?.enabled && (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
+                    resolvedActiveTrackFee?.tier === 'early'
+                      ? 'bg-theme-primary text-white border-theme-primary'
+                      : 'bg-stone-50 text-stone-700 border-stone-200'
+                  }`}
+                >
+                  التسجيل المبكر: {activeTrack.subscriptionFee.autoPricing.earlyRegistration.price} {currency}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
+                    resolvedActiveTrackFee?.tier === 'general'
+                      ? 'bg-theme-primary text-white border-theme-primary'
+                      : 'bg-stone-50 text-stone-700 border-stone-200'
+                  }`}
+                >
+                  التسجيل العام: {activeTrack.subscriptionFee.autoPricing.generalRegistration.price} {currency}
+                </span>
+              </>
             )}
           </div>
         </div>

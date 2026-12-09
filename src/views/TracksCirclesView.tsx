@@ -7,7 +7,18 @@ import {
   Eye, EyeOff, AlertTriangle, X, ExternalLink, CreditCard, FolderOpen, FolderPlus, Sprout, Leaf,
   HeartHandshake, Send, Copy, Settings
 } from 'lucide-react';
-import { Circle, hasFullAccess, Track, defaultMasteryGuideConfig, isStudentEffectivelyArchived } from '../types';
+import {
+  Circle,
+  CohortStatus,
+  hasFullAccess,
+  Track,
+  TrackCohortItem,
+  TrackCustomRequirement,
+  CriterionItem,
+  defaultMasteryGuideConfig,
+  isStudentEffectivelyArchived,
+  isSaqaaTrack
+} from '../types';
 import {
   CircleIconPicker,
   RenderEntityIcon,
@@ -19,7 +30,13 @@ import {
 import { TrackDetailView } from './TrackDetailView';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 import { optimizeImageFile } from '../utils/imageOptimizer';
-import { DEFAULT_TRACK_AUTO_PRICING, resolveTrackSubscriptionFee } from '../services/subscriptionMath';
+import {
+  CANONICAL_HIJRI_MONTHS,
+  DEFAULT_TRACK_AUTO_PRICING,
+  formatCohortCycleSpan,
+  resolveTrackSubscriptionFee,
+  toArabicDigits
+} from '../services/subscriptionMath';
 
 const TRACK_EMOJIS = [
   '🪴', '🌱', '🌿', '🌴', '🌸', '📖', '🌟', '💎', '🕊️', '📜',
@@ -130,6 +147,14 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     studentsCount?: number;
   } | null>(null);
 
+  // Saqaa cohort filter tabs & selection (only visible when Saqaa track is active)
+  const [cohortStatusTab, setCohortStatusTab] = useState<CohortStatus>('active');
+  const [selectedCohortId, setSelectedCohortId] = useState<string | null>(null);
+  const [newRuleTitle, setNewRuleTitle] = useState('');
+  const [newCriterionTitle, setNewCriterionTitle] = useState('');
+  const [newCriterionCount, setNewCriterionCount] = useState<number>(3);
+  const [newCriterionUnit, setNewCriterionUnit] = useState<string>('مرات');
+
   // Form states
   const [trackForm, setTrackForm] = useState({
     name: '',
@@ -138,6 +163,20 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     logoUrl: '',
     textLogo: '',
     icon: '📖',
+    isCohortMode: false,
+    partnerMode: 'flexible' as 'flexible' | 'mandatory',
+    cohortSettings: {
+      cohortName: 'الدفعة الأولى',
+      status: 'active' as CohortStatus,
+      startDay: 18,
+      startMonth: 7,
+      startYear: 1448,
+      endDay: 15,
+      endMonth: 8,
+      endYear: 1448,
+      weeksCount: 4,
+      cohorts: [] as TrackCohortItem[]
+    },
     subscriptionFee: {
       amount: 250,
       currency: 'ر.س',
@@ -156,21 +195,101 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       thursdayChallenges: true,
       customPlansAllowed: true,
       detailedWorkflowText: '',
+      dailyCumulativeRevision: 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
+      weeklyExamRuleText: 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+      customRequirements: [] as TrackCustomRequirement[],
       masteryGuide: { ...defaultMasteryGuideConfig }
     }
   });
   const [circleForm, setCircleForm] = useState({
     name: '', trackId: '', icon: '📖', teacherId: '', supervisorId: '',
     maxStudents: 15, scheduleDays: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
+    weeklyExamDay: 'saturday' as 'saturday' | 'sunday',
+    cohortId: '',
+    cohortStatus: 'active' as CohortStatus,
     startTime: '16:00', endTime: '18:00', earlyPrepCutoffTime: '15:45'
   });
 
   const activeTracks = tracks.filter(t => !t.isArchived);
   const archivedTracks = tracks.filter(t => t.isArchived);
 
-  const currentTrack = tracks.find(t => t.id === selectedTrackId) || activeTracks[0] || tracks[0];
+  const isSaqaaGlobalFilter = Boolean(
+    globalSelectedTrackId &&
+      globalSelectedTrackId !== 'all' &&
+      isSaqaaTrack(tracks.find(t => t.id === globalSelectedTrackId))
+  );
+  const displayedActiveTracks = isSaqaaGlobalFilter
+    ? activeTracks.filter(t => t.id === globalSelectedTrackId || isSaqaaTrack(t))
+    : activeTracks;
 
-  const trackCircles = circles.filter(c => c.trackId === currentTrack?.id && !c.isArchived);
+  const currentTrack = tracks.find(t => t.id === selectedTrackId) || displayedActiveTracks[0] || activeTracks[0] || tracks[0];
+  const isCurrentSaqaa = isSaqaaTrack(currentTrack);
+
+  const getTrackCohorts = (trackObj?: Track | null): TrackCohortItem[] => {
+    if (!trackObj || !isSaqaaTrack(trackObj)) return [];
+    const savedCohorts = trackObj.cohortSettings?.cohorts;
+    if (Array.isArray(savedCohorts) && savedCohorts.length > 0) {
+      return savedCohorts;
+    }
+    const cs = trackObj.cohortSettings;
+    const sDay = cs?.startDay ?? 18;
+    const sMonth = cs?.startMonth ?? 7;
+    const sYear = cs?.startYear ?? 1448;
+    const eDay = cs?.endDay ?? 15;
+    const eMonth = cs?.endMonth ?? 8;
+    const eYear = cs?.endYear ?? sYear;
+    const cName = cs?.cohortName || 'الدفعة الأولى';
+    const span =
+      (trackObj.subscriptionFee?.customCycleSpan || '').trim() ||
+      formatCohortCycleSpan({
+        cohortName: cName,
+        startDay: sDay,
+        startMonth: sMonth,
+        startYear: sYear,
+        endDay: eDay,
+        endMonth: eMonth,
+        endYear: eYear
+      });
+    return [
+      {
+        id: 'cohort-primary',
+        name: cName,
+        status: cs?.status || 'active',
+        startDay: sDay,
+        startMonth: sMonth,
+        startYear: sYear,
+        endDay: eDay,
+        endMonth: eMonth,
+        endYear: eYear,
+        weeksCount: cs?.weeksCount ?? 4,
+        customCycleSpan: span,
+        earlyPrice: trackObj.subscriptionFee?.autoPricing?.earlyRegistration?.price ?? 50,
+        generalPrice: trackObj.subscriptionFee?.autoPricing?.generalRegistration?.price ?? 60
+      }
+    ];
+  };
+
+  const currentTrackCohorts = getTrackCohorts(currentTrack);
+  const filteredTrackCohorts = isCurrentSaqaa
+    ? currentTrackCohorts.filter(c => (c.status || 'active') === cohortStatusTab)
+    : [];
+
+  const allTrackCircles = circles.filter(c => c.trackId === currentTrack?.id && !c.isArchived);
+  const trackCircles = isCurrentSaqaa
+    ? allTrackCircles.filter(circle => {
+        if (selectedCohortId) {
+          const isFirstActiveCohort =
+            filteredTrackCohorts[0]?.id === selectedCohortId && cohortStatusTab === 'active';
+          if (circle.cohortId) return circle.cohortId === selectedCohortId;
+          return isFirstActiveCohort;
+        }
+        const circleCohort = currentTrackCohorts.find(ch => ch.id === circle.cohortId);
+        const effectiveStatus: CohortStatus =
+          circle.cohortStatus || circleCohort?.status || 'active';
+        return effectiveStatus === cohortStatusTab;
+      })
+    : allTrackCircles;
+
   const archivedTrackCircles = circles.filter(c => c.trackId === currentTrack?.id && c.isArchived);
   const trackStudents = students.filter(s => s.trackId === currentTrack?.id && s.status === 'active' && !s.archived);
 
@@ -198,8 +317,56 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     );
   }
 
+  const buildDefaultUnifiedCriteria = (mg?: Track['systemRules'] extends infer R ? any : any): CriterionItem[] => {
+    if (mg?.unifiedCriteria && Array.isArray(mg.unifiedCriteria) && mg.unifiedCriteria.length > 0) {
+      return mg.unifiedCriteria.map((c: CriterionItem) => ({ ...c }));
+    }
+    const base: CriterionItem[] = [
+      { id: 'crit-listen', title: 'الاستماع للمقرئ', count: mg?.listenToReciterTimes || 5, unit: 'مرات تكرار' },
+      { id: 'crit-recite', title: 'التلاوة نظراً من المصحف', count: mg?.reciteLookingTimes || 5, unit: 'مرات تلاوة' },
+      { id: 'crit-repeat', title: 'التكرار المتقن غيباً', count: mg?.masteryRepetitionTimes || 10, unit: 'مرة غيباً' }
+    ];
+    if (Array.isArray(mg?.customCriteria)) {
+      mg.customCriteria.forEach((c: any, idx: number) => {
+        base.push({
+          id: c.id || `crit-custom-${idx}`,
+          title: c.title,
+          count: c.count || 1,
+          unit: c.unit || 'مرات',
+          description: c.description
+        });
+      });
+    }
+    return base;
+  };
+
   const handleOpenTrackModal = (track?: Track) => {
+    setNewRuleTitle('');
+    setNewCriterionTitle('');
     if (track) {
+      const cohortEnabled = isSaqaaTrack(track);
+      const cs = track.cohortSettings;
+      const startDay = cs?.startDay ?? 18;
+      const startMonth = cs?.startMonth ?? 7;
+      const startYear = cs?.startYear ?? 1448;
+      const endDay = cs?.endDay ?? 15;
+      const endMonth = cs?.endMonth ?? 8;
+      const endYear = cs?.endYear ?? startYear;
+      const cohortName = cs?.cohortName || 'الدفعة الأولى';
+      const generatedSpan = formatCohortCycleSpan({
+        cohortName,
+        startDay,
+        startMonth,
+        startYear,
+        endDay,
+        endMonth,
+        endYear
+      });
+      const existingCohorts = getTrackCohorts(track);
+      const existingSpan =
+        (track.subscriptionFee?.customCycleSpan || track.subscriptionFee?.autoPricing?.customCycleSpan || '').trim() ||
+        (cohortEnabled ? generatedSpan : '');
+
       setEditingTrack(track);
       setTrackForm({
         name: track.name,
@@ -208,17 +375,28 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         logoUrl: track.logoUrl || '',
         textLogo: track.textLogo || track.logoText || '',
         icon: normalizeEntityIcon(track.icon, '📖'),
+        isCohortMode: cohortEnabled,
+        partnerMode: track.partnerMode || 'flexible',
+        cohortSettings: {
+          cohortName,
+          status: cs?.status || 'active',
+          startDay,
+          startMonth,
+          startYear,
+          endDay,
+          endMonth,
+          endYear,
+          weeksCount: cs?.weeksCount ?? 4,
+          cohorts: existingCohorts
+        },
         subscriptionFee: {
           amount: track.subscriptionFee?.amount ?? 250,
           currency: track.subscriptionFee?.currency || 'ر.س',
           period: track.subscriptionFee?.period || 'monthly',
           notes: track.subscriptionFee?.notes || '',
-          customCycleSpan:
-            track.subscriptionFee?.customCycleSpan ||
-            track.subscriptionFee?.autoPricing?.customCycleSpan ||
-            '',
+          customCycleSpan: existingSpan,
           autoPricing: {
-            enabled: Boolean(track.subscriptionFee?.autoPricing?.enabled),
+            enabled: cohortEnabled ? (track.subscriptionFee?.autoPricing?.enabled ?? true) : false,
             earlyRegistration: {
               startDay: track.subscriptionFee?.autoPricing?.earlyRegistration?.startDay ?? 1,
               endDay: track.subscriptionFee?.autoPricing?.earlyRegistration?.endDay ?? 9,
@@ -229,10 +407,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
               endDay: track.subscriptionFee?.autoPricing?.generalRegistration?.endDay ?? 13,
               price: track.subscriptionFee?.autoPricing?.generalRegistration?.price ?? 60
             },
-            customCycleSpan:
-              track.subscriptionFee?.autoPricing?.customCycleSpan ||
-              track.subscriptionFee?.customCycleSpan ||
-              ''
+            customCycleSpan: existingSpan
           }
         },
         systemRules: {
@@ -241,7 +416,19 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           thursdayChallenges: track.systemRules?.thursdayChallenges ?? true,
           customPlansAllowed: track.systemRules?.customPlansAllowed ?? true,
           detailedWorkflowText: track.systemRules?.detailedWorkflowText || '',
-          masteryGuide: track.systemRules?.masteryGuide || { ...defaultMasteryGuideConfig }
+          dailyCumulativeRevision:
+            track.systemRules?.dailyCumulativeRevision ||
+            'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
+          weeklyExamRuleText:
+            track.systemRules?.weeklyExamRuleText ||
+            'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+          customRequirements: Array.isArray(track.systemRules?.customRequirements)
+            ? track.systemRules.customRequirements.map(r => ({ ...r }))
+            : [],
+          masteryGuide: {
+            ...(track.systemRules?.masteryGuide || defaultMasteryGuideConfig),
+            unifiedCriteria: buildDefaultUnifiedCriteria(track.systemRules?.masteryGuide)
+          }
         }
       });
     } else {
@@ -253,6 +440,20 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         logoUrl: '',
         textLogo: '',
         icon: '📖',
+        isCohortMode: false,
+        partnerMode: 'flexible',
+        cohortSettings: {
+          cohortName: 'الدفعة الأولى',
+          status: 'active',
+          startDay: 18,
+          startMonth: 7,
+          startYear: 1448,
+          endDay: 15,
+          endMonth: 8,
+          endYear: 1448,
+          weeksCount: 4,
+          cohorts: []
+        },
         subscriptionFee: {
           amount: 250,
           currency: 'ر.س',
@@ -271,7 +472,13 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           thursdayChallenges: true,
           customPlansAllowed: true,
           detailedWorkflowText: '',
-          masteryGuide: { ...defaultMasteryGuideConfig }
+          dailyCumulativeRevision: 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
+          weeklyExamRuleText: 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+          customRequirements: [],
+          masteryGuide: {
+            ...defaultMasteryGuideConfig,
+            unifiedCriteria: buildDefaultUnifiedCriteria(defaultMasteryGuideConfig)
+          }
         }
       });
     }
@@ -298,9 +505,61 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     e.preventDefault();
     if (!trackForm.name.trim()) return;
     const cleanedTextLogo = (trackForm.textLogo || '').trim();
-    const cleanedCycleSpan = (trackForm.subscriptionFee.customCycleSpan || '').trim();
-    const normalizedPayload = {
+    const effectiveCohortMode = Boolean(trackForm.isCohortMode || trackForm.name.includes('سقاء الغيم'));
+    const cs = trackForm.cohortSettings;
+    const formattedSpan = effectiveCohortMode
+      ? formatCohortCycleSpan({
+          cohortName: cs.cohortName || 'الدفعة الأولى',
+          startDay: cs.startDay || 18,
+          startMonth: cs.startMonth || 7,
+          startYear: cs.startYear || 1448,
+          endDay: cs.endDay || 15,
+          endMonth: cs.endMonth || 8,
+          endYear: cs.endYear || cs.startYear || 1448
+        })
+      : '';
+    const cleanedCycleSpan = effectiveCohortMode
+      ? (formattedSpan || (trackForm.subscriptionFee.customCycleSpan || '').trim())
+      : '';
+
+    const primaryCohortEntry: TrackCohortItem = {
+      id: cs.cohorts?.[0]?.id || 'cohort-primary',
+      name: (cs.cohortName || 'الدفعة الأولى').trim(),
+      status: cs.status || 'active',
+      startDay: cs.startDay || 18,
+      startMonth: cs.startMonth || 7,
+      startYear: cs.startYear || 1448,
+      endDay: cs.endDay || 15,
+      endMonth: cs.endMonth || 8,
+      endYear: cs.endYear || cs.startYear || 1448,
+      weeksCount: cs.weeksCount || 4,
+      customCycleSpan: cleanedCycleSpan,
+      earlyPrice: trackForm.subscriptionFee.autoPricing?.earlyRegistration?.price ?? 50,
+      generalPrice: trackForm.subscriptionFee.autoPricing?.generalRegistration?.price ?? 60
+    };
+    const mergedCohorts = effectiveCohortMode
+      ? cs.cohorts && cs.cohorts.length > 0
+        ? cs.cohorts.map((item, idx) => (idx === 0 ? { ...item, ...primaryCohortEntry } : item))
+        : [primaryCohortEntry]
+      : undefined;
+
+    const criteriaList = trackForm.systemRules.masteryGuide?.unifiedCriteria || [];
+    const listenItem = criteriaList.find(c => c.id === 'crit-listen' || c.title.includes('استماع'));
+    const reciteItem = criteriaList.find(c => c.id === 'crit-recite' || c.title.includes('نظراً'));
+    const repeatItem = criteriaList.find(c => c.id === 'crit-repeat' || c.title.includes('تكرار'));
+
+    const normalizedPayload: Partial<Track> = {
       ...trackForm,
+      isCohortMode: effectiveCohortMode,
+      ...(effectiveCohortMode
+        ? {
+            partnerMode: trackForm.partnerMode || 'flexible',
+            cohortSettings: {
+              ...cs,
+              cohorts: mergedCohorts
+            }
+          }
+        : {}),
       logoUrl: trackForm.logoUrl || '',
       textLogo: trackForm.logoUrl ? '' : cleanedTextLogo,
       logoText: trackForm.logoUrl ? '' : cleanedTextLogo,
@@ -310,7 +569,19 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         customCycleSpan: cleanedCycleSpan,
         autoPricing: {
           ...trackForm.subscriptionFee.autoPricing,
+          enabled: effectiveCohortMode ? Boolean(trackForm.subscriptionFee.autoPricing?.enabled) : false,
           customCycleSpan: cleanedCycleSpan
+        }
+      },
+      systemRules: {
+        ...trackForm.systemRules,
+        atqiniHomeworkRequired: effectiveCohortMode ? false : trackForm.systemRules.atqiniHomeworkRequired,
+        masteryGuide: {
+          ...trackForm.systemRules.masteryGuide,
+          unifiedCriteria: criteriaList,
+          listenToReciterTimes: listenItem?.count || trackForm.systemRules.masteryGuide?.listenToReciterTimes || 5,
+          reciteLookingTimes: reciteItem?.count || trackForm.systemRules.masteryGuide?.reciteLookingTimes || 5,
+          masteryRepetitionTimes: repeatItem?.count || trackForm.systemRules.masteryGuide?.masteryRepetitionTimes || 10
         }
       }
     };
@@ -330,7 +601,12 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
   const handleOpenCircleModal = (circle?: Circle) => {
     const defaultTrackId = currentTrack?.id || activeTracks[0]?.id || tracks[0]?.id || '';
+    const defaultTrackObj = tracks.find(t => t.id === defaultTrackId);
+    const defaultCohorts = getTrackCohorts(defaultTrackObj);
+    const defaultCohortId = selectedCohortId || defaultCohorts[0]?.id || '';
     if (circle) {
+      const cTrack = tracks.find(t => t.id === (circle.trackId || defaultTrackId));
+      const cCohorts = getTrackCohorts(cTrack);
       setEditingCircle(circle);
       setCircleForm({
         name: circle.name,
@@ -340,6 +616,9 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         supervisorId: circle.supervisorId,
         maxStudents: circle.maxStudents || 15,
         scheduleDays: circle.scheduleDays || ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
+        weeklyExamDay: circle.weeklyExamDay || 'saturday',
+        cohortId: circle.cohortId || cCohorts[0]?.id || '',
+        cohortStatus: circle.cohortStatus || cohortStatusTab || 'active',
         startTime: circle.startTime || '16:00',
         endTime: circle.endTime || '18:00',
         earlyPrepCutoffTime: circle.earlyPrepCutoffTime || '15:45'
@@ -354,6 +633,9 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         supervisorId: supervisors[0]?.id || '',
         maxStudents: 15,
         scheduleDays: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
+        weeklyExamDay: 'saturday',
+        cohortId: defaultCohortId,
+        cohortStatus: cohortStatusTab || 'active',
         startTime: '16:00',
         endTime: '18:00',
         earlyPrepCutoffTime: '15:45'
@@ -369,10 +651,21 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     const supervisor = users.find(u => u.id === circleForm.supervisorId);
 
     const trackId = circleForm.trackId || currentTrack?.id || activeTracks[0]?.id || tracks[0]?.id || 't-1';
+    const targetTrackObj = tracks.find(t => t.id === trackId);
+    const targetCohorts = getTrackCohorts(targetTrackObj);
+    const matchedCohort = targetCohorts.find(c => c.id === circleForm.cohortId);
+
     const payload = {
       ...circleForm,
       icon: normalizeEntityIcon(circleForm.icon, '📖'),
       trackId,
+      ...(isSaqaaTrack(targetTrackObj)
+        ? {
+            cohortId: matchedCohort?.id || circleForm.cohortId || targetCohorts[0]?.id,
+            cohortStatus: matchedCohort?.status || circleForm.cohortStatus || 'active',
+            cohortLabel: matchedCohort?.name || targetCohorts[0]?.name
+          }
+        : {}),
       teacherName: teacher ? teacher.name : 'غير محدد',
       supervisorName: supervisor ? supervisor.name : 'غير محدد'
     };
@@ -513,12 +806,13 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
       {/* Track Selection Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {activeTracks.map((track) => (
+        {displayedActiveTracks.map((track) => (
           <button
             key={track.id}
             onClick={() => { 
               setSelectedTrackId(track.id); 
               setSelectedCircleId(null); 
+              setSelectedCohortId(null);
               setGlobalSelectedTrackId(track.id);
             }}
             className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
@@ -713,6 +1007,118 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         </div>
       )}
 
+      {/* Saqaa Al-Ghaym Cohort Filter Tabs & Cohort Cards (ONLY when Saqaa track is active) */}
+      {isCurrentSaqaa && (
+        <div className="bg-white p-5 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              {(
+                [
+                  { id: 'active', label: 'الدفعات النشطة' },
+                  { id: 'previous', label: 'الدفعات السابقة' },
+                  { id: 'archived', label: 'الدفعات المؤرشفة' }
+                ] as const
+              ).map(tab => {
+                const count = currentTrackCohorts.filter(c => (c.status || 'active') === tab.id).length;
+                const activeTabBtn = cohortStatusTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setCohortStatusTab(tab.id);
+                      setSelectedCohortId(null);
+                      setSelectedCircleId(null);
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      activeTabBtn
+                        ? 'bg-theme-primary text-white shadow-2xs'
+                        : 'bg-[#FAF6F2] text-stone-700 hover:bg-[#F2ECE6] border border-[#E8DFD8]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                      activeTabBtn ? 'bg-white/20 text-white' : 'bg-white text-stone-600'
+                    }`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {hasFullAccess(currentUser) && currentTrack && (
+              <button
+                type="button"
+                onClick={() => handleOpenTrackModal(currentTrack)}
+                className="px-3 py-2 rounded-xl bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] text-xs font-bold transition flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إدارة وإضافة الدفعات</span>
+              </button>
+            )}
+          </div>
+
+          {filteredTrackCohorts.length === 0 ? (
+            <div className="p-5 rounded-2xl bg-[#FCFAF8] border border-dashed border-[#E2D5CC] text-center text-xs text-stone-500">
+              لا توجد دفعات ضمن هذا التصنيف حالياً.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {filteredTrackCohorts.map((cohort, idx) => {
+                const isSelectedCohort = selectedCohortId === cohort.id;
+                const cohortCirclesCount = allTrackCircles.filter(circle => {
+                  if (circle.cohortId) return circle.cohortId === cohort.id;
+                  return idx === 0 && cohortStatusTab === 'active';
+                }).length;
+                const spanLabel =
+                  cohort.customCycleSpan ||
+                  formatCohortCycleSpan({
+                    cohortName: cohort.name,
+                    startDay: cohort.startDay,
+                    startMonth: cohort.startMonth,
+                    startYear: cohort.startYear,
+                    endDay: cohort.endDay,
+                    endMonth: cohort.endMonth,
+                    endYear: cohort.endYear
+                  });
+                return (
+                  <button
+                    key={cohort.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCohortId(isSelectedCohort ? null : cohort.id);
+                      setSelectedCircleId(null);
+                    }}
+                    className={`p-4 rounded-2xl border text-right transition cursor-pointer flex flex-col justify-between gap-2 ${
+                      isSelectedCohort
+                        ? 'bg-[#FCF7F9] border-theme-primary ring-2 ring-theme-primary/20 shadow-xs'
+                        : 'bg-[#FCFAF8] border-[#E8DFD8] hover:border-theme-primary/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm text-stone-900">{cohort.name}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        isSelectedCohort ? 'bg-theme-primary text-white' : 'bg-white text-theme-primary border border-[#E5C3B3]'
+                      }`}>
+                        {cohortCirclesCount} حلقات
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-bold text-theme-primary">{spanLabel}</div>
+                    <div className="flex items-center justify-between text-[10px] text-stone-500 pt-1 border-t border-stone-200/60">
+                      <span>المدة: {toArabicDigits(cohort.weeksCount || 4)} أسابيع</span>
+                      <span>
+                        {cohort.earlyPrice ?? 50} / {cohort.generalPrice ?? 60} ﷼
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Circles Grid Section */}
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -834,6 +1240,12 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                       <span>الوقت: {circle.startTime} - {circle.endTime}</span>
                       <span className="text-amber-700 font-medium">التحضير: حتى {circle.earlyPrepCutoffTime}</span>
                     </div>
+                    {isSaqaaTrack(currentTrack) && (
+                      <div className="flex items-center justify-between text-[11px] pt-1 text-theme-primary font-bold">
+                        <span>الاختبار والتسميع الأسبوعي:</span>
+                        <span>{circle.weeklyExamDay === 'sunday' ? 'الأحد' : 'السبت'}</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between pt-3 border-t border-stone-100">
@@ -1327,7 +1739,24 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                   required
                   placeholder="مثال: مسار إتقان وضبط المتشابهات"
                   value={trackForm.name}
-                  onChange={e => setTrackForm({ ...trackForm, name: e.target.value })}
+                  onChange={e => {
+                    const nextName = e.target.value;
+                    const isSaqaaName = nextName.includes('سقاء الغيم');
+                    setTrackForm(prev => ({
+                      ...prev,
+                      name: nextName,
+                      isCohortMode: isSaqaaName ? true : prev.isCohortMode,
+                      subscriptionFee: isSaqaaName
+                        ? {
+                            ...prev.subscriptionFee,
+                            autoPricing: {
+                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                              enabled: true
+                            }
+                          }
+                        : prev.subscriptionFee
+                    }));
+                  }}
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs focus:ring-2 focus:ring-[#8E5364]"
                 />
               </div>
@@ -1532,265 +1961,644 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                   />
                 </div>
 
-                {/* التسعير التلقائي حسب موعد التسجيل (هجري) */}
+                {/* وضع الدفعات المرنة والبطاقة اليومية (سقاء الغيم) — معزول تماماً عن بقية المسارات */}
                 {(() => {
+                  const isCohortModeActive = Boolean(trackForm.isCohortMode || (trackForm.name || '').includes('سقاء الغيم'));
                   const autoPricing = trackForm.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING;
                   const resolvedPreview = resolveTrackSubscriptionFee(
-                    { subscriptionFee: trackForm.subscriptionFee },
+                    {
+                      name: trackForm.name,
+                      isCohortMode: isCohortModeActive,
+                      subscriptionFee: trackForm.subscriptionFee
+                    },
                     undefined,
                     trackForm.subscriptionFee.amount
                   );
 
                   return (
                     <div className="pt-2.5 mt-1 border-t border-stone-200/80 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <span className="block text-[11px] font-bold text-stone-800">
-                            التسعير التلقائي حسب موعد التسجيل (هجري)
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={autoPricing.enabled}
-                          onClick={() =>
-                            setTrackForm(prev => ({
-                              ...prev,
-                              subscriptionFee: {
-                                ...prev.subscriptionFee,
-                                autoPricing: {
-                                  ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                  enabled: !autoPricing.enabled
-                                }
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isCohortModeActive}
+                        onClick={() => {
+                          const nextEnabled = !isCohortModeActive;
+                          setTrackForm(prev => ({
+                            ...prev,
+                            isCohortMode: nextEnabled,
+                            subscriptionFee: {
+                              ...prev.subscriptionFee,
+                              autoPricing: {
+                                ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                enabled: nextEnabled
                               }
-                            }))
-                          }
-                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer shrink-0 ${
-                            autoPricing.enabled
-                              ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
-                              : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                            }
+                          }));
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                          isCohortModeActive
+                            ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                            : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                        }`}
+                      >
+                        <span className="text-right">تفعيل وضع الدفعات المرنة والبطاقة اليومية (سقاء الغيم)</span>
+                        <span
+                          className={`w-8 h-4 rounded-full p-0.5 transition flex items-center shrink-0 ${
+                            isCohortModeActive ? 'bg-white/30 justify-start' : 'bg-stone-200 justify-end'
                           }`}
                         >
-                          <span
-                            className={`w-7 h-4 rounded-full p-0.5 transition flex items-center ${
-                              autoPricing.enabled ? 'bg-white/30 justify-start' : 'bg-stone-200 justify-end'
-                            }`}
-                          >
-                            <span className="w-3 h-3 rounded-full bg-white shadow-xs block" />
-                          </span>
-                          <span>تفعيل التسعير التلقائي (تسجيل مبكر / تسجيل عام)</span>
-                        </button>
-                      </div>
+                          <span className="w-3 h-3 rounded-full bg-white shadow-xs block" />
+                        </span>
+                      </button>
 
-                      {autoPricing.enabled && (
-                        <div className="space-y-2.5 p-3 bg-white rounded-2xl border border-[#E5C3B3] shadow-2xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-100">
+                      {isCohortModeActive && (
+                        <div className="space-y-3 p-3.5 bg-white rounded-2xl border border-[#E5C3B3] shadow-2xs">
+                          {/* اسم الدفعة وحالتها */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-bold text-stone-700 mb-1">اسم الدفعة</label>
+                              <input
+                                type="text"
+                                placeholder="مثال: الدفعة الأولى"
+                                value={trackForm.cohortSettings.cohortName}
+                                onChange={e => {
+                                  const nextName = e.target.value;
+                                  const nextSpan = formatCohortCycleSpan({
+                                    cohortName: nextName,
+                                    startDay: trackForm.cohortSettings.startDay,
+                                    startMonth: trackForm.cohortSettings.startMonth,
+                                    startYear: trackForm.cohortSettings.startYear,
+                                    endDay: trackForm.cohortSettings.endDay,
+                                    endMonth: trackForm.cohortSettings.endMonth,
+                                    endYear: trackForm.cohortSettings.endYear
+                                  });
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    cohortSettings: { ...prev.cohortSettings, cohortName: nextName },
+                                    subscriptionFee: {
+                                      ...prev.subscriptionFee,
+                                      customCycleSpan: nextSpan,
+                                      autoPricing: {
+                                        ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                        customCycleSpan: nextSpan
+                                      }
+                                    }
+                                  }));
+                                }}
+                                className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-[#FCFAF8] font-bold text-stone-800"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-700 mb-1">تصنيف الدفعة</label>
+                              <select
+                                value={trackForm.cohortSettings.status}
+                                onChange={e =>
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    cohortSettings: { ...prev.cohortSettings, status: e.target.value as CohortStatus }
+                                  }))
+                                }
+                                className="w-full px-2.5 py-2 border border-stone-200 rounded-xl text-xs bg-[#FCFAF8] font-bold"
+                              >
+                                <option value="active">نشطة</option>
+                                <option value="previous">سابقة</option>
+                                <option value="archived">مؤرشفة</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {/* القوائم المنسدلة المنظمة لبداية ونهاية الدفعة (هجري) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                              <span className="block text-[11px] font-bold text-theme-primary">بداية الدفعة (هجري)</span>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <select
+                                  value={trackForm.cohortSettings.startDay}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 1;
+                                    const nextSpan = formatCohortCycleSpan({
+                                      cohortName: trackForm.cohortSettings.cohortName,
+                                      startDay: val,
+                                      startMonth: trackForm.cohortSettings.startMonth,
+                                      startYear: trackForm.cohortSettings.startYear,
+                                      endDay: trackForm.cohortSettings.endDay,
+                                      endMonth: trackForm.cohortSettings.endMonth,
+                                      endYear: trackForm.cohortSettings.endYear
+                                    });
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, startDay: val },
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        customCycleSpan: nextSpan,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          customCycleSpan: nextSpan
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                >
+                                  {Array.from({ length: 30 }, (_, i) => i + 1).map(d => (
+                                    <option key={d} value={d}>{toArabicDigits(d)}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={trackForm.cohortSettings.startMonth}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 1;
+                                    const nextSpan = formatCohortCycleSpan({
+                                      cohortName: trackForm.cohortSettings.cohortName,
+                                      startDay: trackForm.cohortSettings.startDay,
+                                      startMonth: val,
+                                      startYear: trackForm.cohortSettings.startYear,
+                                      endDay: trackForm.cohortSettings.endDay,
+                                      endMonth: trackForm.cohortSettings.endMonth,
+                                      endYear: trackForm.cohortSettings.endYear
+                                    });
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, startMonth: val },
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        customCycleSpan: nextSpan,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          customCycleSpan: nextSpan
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                >
+                                  {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                                    <option key={m} value={idx + 1}>{m}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={trackForm.cohortSettings.startYear}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 1448;
+                                    const nextSpan = formatCohortCycleSpan({
+                                      cohortName: trackForm.cohortSettings.cohortName,
+                                      startDay: trackForm.cohortSettings.startDay,
+                                      startMonth: trackForm.cohortSettings.startMonth,
+                                      startYear: val,
+                                      endDay: trackForm.cohortSettings.endDay,
+                                      endMonth: trackForm.cohortSettings.endMonth,
+                                      endYear: val
+                                    });
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, startYear: val, endYear: val },
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        customCycleSpan: nextSpan,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          customCycleSpan: nextSpan
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                >
+                                  {[1447, 1448, 1449].map(y => (
+                                    <option key={y} value={y}>{toArabicDigits(y)}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                              <span className="block text-[11px] font-bold text-theme-primary">نهاية الدفعة (هجري)</span>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <select
+                                  value={trackForm.cohortSettings.endDay}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 15;
+                                    const nextSpan = formatCohortCycleSpan({
+                                      cohortName: trackForm.cohortSettings.cohortName,
+                                      startDay: trackForm.cohortSettings.startDay,
+                                      startMonth: trackForm.cohortSettings.startMonth,
+                                      startYear: trackForm.cohortSettings.startYear,
+                                      endDay: val,
+                                      endMonth: trackForm.cohortSettings.endMonth,
+                                      endYear: trackForm.cohortSettings.endYear
+                                    });
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, endDay: val },
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        customCycleSpan: nextSpan,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          customCycleSpan: nextSpan
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                >
+                                  {Array.from({ length: 30 }, (_, i) => i + 1).map(d => (
+                                    <option key={d} value={d}>{toArabicDigits(d)}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={trackForm.cohortSettings.endMonth}
+                                  onChange={e => {
+                                    const val = Number(e.target.value) || 8;
+                                    const nextSpan = formatCohortCycleSpan({
+                                      cohortName: trackForm.cohortSettings.cohortName,
+                                      startDay: trackForm.cohortSettings.startDay,
+                                      startMonth: trackForm.cohortSettings.startMonth,
+                                      startYear: trackForm.cohortSettings.startYear,
+                                      endDay: trackForm.cohortSettings.endDay,
+                                      endMonth: val,
+                                      endYear: trackForm.cohortSettings.endYear
+                                    });
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, endMonth: val },
+                                      subscriptionFee: {
+                                        ...prev.subscriptionFee,
+                                        customCycleSpan: nextSpan,
+                                        autoPricing: {
+                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                          customCycleSpan: nextSpan
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                >
+                                  {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                                    <option key={m} value={idx + 1}>{m}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={trackForm.cohortSettings.weeksCount}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      cohortSettings: { ...prev.cohortSettings, weeksCount: Number(e.target.value) || 4 }
+                                    }))
+                                  }
+                                  className="px-2 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                                  title="عدد أسابيع الدفعة"
+                                >
+                                  {[3, 4, 5, 6, 8, 10, 12].map(w => (
+                                    <option key={w} value={w}>{toArabicDigits(w)} أسابيع</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* المعاينة التلقائية المنسقة للدفعة */}
+                          <div className="px-3 py-2 rounded-xl bg-[#FDF6F2] border border-[#E5C3B3] text-[11px] font-bold text-theme-primary flex items-center justify-between gap-2 flex-wrap">
+                            <span>
+                              {formatCohortCycleSpan({
+                                cohortName: trackForm.cohortSettings.cohortName,
+                                startDay: trackForm.cohortSettings.startDay,
+                                startMonth: trackForm.cohortSettings.startMonth,
+                                startYear: trackForm.cohortSettings.startYear,
+                                endDay: trackForm.cohortSettings.endDay,
+                                endMonth: trackForm.cohortSettings.endMonth,
+                                endYear: trackForm.cohortSettings.endYear
+                              })}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cs = trackForm.cohortSettings;
+                                const span = formatCohortCycleSpan({
+                                  cohortName: cs.cohortName,
+                                  startDay: cs.startDay,
+                                  startMonth: cs.startMonth,
+                                  startYear: cs.startYear,
+                                  endDay: cs.endDay,
+                                  endMonth: cs.endMonth,
+                                  endYear: cs.endYear
+                                });
+                                const newCohort: TrackCohortItem = {
+                                  id: `cohort-${Date.now()}`,
+                                  name: (cs.cohortName || 'دفعة جديدة').trim(),
+                                  status: cs.status || 'active',
+                                  startDay: cs.startDay,
+                                  startMonth: cs.startMonth,
+                                  startYear: cs.startYear,
+                                  endDay: cs.endDay,
+                                  endMonth: cs.endMonth,
+                                  endYear: cs.endYear,
+                                  weeksCount: cs.weeksCount,
+                                  customCycleSpan: span,
+                                  earlyPrice: autoPricing.earlyRegistration.price,
+                                  generalPrice: autoPricing.generalRegistration.price
+                                };
+                                setTrackForm(prev => ({
+                                  ...prev,
+                                  cohortSettings: {
+                                    ...prev.cohortSettings,
+                                    cohorts: [...(prev.cohortSettings.cohorts || []), newCohort]
+                                  }
+                                }));
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-theme-primary text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>حفظ كدفعة جديدة بالقائمة</span>
+                            </button>
+                          </div>
+
+                          {trackForm.cohortSettings.cohorts.length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              <span className="block text-[10px] font-bold text-stone-500">الدفعات المسجلة بالمسار:</span>
+                              <div className="space-y-1 max-h-32 overflow-y-auto">
+                                {trackForm.cohortSettings.cohorts.map((ch, idx) => (
+                                  <div key={ch.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#FCFAF8] border border-stone-200 text-[11px]">
+                                    <span className="font-bold text-stone-800 truncate">{ch.customCycleSpan || ch.name}</span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <select
+                                        value={ch.status}
+                                        onChange={e =>
+                                          setTrackForm(prev => ({
+                                            ...prev,
+                                            cohortSettings: {
+                                              ...prev.cohortSettings,
+                                              cohorts: prev.cohortSettings.cohorts.map((item, i) =>
+                                                i === idx ? { ...item, status: e.target.value as CohortStatus } : item
+                                              )
+                                            }
+                                          }))
+                                        }
+                                        className="px-1.5 py-0.5 border border-stone-200 rounded-lg text-[10px] bg-white font-bold"
+                                      >
+                                        <option value="active">نشطة</option>
+                                        <option value="previous">سابقة</option>
+                                        <option value="archived">مؤرشفة</option>
+                                      </select>
+                                      {trackForm.cohortSettings.cohorts.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setTrackForm(prev => ({
+                                              ...prev,
+                                              cohortSettings: {
+                                                ...prev.cohortSettings,
+                                                cohorts: prev.cohortSettings.cohorts.filter((_, i) => i !== idx)
+                                              }
+                                            }))
+                                          }
+                                          className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                          title="حذف الدفعة"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* نظام تعيين الرفيقة */}
+                          <div className="pt-2 border-t border-stone-100 space-y-1.5">
+                            <span className="block text-[11px] font-bold text-stone-700">نظام تعيين الرفيقة بالمسار</span>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setTrackForm(prev => ({ ...prev, partnerMode: 'flexible' }))}
+                                className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                                  trackForm.partnerMode !== 'mandatory'
+                                    ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                                    : 'bg-[#FCFAF8] text-stone-700 border-stone-200'
+                                }`}
+                              >
+                                مرن (من داخل أو خارج الدورة)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTrackForm(prev => ({ ...prev, partnerMode: 'mandatory' }))}
+                                className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                                  trackForm.partnerMode === 'mandatory'
+                                    ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                                    : 'bg-[#FCFAF8] text-stone-700 border-stone-200'
+                                }`}
+                              >
+                                إلزامي (من داخل الدورة فقط)
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* التسعير التلقائي حسب التاريخ الهجري */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100">
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold">
                               <Calendar className="w-3.5 h-3.5 shrink-0" />
                               <span>{resolvedPreview.statusBadge}</span>
                             </span>
-                            <span className="text-[10px] text-stone-400 font-mono">
-                              اليوم الهجري: {resolvedPreview.hijriDay}
-                            </span>
-                          </div>
-
-                          {/* الصف الأول: التسجيل المبكر */}
-                          <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
-                            <span className="block text-[11px] font-bold text-theme-primary">
-                              التسجيل المبكر (Early Registration)
-                            </span>
-                            <div className="grid grid-cols-3 gap-2">
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={30}
-                                  value={autoPricing.earlyRegistration.startDay}
-                                  onChange={e => {
-                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          earlyRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
-                                            startDay: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={30}
-                                  value={autoPricing.earlyRegistration.endDay}
-                                  onChange={e => {
-                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          earlyRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
-                                            endDay: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={autoPricing.earlyRegistration.price}
-                                  onChange={e => {
-                                    const val = Math.max(0, Number(e.target.value) || 0);
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          earlyRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
-                                            price: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* الصف الثاني: التسجيل العام */}
-                          <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
-                            <span className="block text-[11px] font-bold text-stone-700">
-                              التسجيل العام (General Registration)
-                            </span>
-                            <div className="grid grid-cols-3 gap-2">
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={30}
-                                  value={autoPricing.generalRegistration.startDay}
-                                  onChange={e => {
-                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          generalRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
-                                            startDay: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={30}
-                                  value={autoPricing.generalRegistration.endDay}
-                                  onChange={e => {
-                                    const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          generalRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
-                                            endDay: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={autoPricing.generalRegistration.price}
-                                  onChange={e => {
-                                    const val = Math.max(0, Number(e.target.value) || 0);
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      subscriptionFee: {
-                                        ...prev.subscriptionFee,
-                                        autoPricing: {
-                                          ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                          generalRegistration: {
-                                            ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
-                                            price: val
-                                          }
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* مدة الدورة المخصصة (اختياري) */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-stone-600 mb-1">
-                              مدة الدورة المخصصة (اختياري)
-                            </label>
-                            <input
-                              type="text"
-                              placeholder="مثال: من ١٥ رجب إلى ١٥ شعبان أو منتصف الشهر إلى منتصف الشهر التالي"
-                              value={trackForm.subscriptionFee.customCycleSpan || ''}
-                              onChange={e =>
+                            <button
+                              type="button"
+                              onClick={() =>
                                 setTrackForm(prev => ({
                                   ...prev,
                                   subscriptionFee: {
                                     ...prev.subscriptionFee,
-                                    customCycleSpan: e.target.value,
                                     autoPricing: {
                                       ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
-                                      customCycleSpan: e.target.value
+                                      enabled: !autoPricing.enabled
                                     }
                                   }
                                 }))
                               }
-                              className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-[#FCFAF8] font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-theme-primary/25 focus:border-theme-primary"
-                            />
+                              className={`text-[10px] font-bold px-2 py-1 rounded-lg border cursor-pointer transition ${
+                                autoPricing.enabled
+                                  ? 'bg-theme-primary text-white border-theme-primary'
+                                  : 'bg-stone-50 text-stone-600 border-stone-200'
+                              }`}
+                            >
+                              {autoPricing.enabled ? 'التسعير التلقائي: مفعّل' : 'التسعير التلقائي: متوقف'}
+                            </button>
                           </div>
+
+                          {autoPricing.enabled && (
+                            <>
+                              {/* الصف الأول: التسجيل المبكر */}
+                              <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                                <span className="block text-[11px] font-bold text-theme-primary">
+                                  التسجيل المبكر (هجري)
+                                </span>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={30}
+                                      value={autoPricing.earlyRegistration.startDay}
+                                      onChange={e => {
+                                        const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              earlyRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                                startDay: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={30}
+                                      value={autoPricing.earlyRegistration.endDay}
+                                      onChange={e => {
+                                        const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              earlyRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                                endDay: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={autoPricing.earlyRegistration.price}
+                                      onChange={e => {
+                                        const val = Math.max(0, Number(e.target.value) || 0);
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              earlyRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration),
+                                                price: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* الصف الثاني: التسجيل العام */}
+                              <div className="p-2.5 rounded-xl bg-[#FCFAF8] border border-stone-200 space-y-1.5">
+                                <span className="block text-[11px] font-bold text-stone-700">
+                                  التسجيل العام (هجري)
+                                </span>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">من يوم</label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={30}
+                                      value={autoPricing.generalRegistration.startDay}
+                                      onChange={e => {
+                                        const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              generalRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                                startDay: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">إلى يوم</label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={30}
+                                      value={autoPricing.generalRegistration.endDay}
+                                      onChange={e => {
+                                        const val = Math.min(30, Math.max(1, Number(e.target.value) || 1));
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              generalRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                                endDay: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-stone-500 mb-0.5">السعر ﷼</label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={autoPricing.generalRegistration.price}
+                                      onChange={e => {
+                                        const val = Math.max(0, Number(e.target.value) || 0);
+                                        setTrackForm(prev => ({
+                                          ...prev,
+                                          subscriptionFee: {
+                                            ...prev.subscriptionFee,
+                                            autoPricing: {
+                                              ...(prev.subscriptionFee.autoPricing || DEFAULT_TRACK_AUTO_PRICING),
+                                              generalRegistration: {
+                                                ...(prev.subscriptionFee.autoPricing?.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration),
+                                                price: val
+                                              }
+                                            }
+                                          }
+                                        }));
+                                      }}
+                                      className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-mono font-bold text-center text-theme-primary"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1799,79 +2607,350 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
               </div>
 
               {/* متطلبات الواجبات ونظام وسير عمل المسار */}
-              <div className="p-3.5 bg-[#FCFAF8] rounded-2xl border border-stone-200 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-                  <Sliders className="w-4 h-4 text-[#8E5364]" />
-                  <span>متطلبات الواجبات وسير العمل بالمسار</span>
-                </div>
+              {(() => {
+                const isSaqaaModal = Boolean(trackForm.isCohortMode || (trackForm.name || '').includes('سقاء الغيم'));
+                const criteriaList = trackForm.systemRules.masteryGuide?.unifiedCriteria || [];
+                const customReqs = trackForm.systemRules.customRequirements || [];
 
-                <div className="space-y-2 text-xs">
-                  <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                    <input
-                      type="checkbox"
-                      checked={trackForm.systemRules.atqiniHomeworkRequired}
-                      onChange={e => setTrackForm(prev => ({
-                        ...prev,
-                        systemRules: {
-                          ...prev.systemRules,
-                          atqiniHomeworkRequired: e.target.checked
-                        }
-                      }))}
-                      className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                    />
-                    <span className="font-bold text-stone-700">اشتراط واجبات أتقني التجويدية لهذا المسار</span>
-                  </label>
+                return (
+                  <div className="p-3.5 bg-[#FCFAF8] rounded-2xl border border-stone-200 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
+                      <Sliders className="w-4 h-4 text-[#8E5364]" />
+                      <span>متطلبات الواجبات وسير العمل بالمسار</span>
+                    </div>
 
-                  <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                    <input
-                      type="checkbox"
-                      checked={trackForm.systemRules.earlyPreparation}
-                      onChange={e => setTrackForm(prev => ({
-                        ...prev,
-                        systemRules: {
-                          ...prev.systemRules,
-                          earlyPreparation: e.target.checked
-                        }
-                      }))}
-                      className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                    />
-                    <span className="font-bold text-stone-700">إلزامية بطاقة التحضير المبكر قبل بدء الحلقة</span>
-                  </label>
+                    <div className="space-y-2 text-xs">
+                      {!isSaqaaModal && (
+                        <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                          <input
+                            type="checkbox"
+                            checked={trackForm.systemRules.atqiniHomeworkRequired}
+                            onChange={e => setTrackForm(prev => ({
+                              ...prev,
+                              systemRules: {
+                                ...prev.systemRules,
+                                atqiniHomeworkRequired: e.target.checked
+                              }
+                            }))}
+                            className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                          />
+                          <span className="font-bold text-stone-700">اشتراط واجبات أتقني التجويدية لهذا المسار</span>
+                        </label>
+                      )}
 
-                  <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                    <input
-                      type="checkbox"
-                      checked={trackForm.systemRules.thursdayChallenges}
-                      onChange={e => setTrackForm(prev => ({
-                        ...prev,
-                        systemRules: {
-                          ...prev.systemRules,
-                          thursdayChallenges: e.target.checked
-                        }
-                      }))}
-                      className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                    />
-                    <span className="font-bold text-stone-700">تفعيل تحديات الخميس التنافسية والمراجعة الثنائية</span>
-                  </label>
-                </div>
+                      <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                        <input
+                          type="checkbox"
+                          checked={trackForm.systemRules.earlyPreparation}
+                          onChange={e => setTrackForm(prev => ({
+                            ...prev,
+                            systemRules: {
+                              ...prev.systemRules,
+                              earlyPreparation: e.target.checked
+                            }
+                          }))}
+                          className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                        />
+                        <span className="font-bold text-stone-700">إلزامية بطاقة التحضير المبكر قبل بدء الحلقة</span>
+                      </label>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-stone-600 mb-1">تفاصيل آلية وسير العمل اليومية للمسار</label>
-                  <textarea
-                    rows={2}
-                    placeholder="شرح الخطوات اليومية للتسميع والمراجعة والواجبات الخاصة بهذا المسار..."
-                    value={trackForm.systemRules.detailedWorkflowText || ''}
-                    onChange={e => setTrackForm(prev => ({
-                      ...prev,
-                      systemRules: {
-                        ...prev.systemRules,
-                        detailedWorkflowText: e.target.value
-                      }
-                    }))}
-                    className="w-full p-2.5 border border-stone-200 rounded-xl text-xs bg-white resize-none"
-                  />
-                </div>
-              </div>
+                      <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                        <input
+                          type="checkbox"
+                          checked={trackForm.systemRules.thursdayChallenges}
+                          onChange={e => setTrackForm(prev => ({
+                            ...prev,
+                            systemRules: {
+                              ...prev.systemRules,
+                              thursdayChallenges: e.target.checked
+                            }
+                          }))}
+                          className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                        />
+                        <span className="font-bold text-stone-700">
+                          {isSaqaaModal ? 'تفعيل تحديات الخميس (اختياري)' : 'تفعيل تحديات الخميس التنافسية والمراجعة الثنائية'}
+                        </span>
+                      </label>
+
+                      {isSaqaaModal && (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">المراجعة التراكمية اليومية</label>
+                              <input
+                                type="text"
+                                value={trackForm.systemRules.dailyCumulativeRevision || ''}
+                                onChange={e =>
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    systemRules: { ...prev.systemRules, dailyCumulativeRevision: e.target.value }
+                                  }))
+                                }
+                                className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">التسميع والاختبار الأسبوعي</label>
+                              <input
+                                type="text"
+                                value={trackForm.systemRules.weeklyExamRuleText || ''}
+                                onChange={e =>
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    systemRules: { ...prev.systemRules, weeklyExamRuleText: e.target.value }
+                                  }))
+                                }
+                                className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
+                              />
+                            </div>
+                          </div>
+
+                          {/* متطلبات مخصصة ديناميكية (إضافة / تعديل / حذف) */}
+                          <div className="space-y-1.5 pt-2 border-t border-stone-200/70">
+                            <span className="block text-[11px] font-bold text-theme-primary">بنود سير العمل المخصصة (إضافة / تعديل / حذف)</span>
+                            {customReqs.map((req, idx) => (
+                              <div key={req.id} className="flex items-center gap-1.5 p-2 bg-white rounded-xl border border-stone-200">
+                                <input
+                                  type="checkbox"
+                                  checked={req.enabled}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
+                                          i === idx ? { ...r, enabled: e.target.checked } : r
+                                        )
+                                      }
+                                    }))
+                                  }
+                                  className="rounded text-theme-primary"
+                                />
+                                <input
+                                  type="text"
+                                  value={req.title}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
+                                          i === idx ? { ...r, title: e.target.value } : r
+                                        )
+                                      }
+                                    }))
+                                  }
+                                  className="flex-1 text-xs font-bold bg-transparent outline-hidden"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).filter((_, i) => i !== idx)
+                                      }
+                                    }))
+                                  }
+                                  title="حذف البند"
+                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newRuleTitle}
+                                onChange={e => setNewRuleTitle(e.target.value)}
+                                placeholder="أضيفي متطلباً أو قاعدة عمل جديدة..."
+                                className="flex-1 px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white outline-hidden"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!newRuleTitle.trim()) return;
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    systemRules: {
+                                      ...prev.systemRules,
+                                      customRequirements: [
+                                        ...(prev.systemRules.customRequirements || []),
+                                        { id: `req-${Date.now()}`, title: newRuleTitle.trim(), enabled: true }
+                                      ]
+                                    }
+                                  }));
+                                  setNewRuleTitle('');
+                                }}
+                                title="إضافة متطلب"
+                                className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* معايير دليل الإتقان المباشرة داخل نافذة المسار (إضافة / تعديل / حذف) */}
+                          <div className="space-y-1.5 pt-2 border-t border-stone-200/70">
+                            <span className="block text-[11px] font-bold text-theme-primary">معايير دليل الإتقان والضوابط (إضافة / تعديل / حذف)</span>
+                            {criteriaList.map((crit, idx) => (
+                              <div key={crit.id} className="flex items-center gap-1.5 p-2 bg-white rounded-xl border border-stone-200">
+                                <input
+                                  type="text"
+                                  value={crit.title}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        masteryGuide: {
+                                          ...prev.systemRules.masteryGuide,
+                                          unifiedCriteria: (prev.systemRules.masteryGuide?.unifiedCriteria || []).map((c, i) =>
+                                            i === idx ? { ...c, title: e.target.value } : c
+                                          )
+                                        }
+                                      }
+                                    }))
+                                  }
+                                  className="flex-1 text-xs font-bold bg-transparent outline-hidden"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={crit.count}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        masteryGuide: {
+                                          ...prev.systemRules.masteryGuide,
+                                          unifiedCriteria: (prev.systemRules.masteryGuide?.unifiedCriteria || []).map((c, i) =>
+                                            i === idx ? { ...c, count: Math.max(1, Number(e.target.value) || 1) } : c
+                                          )
+                                        }
+                                      }
+                                    }))
+                                  }
+                                  className="w-12 px-1.5 py-1 border border-stone-200 rounded-lg text-center text-xs font-bold bg-[#FCFAF8]"
+                                />
+                                <input
+                                  type="text"
+                                  value={crit.unit}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        masteryGuide: {
+                                          ...prev.systemRules.masteryGuide,
+                                          unifiedCriteria: (prev.systemRules.masteryGuide?.unifiedCriteria || []).map((c, i) =>
+                                            i === idx ? { ...c, unit: e.target.value } : c
+                                          )
+                                        }
+                                      }
+                                    }))
+                                  }
+                                  className="w-16 px-1.5 py-1 border border-stone-200 rounded-lg text-center text-[11px] font-bold bg-[#FCFAF8]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        masteryGuide: {
+                                          ...prev.systemRules.masteryGuide,
+                                          unifiedCriteria: (prev.systemRules.masteryGuide?.unifiedCriteria || []).filter((_, i) => i !== idx)
+                                        }
+                                      }
+                                    }))
+                                  }
+                                  title="حذف المعيار"
+                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newCriterionTitle}
+                                onChange={e => setNewCriterionTitle(e.target.value)}
+                                placeholder="معيار جديد (مثال: ترديد مع القارئ...)"
+                                className="flex-1 px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white outline-hidden"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                value={newCriterionCount}
+                                onChange={e => setNewCriterionCount(Math.max(1, Number(e.target.value) || 1))}
+                                className="w-12 px-1.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white text-center font-bold"
+                              />
+                              <input
+                                type="text"
+                                value={newCriterionUnit}
+                                onChange={e => setNewCriterionUnit(e.target.value)}
+                                className="w-14 px-1.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white text-center font-bold"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!newCriterionTitle.trim()) return;
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    systemRules: {
+                                      ...prev.systemRules,
+                                      masteryGuide: {
+                                        ...prev.systemRules.masteryGuide,
+                                        unifiedCriteria: [
+                                          ...(prev.systemRules.masteryGuide?.unifiedCriteria || []),
+                                          {
+                                            id: `crit-${Date.now()}`,
+                                            title: newCriterionTitle.trim(),
+                                            count: newCriterionCount || 1,
+                                            unit: newCriterionUnit || 'مرات'
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }));
+                                  setNewCriterionTitle('');
+                                }}
+                                title="إضافة معيار"
+                                className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-stone-600 mb-1">تفاصيل آلية وسير العمل اليومية للمسار</label>
+                      <textarea
+                        rows={2}
+                        placeholder="شرح الخطوات اليومية للتسميع والمراجعة والواجبات الخاصة بهذا المسار..."
+                        value={trackForm.systemRules.detailedWorkflowText || ''}
+                        onChange={e => setTrackForm(prev => ({
+                          ...prev,
+                          systemRules: {
+                            ...prev.systemRules,
+                            detailedWorkflowText: e.target.value
+                          }
+                        }))}
+                        className="w-full p-2.5 border border-stone-200 rounded-xl text-xs bg-white resize-none"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Track Mastery Guide Shortcut */}
               {editingTrack && (
@@ -2046,6 +3125,65 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
                 />
               </div>
+
+              {isSaqaaTrack(tracks.find(t => t.id === circleForm.trackId)) && (
+                <div className="p-3 bg-[#FCFAF8] rounded-2xl border border-[#E5C3B3] space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-theme-primary mb-1">
+                      الدفعة التابعة لها الحلقة (سقاء الغيم)
+                    </label>
+                    <select
+                      value={circleForm.cohortId}
+                      onChange={e => {
+                        const targetT = tracks.find(t => t.id === circleForm.trackId);
+                        const coh = getTrackCohorts(targetT).find(c => c.id === e.target.value);
+                        setCircleForm(prev => ({
+                          ...prev,
+                          cohortId: e.target.value,
+                          cohortStatus: coh?.status || prev.cohortStatus
+                        }));
+                      }}
+                      className="w-full px-3 py-2 border border-[#E5C3B3] rounded-xl text-xs bg-white font-bold"
+                    >
+                      {getTrackCohorts(tracks.find(t => t.id === circleForm.trackId)).map(coh => (
+                        <option key={coh.id} value={coh.id}>
+                          {coh.customCycleSpan || coh.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-theme-primary mb-1.5">
+                      يوم التسميع والاختبار الأسبوعي (سقاء الغيم)
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCircleForm(prev => ({ ...prev, weeklyExamDay: 'saturday' }))}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          circleForm.weeklyExamDay !== 'sunday'
+                            ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                            : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                        }`}
+                      >
+                        يوم السبت
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCircleForm(prev => ({ ...prev, weeklyExamDay: 'sunday' }))}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          circleForm.weeklyExamDay === 'sunday'
+                            ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                            : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                        }`}
+                      >
+                        يوم الأحد
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between pt-2 border-t border-stone-100">
                 {editingCircle && (

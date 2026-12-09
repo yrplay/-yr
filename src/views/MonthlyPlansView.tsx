@@ -6,7 +6,7 @@ import {
   ChevronDown, ChevronUp, Edit, Lock, Unlock,
   CalendarRange, Star, BarChart3, Zap, HeartHandshake, BookOpen, Archive, RotateCcw, Trash2
 } from 'lucide-react';
-import { MonthlyPlan, PlanBranchConfig, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, deduplicateStudentsByName } from '../types';
+import { MonthlyPlan, PlanBranchConfig, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, deduplicateStudentsByName, isSaqaaTrack } from '../types';
 import { summarizeDailyPageProgress } from '../services/recitationProgress';
 
 // قيم العداد التدريجي الموحد (0.25 ربع وجه لكل ضغطة) لجميع الأقسام الثلاثة
@@ -148,15 +148,21 @@ export const MonthlyPlansView: React.FC = () => {
     showToast, selectedTrackId
   } = useApp();
 
+  const selectedTrackObj = useMemo(() => {
+    if (!selectedTrackId || selectedTrackId === 'all') return null;
+    return tracks.find(t => t.id === selectedTrackId) || null;
+  }, [tracks, selectedTrackId]);
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+
   const availablePlans = useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
-    return monthlyPlans.filter(p => !p.trackId || p.trackId === selectedTrackId);
+    return monthlyPlans.filter(p => p.trackId === selectedTrackId);
   }, [monthlyPlans, selectedTrackId]);
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(availablePlans[0]?.id || monthlyPlans[0]?.id || 'mp-1');
-  const currentPlan = availablePlans.find(p => p.id === selectedPlanId) || availablePlans[0] || monthlyPlans[0];
+  const currentPlan = availablePlans.find(p => p.id === selectedPlanId) || availablePlans[0] || null;
   const isCurrentPlanHistorical = useMemo(
-    () => isPlanHistoricalOrArchived(currentPlan, availablePlans),
+    () => (currentPlan ? isPlanHistoricalOrArchived(currentPlan, availablePlans) : false),
     [currentPlan, availablePlans]
   );
 
@@ -204,7 +210,21 @@ export const MonthlyPlansView: React.FC = () => {
   const [editingPlan, setEditingPlan] = useState<MonthlyPlan | null>(null);
   const [deletePlanConfirmOpen, setDeletePlanConfirmOpen] = useState(false);
 
-  const [planForm, setPlanForm] = useState({
+  const [planForm, setPlanForm] = useState<{
+    title: string;
+    trackId: string;
+    hijriMonth: string;
+    hijriYear: string;
+    startDateHijri: string;
+    endDateHijri: string;
+    examDateHijri: string;
+    scheduleDays: string[];
+    thursdayFocus: string;
+    weeklyScheduleMode: 'saqaa_5_days' | 'standard';
+    weeklyExamDays: string[];
+    thursdayChallengeOptional: boolean;
+    thursdayChallengeEnabled: boolean;
+  }>({
     title: '',
     trackId: (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1'),
     hijriMonth: 'ربيع الآخر - جمادى الأولى',
@@ -213,7 +233,11 @@ export const MonthlyPlansView: React.FC = () => {
     endDateHijri: '٢٩ جمادى الأولى',
     examDateHijri: '٢٥ جمادى الأولى',
     scheduleDays: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
-    thursdayFocus: 'مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد'
+    thursdayFocus: 'مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد',
+    weeklyScheduleMode: 'standard',
+    weeklyExamDays: [],
+    thursdayChallengeOptional: false,
+    thursdayChallengeEnabled: true
   });
 
   const selectedStudent = availableStudents.find(s => s.id === selectedStudentId) || availableStudents[0];
@@ -624,6 +648,8 @@ export const MonthlyPlansView: React.FC = () => {
 
   const handleOpenPlanModal = (plan?: MonthlyPlan) => {
     if (plan) {
+      const planTrack = tracks.find(t => t.id === plan.trackId);
+      const isPlanSaqaa = isSaqaaTrack(planTrack);
       setEditingPlan(plan);
       setPlanForm({
         title: plan.title,
@@ -633,21 +659,34 @@ export const MonthlyPlansView: React.FC = () => {
         startDateHijri: plan.startDateHijri,
         endDateHijri: plan.endDateHijri,
         examDateHijri: plan.examDateHijri,
-        scheduleDays: plan.scheduleDays || ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
-        thursdayFocus: plan.thursdayFocus
+        scheduleDays: plan.scheduleDays || (isPlanSaqaa ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'] : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء']),
+        thursdayFocus: plan.thursdayFocus,
+        weeklyScheduleMode: plan.weeklyScheduleMode || (isPlanSaqaa ? 'saqaa_5_days' : 'standard'),
+        weeklyExamDays: plan.weeklyExamDays || (isPlanSaqaa ? ['السبت', 'الأحد'] : []),
+        thursdayChallengeOptional: plan.thursdayChallengeOptional ?? isPlanSaqaa,
+        thursdayChallengeEnabled: plan.thursdayChallengeEnabled ?? !isPlanSaqaa
       });
     } else {
+      const targetTrackId = (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1');
+      const targetTrack = tracks.find(t => t.id === targetTrackId);
+      const isTargetSaqaa = isSaqaaTrack(targetTrack);
       setEditingPlan(null);
       setPlanForm({
-        title: 'خطة شهرية جديدة لمسار مشكاة الغيم',
-        trackId: tracks[0]?.id || 't-1',
-        hijriMonth: 'جمادى الآخرة',
-        hijriYear: '1446',
-        startDateHijri: '١ جمادى الآخرة',
-        endDateHijri: '٣٠ جمادى الآخرة',
-        examDateHijri: '٢٥ جمادى الآخرة',
-        scheduleDays: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
-        thursdayFocus: 'مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد'
+        title: isTargetSaqaa ? 'خطة سقاء الغيم للحفظ الذاتي' : 'خطة شهرية جديدة لمسار مشكاة الغيم',
+        trackId: targetTrackId,
+        hijriMonth: isTargetSaqaa ? 'رجب - شعبان' : 'جمادى الآخرة',
+        hijriYear: isTargetSaqaa ? '1448' : '1446',
+        startDateHijri: isTargetSaqaa ? '١٨ رجب' : '١ جمادى الآخرة',
+        endDateHijri: isTargetSaqaa ? '١٥ شعبان' : '٣٠ جمادى الآخرة',
+        examDateHijri: isTargetSaqaa ? 'نهاية كل أسبوع (السبت أو الأحد)' : '٢٥ جمادى الآخرة',
+        scheduleDays: isTargetSaqaa ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'] : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
+        thursdayFocus: isTargetSaqaa
+          ? 'تحدي الخميس (اختياري) • الجمعة إجازة'
+          : 'مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد',
+        weeklyScheduleMode: isTargetSaqaa ? 'saqaa_5_days' : 'standard',
+        weeklyExamDays: isTargetSaqaa ? ['السبت', 'الأحد'] : [],
+        thursdayChallengeOptional: isTargetSaqaa,
+        thursdayChallengeEnabled: !isTargetSaqaa
       });
     }
     setPlanModalOpen(true);
@@ -1325,10 +1364,14 @@ export const MonthlyPlansView: React.FC = () => {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <CalendarRange className="w-5 h-5 text-[#9A5643]" />
-            <h2 className="text-xl font-bold text-stone-900 font-quran">الخطط الشهرية للحفظ والمراجعة</h2>
+            <h2 className="text-xl font-bold text-stone-900 font-quran">
+              {isSaqaaMode ? 'خطط الدفعات والحفظ الذاتي (سقاء الغيم)' : 'الخطط الشهرية للحفظ والمراجعة'}
+            </h2>
           </div>
           <p className="text-xs text-stone-500">
-            تقسيم ثلاثي مستقل (الحفظ الجديد • المراجعة الصغرى أو القاعدة النورانية • مراجعة التمكين) مع التحكم بالتفعيل والمقدار اليومي واحتساب الإنجاز تلقائياً من سجل التسميع
+            {isSaqaaMode
+              ? '٥ أيام حفظ ذاتي + يوم الجمعة إجازة + التسميع والاختبار الأسبوعي (السبت أو الأحد — صفر حفظ جديد) مع خيار تحديات الخميس الاختياري'
+              : 'تقسيم ثلاثي مستقل (الحفظ الجديد • المراجعة الصغرى أو القاعدة النورانية • مراجعة التمكين) مع التحكم بالتفعيل والمقدار اليومي واحتساب الإنجاز تلقائياً من سجل التسميع'}
           </p>
         </div>
 
@@ -1357,26 +1400,44 @@ export const MonthlyPlansView: React.FC = () => {
 
       {/* Monthly Plan Selection Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {availablePlans.map(plan => (
-          <button
-            key={plan.id}
-            type="button"
-            onClick={() => setSelectedPlanId(plan.id)}
-            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shrink-0 cursor-pointer active:scale-95 ${
-              selectedPlanId === plan.id
-                ? 'bg-[#8E5364] text-white shadow-xs'
-                : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
-            }`}
-          >
-            <CalendarRange className={`w-4 h-4 ${selectedPlanId === plan.id ? 'text-white' : 'text-[#9A5643]'}`} />
-            <span>{plan.title}</span>
-            <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-              selectedPlanId === plan.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
-            }`}>
-              {plan.hijriMonth}
-            </span>
-          </button>
-        ))}
+        {availablePlans.length === 0 ? (
+          <div className="w-full bg-white p-6 rounded-3xl border border-dashed border-[#E2D5CC] text-center space-y-2">
+            <p className="text-xs sm:text-sm font-bold text-stone-700">
+              {isSaqaaMode
+                ? 'لا توجد خطط مضافة حالياً لمسار «سقاء الغيم»'
+                : 'لا توجد خطط شهرية لهذا المسار بعد'}
+            </p>
+            <button
+              type="button"
+              onClick={() => handleOpenPlanModal()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white rounded-xl text-xs font-bold transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إنشاء خطة جديدة</span>
+            </button>
+          </div>
+        ) : (
+          availablePlans.map(plan => (
+            <button
+              key={plan.id}
+              type="button"
+              onClick={() => setSelectedPlanId(plan.id)}
+              className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shrink-0 cursor-pointer active:scale-95 ${
+                selectedPlanId === plan.id
+                  ? 'bg-[#8E5364] text-white shadow-xs'
+                  : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
+              }`}
+            >
+              <CalendarRange className={`w-4 h-4 ${selectedPlanId === plan.id ? 'text-white' : 'text-[#9A5643]'}`} />
+              <span>{plan.title}</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                selectedPlanId === plan.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}>
+                {plan.hijriMonth}
+              </span>
+            </button>
+          ))
+        )}
       </div>
 
       {/* Plan Details & Calendar Rules Card */}
@@ -1442,36 +1503,62 @@ export const MonthlyPlansView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
-              <div className="text-[11px] text-stone-600 mb-0.5 font-medium">بداية الخطة:</div>
-              <div className="text-sm font-bold text-stone-900">{currentPlan.startDateHijri}</div>
-              <div className="text-[10px] text-stone-500 mt-0.5">سنة {currentPlan.hijriYear} هـ</div>
-            </div>
+          {(() => {
+            const currentPlanTrack = tracks.find(t => t.id === currentPlan.trackId);
+            const isCurrentPlanSaqaa = isSaqaaTrack(currentPlanTrack);
+            return (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
+                  <div className="text-[11px] text-stone-600 mb-0.5 font-medium">بداية الخطة:</div>
+                  <div className="text-sm font-bold text-stone-900">{currentPlan.startDateHijri}</div>
+                  <div className="text-[10px] text-stone-500 mt-0.5">سنة {currentPlan.hijriYear} هـ</div>
+                </div>
 
-            <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
-              <div className="text-[11px] text-stone-600 mb-0.5 font-medium">أيام الحفظ والتسميع:</div>
-              <div className="text-sm font-bold text-[#8E5364]">
-                {currentPlan.scheduleDays?.join('، ') || 'الأحد - الأربعاء'}
+                <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
+                  <div className="text-[11px] text-stone-600 mb-0.5 font-medium">
+                    {isCurrentPlanSaqaa ? 'نظام الحفظ الذاتي:' : 'أيام الحفظ والتسميع:'}
+                  </div>
+                  <div className="text-sm font-bold text-[#8E5364]">
+                    {isCurrentPlanSaqaa
+                      ? '٥ أيام حفظ ذاتي'
+                      : currentPlan.scheduleDays?.join('، ') || 'الأحد - الأربعاء'}
+                  </div>
+                  <div className="text-[10px] text-stone-500 mt-0.5">
+                    {isCurrentPlanSaqaa ? 'يوم الجمعة إجازة رسمية' : '٤ جلسات أسبوعية'}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
+                  <div className="text-[11px] text-stone-600 mb-0.5 font-medium">
+                    {isCurrentPlanSaqaa ? 'تحديات الخميس:' : 'يوم الخميس:'}
+                  </div>
+                  <div className="text-sm font-bold text-[#7A4B37] inline-flex items-center gap-1">
+                    <span>
+                      {isCurrentPlanSaqaa
+                        ? (currentPlan.thursdayChallengeEnabled ? 'اختياري (مفعّل)' : 'اختياري (غير مفروض)')
+                        : 'التحديات والمراجعة الثنائية'}
+                    </span>
+                    <HeartHandshake className="w-3.5 h-3.5 text-[#9A5643]" />
+                  </div>
+                  <div className="text-[10px] text-stone-500 mt-0.5">{currentPlan.thursdayFocus}</div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
+                  <div className="text-[11px] text-stone-600 mb-0.5 font-medium">
+                    {isCurrentPlanSaqaa ? 'التسميع والاختبار الأسبوعي:' : 'الاختبار الشهري التمكيني:'}
+                  </div>
+                  <div className="text-sm font-bold text-[#2D5A43]">
+                    {isCurrentPlanSaqaa
+                      ? `${currentPlan.weeklyExamDays?.join(' أو ') || 'السبت أو الأحد'}`
+                      : currentPlan.examDateHijri}
+                  </div>
+                  <div className="text-[10px] text-stone-500 mt-0.5">
+                    {isCurrentPlanSaqaa ? 'صفر حفظ جديد • تقييم الأسبوع' : 'في ختام الخطة الشهرية'}
+                  </div>
+                </div>
               </div>
-              <div className="text-[10px] text-stone-500 mt-0.5">٤ جلسات أسبوعية</div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
-              <div className="text-[11px] text-stone-600 mb-0.5 font-medium">يوم الخميس:</div>
-              <div className="text-sm font-bold text-[#7A4B37] inline-flex items-center gap-1">
-                <span>التحديات والمراجعة الثنائية</span>
-                <HeartHandshake className="w-3.5 h-3.5 text-[#9A5643]" />
-              </div>
-              <div className="text-[10px] text-stone-500 mt-0.5">{currentPlan.thursdayFocus}</div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
-              <div className="text-[11px] text-stone-600 mb-0.5 font-medium">الاختبار الشهري التمكيني:</div>
-              <div className="text-sm font-bold text-[#2D5A43]">{currentPlan.examDateHijri}</div>
-              <div className="text-[10px] text-stone-500 mt-0.5">في ختام الخطة الشهرية</div>
-            </div>
-          </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1714,109 +1801,204 @@ export const MonthlyPlansView: React.FC = () => {
       </div>
 
       {/* Plan Modal (Add / Edit) */}
-      {planModalOpen && (
-        <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-xl border border-stone-200 max-h-[90vh] overflow-y-auto">
-            <h3 className="font-bold text-stone-900 text-base font-quran mb-3">
-              {editingPlan ? 'تعديل الخطة الشهرية ومواعيدها' : 'إنشاء خطة شهرية جديدة'}
-            </h3>
-            <form onSubmit={handleSavePlan} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">عنوان الخطة</label>
-                <input
-                  type="text"
-                  required
-                  value={planForm.title}
-                  onChange={e => setPlanForm({ ...planForm, title: e.target.value })}
-                  placeholder="مثال: الخطة الثانية - جمادى الأولى وجمادى الآخرة"
-                  className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs focus:ring-2 focus:ring-[#8E5364]"
-                />
-              </div>
+      {planModalOpen && (() => {
+        const modalTrack = tracks.find(t => t.id === planForm.trackId);
+        const isModalSaqaa = isSaqaaTrack(modalTrack);
+        return (
+          <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-xl border border-stone-200 max-h-[90vh] overflow-y-auto">
+              <h3 className="font-bold text-stone-900 text-base font-quran mb-3">
+                {editingPlan ? 'تعديل الخطة الشهرية ومواعيدها' : 'إنشاء خطة شهرية جديدة'}
+              </h3>
+              <form onSubmit={handleSavePlan} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">المسار القرآني *</label>
+                  <select
+                    value={planForm.trackId}
+                    onChange={e => {
+                      const nextTrackId = e.target.value;
+                      const nextTrack = tracks.find(t => t.id === nextTrackId);
+                      const nextIsSaqaa = isSaqaaTrack(nextTrack);
+                      setPlanForm(prev => ({
+                        ...prev,
+                        trackId: nextTrackId,
+                        weeklyScheduleMode: nextIsSaqaa ? 'saqaa_5_days' : 'standard',
+                        weeklyExamDays: nextIsSaqaa ? ['السبت', 'الأحد'] : [],
+                        scheduleDays: nextIsSaqaa
+                          ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس']
+                          : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
+                        thursdayChallengeOptional: nextIsSaqaa,
+                        thursdayChallengeEnabled: !nextIsSaqaa
+                      }));
+                    }}
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
+                  >
+                    {tracks.filter(t => !t.isArchived).map(t => (
+                      <option key={t.id} value={t.id}>
+                        {(t.name || '').replace(/[🪴🤎]/g, '').trim()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">الشهر الهجري</label>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">عنوان الخطة</label>
                   <input
                     type="text"
-                    value={planForm.hijriMonth}
-                    onChange={e => setPlanForm({ ...planForm, hijriMonth: e.target.value })}
-                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    required
+                    value={planForm.title}
+                    onChange={e => setPlanForm({ ...planForm, title: e.target.value })}
+                    placeholder="مثال: الخطة الثانية - جمادى الأولى وجمادى الآخرة"
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs focus:ring-2 focus:ring-[#8E5364]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">السنة الهجرية</label>
-                  <input
-                    type="text"
-                    value={planForm.hijriYear}
-                    onChange={e => setPlanForm({ ...planForm, hijriYear: e.target.value })}
-                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">بداية الخطة</label>
-                  <input
-                    type="text"
-                    value={planForm.startDateHijri}
-                    onChange={e => setPlanForm({ ...planForm, startDateHijri: e.target.value })}
-                    placeholder="مثال: ٣٠ ربيع الآخر"
-                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                  />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">الشهر الهجري</label>
+                    <input
+                      type="text"
+                      value={planForm.hijriMonth}
+                      onChange={e => setPlanForm({ ...planForm, hijriMonth: e.target.value })}
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">السنة الهجرية</label>
+                    <input
+                      type="text"
+                      value={planForm.hijriYear}
+                      onChange={e => setPlanForm({ ...planForm, hijriYear: e.target.value })}
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">نهاية الخطة</label>
-                  <input
-                    type="text"
-                    value={planForm.endDateHijri}
-                    onChange={e => setPlanForm({ ...planForm, endDateHijri: e.target.value })}
-                    placeholder="مثال: ٢٩ جمادى الأولى"
-                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">الاختبار الشهري</label>
-                  <input
-                    type="text"
-                    value={planForm.examDateHijri}
-                    onChange={e => setPlanForm({ ...planForm, examDateHijri: e.target.value })}
-                    placeholder="مثال: ٢٥ جمادى الأولى"
-                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                  />
-                </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">تخصيص يوم الخميس</label>
-                <input
-                  type="text"
-                  value={planForm.thursdayFocus}
-                  onChange={e => setPlanForm({ ...planForm, thursdayFocus: e.target.value })}
-                  placeholder="مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد"
-                  className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                />
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">بداية الخطة</label>
+                    <input
+                      type="text"
+                      value={planForm.startDateHijri}
+                      onChange={e => setPlanForm({ ...planForm, startDateHijri: e.target.value })}
+                      placeholder="مثال: ٣٠ ربيع الآخر"
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">نهاية الخطة</label>
+                    <input
+                      type="text"
+                      value={planForm.endDateHijri}
+                      onChange={e => setPlanForm({ ...planForm, endDateHijri: e.target.value })}
+                      placeholder="مثال: ٢٩ جمادى الأولى"
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">
+                      {isModalSaqaa ? 'موعد الاختبار الأسبوعي' : 'الاختبار الشهري'}
+                    </label>
+                    <input
+                      type="text"
+                      value={planForm.examDateHijri}
+                      onChange={e => setPlanForm({ ...planForm, examDateHijri: e.target.value })}
+                      placeholder={isModalSaqaa ? 'السبت أو الأحد (صفر حفظ جديد)' : 'مثال: ٢٥ جمادى الأولى'}
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setPlanModalOpen(false)}
-                  className="px-4 py-2 text-stone-600 text-xs rounded-xl hover:bg-stone-100"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-[#8E5364] text-white text-xs font-bold rounded-xl hover:bg-[#744251]"
-                >
-                  حفظ الخطة
-                </button>
-              </div>
-            </form>
+                {isModalSaqaa ? (
+                  <div className="p-3.5 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] space-y-3">
+                    <div className="text-xs font-bold text-theme-primary">
+                      جدولة سقاء الغيم (٥ أيام حفظ ذاتي • الجمعة إجازة)
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-stone-700 mb-1.5">
+                        يوم التسميع والاختبار الأسبوعي (صفر حفظ جديد):
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {(['السبت', 'الأحد'] as const).map(day => {
+                          const selected = planForm.weeklyExamDays.includes(day);
+                          return (
+                            <button
+                              key={day}
+                              type="button"
+                              onClick={() => {
+                                const nextDays = selected
+                                  ? planForm.weeklyExamDays.filter(d => d !== day)
+                                  : [...planForm.weeklyExamDays, day];
+                                setPlanForm({
+                                  ...planForm,
+                                  weeklyExamDays: nextDays.length > 0 ? nextDays : [day]
+                                });
+                              }}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                                selected
+                                  ? 'bg-theme-primary text-white border-theme-primary'
+                                  : 'bg-white text-stone-700 border-stone-200'
+                              }`}
+                            >
+                              {day}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-stone-200 cursor-pointer">
+                      <span className="text-xs font-bold text-stone-700">تفعيل تحديات الخميس (اختياري)</span>
+                      <input
+                        type="checkbox"
+                        checked={planForm.thursdayChallengeEnabled}
+                        onChange={e =>
+                          setPlanForm({
+                            ...planForm,
+                            thursdayChallengeOptional: true,
+                            thursdayChallengeEnabled: e.target.checked,
+                            thursdayFocus: e.target.checked
+                              ? 'تحدي الخميس (اختياري ومفعّل) • الجمعة إجازة'
+                              : 'تحدي الخميس (اختياري غير مفروض) • الجمعة إجازة'
+                          })
+                        }
+                        className="accent-[#9A5643] w-4 h-4"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">تخصيص يوم الخميس</label>
+                    <input
+                      type="text"
+                      value={planForm.thursdayFocus}
+                      onChange={e => setPlanForm({ ...planForm, thursdayFocus: e.target.value })}
+                      placeholder="مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد"
+                      className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPlanModalOpen(false)}
+                    className="px-4 py-2 text-stone-600 text-xs rounded-xl hover:bg-stone-100"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 bg-[#8E5364] text-white text-xs font-bold rounded-xl hover:bg-[#744251]"
+                  >
+                    حفظ الخطة
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Delete Monthly Plan Confirmation Modal */}
       {deletePlanConfirmOpen && currentPlan && (

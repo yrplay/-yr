@@ -8,8 +8,8 @@ import {
   ClipboardCheck, Zap, Send, Grid3X3, Square, MinusSquare, Frame, ImagePlus, UserPlus, SlidersHorizontal, Trophy, ListOrdered
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
-import { AttendanceRecord, isStudentEffectivelyArchived, isPlanHistoricalOrArchived } from '../types';
-import { HijriDateNavigationBar, formatHijriDate, formatHijriDateTime, getHijriParts, getStudyWeekInfo, getTodayISO } from '../utils/hijriDate';
+import { AttendanceRecord, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isSaqaaTrack } from '../types';
+import { HijriDateNavigationBar, formatHijriDate, formatHijriDateTime, getHijriParts, getStudyWeekInfo, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
 interface HonorsBoardStudentItem {
@@ -168,6 +168,13 @@ export const AttendanceView: React.FC = () => {
     () => tracks.find(t => t.id === activeCircle?.trackId),
     [tracks, activeCircle?.trackId]
   );
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+  const [archiveChoiceStudent, setArchiveChoiceStudent] = useState<{ id: string; name: string; missedCount?: number } | null>(null);
+
   const circleStudents = React.useMemo(
     () => students.filter(s => s.circleId === activeCircle?.id && !isStudentEffectivelyArchived(s, circles, tracks)),
     [students, circles, tracks, activeCircle?.id]
@@ -181,6 +188,22 @@ export const AttendanceView: React.FC = () => {
     const info = getStudyWeekInfo(selectedDate || getTodayISO());
     return info.weekdayIndex === 4;
   }, [selectedDate]);
+
+  const isIsoDateFriday = (iso: string): boolean => {
+    const d = parseDateInput(iso);
+    return d ? d.getDay() === 5 : false;
+  };
+  const selectedDateObj = React.useMemo(() => parseDateInput(selectedDate || getTodayISO()) || new Date(), [selectedDate]);
+  const isSelectedDateFriday = selectedDateObj.getDay() === 5;
+  const circleExamDayIndex = activeCircle?.weeklyExamDay === 'sunday' ? 0 : 6;
+  const circleExamDayLabel = activeCircle?.weeklyExamDay === 'sunday' ? 'الأحد' : 'السبت';
+  const isCircleWeeklyExamDay = isSaqaaMode && selectedDateObj.getDay() === circleExamDayIndex;
+
+  const getSaqaaMissedCardsCount = (studentId: string): number => {
+    return attendanceRecords.filter(
+      a => a.studentId === studentId && a.status === 'absent_unexcused' && !a.isManuallyCleared && !isIsoDateFriday(a.date)
+    ).length;
+  };
 
   // Active Monthly Plan for the selected circle/track (preferring latest non-historical active plan)
   const activeMonthlyPlan = React.useMemo(() => {
@@ -846,6 +869,7 @@ export const AttendanceView: React.FC = () => {
         ...existing,
         status: existing.status === 'unrecorded' && (hasDailyRecitation || hasChallengeActivity) ? 'present' : existing.status,
         earlyPrepCardSent: !!existing.earlyPrepCardSent,
+        achievementCardSent: !!existing.achievementCardSent,
         syncSource: syncSource || 'متزامن تلقائياً'
       };
     }
@@ -857,6 +881,7 @@ export const AttendanceView: React.FC = () => {
         date: selectedDate,
         status: 'present',
         earlyPrepCardSent: hasChallengeEarlyBonus,
+        achievementCardSent: false,
         syncSource
       };
     }
@@ -867,6 +892,7 @@ export const AttendanceView: React.FC = () => {
       date: selectedDate,
       status: 'unrecorded',
       earlyPrepCardSent: false,
+      achievementCardSent: false,
       syncSource: ''
     };
   };
@@ -880,9 +906,30 @@ export const AttendanceView: React.FC = () => {
       date: selectedDate,
       status,
       earlyPrepCardSent: status === 'present' ? !!rec.earlyPrepCardSent : false,
+      achievementCardSent: status === 'present' ? !!rec.achievementCardSent : false,
       isManuallyCleared: false,
       reason: status === 'absent_excused' ? (reasonInputs[studentId] || rec.reason || '') : undefined
     });
+  };
+
+  const handleToggleDailyAchievementCard = async (studentId: string) => {
+    const rec = getRecord(studentId);
+    const nextCard = !rec.achievementCardSent;
+    await saveAttendance({
+      ...rec,
+      studentId,
+      circleId: activeCircle?.id || rec.circleId || '',
+      date: selectedDate,
+      status: nextCard ? 'present' : (rec.status && rec.status !== 'unrecorded' ? rec.status : 'present'),
+      achievementCardSent: nextCard,
+      earlyPrepCardSent: nextCard ? !!rec.earlyPrepCardSent : false,
+      isManuallyCleared: false
+    });
+    showToast?.(
+      nextCard
+        ? 'تم اعتماد بطاقة الإنجاز اليومية وتسجيل الحضور ✓'
+        : 'تم إلغاء اعتماد بطاقة الإنجاز اليومية لهذا اليوم'
+    );
   };
 
   const handleToggleEarlyPrep = async (studentId: string) => {
@@ -898,12 +945,13 @@ export const AttendanceView: React.FC = () => {
       date: selectedDate,
       status: nextStatus,
       earlyPrepCardSent: nextEarly,
+      achievementCardSent: isSaqaaMode && nextEarly ? true : !!rec.achievementCardSent,
       isManuallyCleared: false
     });
     showToast?.(
       nextEarly
-        ? 'تم تفعيل التحضير المبكر ⚡ وإضافته لرصيد الطالبة'
-        : 'تم إلغاء التحضير المبكر لهذا اليوم وخصمه من العداد الشهري'
+        ? (isSaqaaMode ? 'تم تفعيل الإنجاز المبكر (قبل ٥ عصراً) ⚡' : 'تم تفعيل التحضير المبكر ⚡ وإضافته لرصيد الطالبة')
+        : (isSaqaaMode ? 'تم إلغاء الإنجاز المبكر لهذا اليوم' : 'تم إلغاء التحضير المبكر لهذا اليوم وخصمه من العداد الشهري')
     );
   };
 
@@ -1960,6 +2008,38 @@ export const AttendanceView: React.FC = () => {
             <span>دون عذر: <strong className="text-[#9A5643]">{unexcusedCount}</strong></span>
           </div>
         </div>
+
+        {/* Saqaa Al-Ghaym Isolated Mode Banner */}
+        {isSaqaaMode && (
+          <div
+            className={`mt-2 p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
+              isSelectedDateFriday
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : isCircleWeeklyExamDay
+                ? 'bg-[#FDF6F2] border-[#E5C3B3] text-theme-primary'
+                : 'bg-[#FAF6F2] border-[#E2D5CC] text-stone-700'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {isSelectedDateFriday ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>يوم الجمعة — راحة أسبوعية (صفر خصم أو فقد بطاقات في مسار سقاء الغيم)</span>
+                </>
+              ) : isCircleWeeklyExamDay ? (
+                <>
+                  <Award className="w-4 h-4 text-theme-primary shrink-0" />
+                  <span>يوم التسميع والاختبار الأسبوعي لحلقة {activeCircle?.name || ''} — يوم {circleExamDayLabel}</span>
+                </>
+              ) : (
+                <>
+                  <ClipboardCheck className="w-4 h-4 text-theme-primary shrink-0" />
+                  <span>متابعة البطاقة اليومية (سقاء الغيم) • الإنجاز المبكر قبل ٥ عصراً • اختبار الحلقة الأسبوعي يوم {circleExamDayLabel}</span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Dedicated Archive Section ("قسم الطالبات المؤرشفات") when tab is active */}
@@ -2020,10 +2100,28 @@ export const AttendanceView: React.FC = () => {
                           </div>
                         </div>
 
-                        <span className="px-2.5 py-1 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[11px] font-bold inline-flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5 text-[#9A5643]" />
-                          <span>تجاوزت حد الغياب (منقطعة)</span>
-                        </span>
+                        {(() => {
+                          const isSardDhati = (st.archivedReason || '').includes('سرد ذاتي');
+                          return (
+                            <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold inline-flex items-center gap-1 ${
+                              isSardDhati
+                                ? 'bg-[#FAF6F2] text-theme-primary border-[#E2D5CC]'
+                                : 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3]'
+                            }`}>
+                              {isSardDhati ? (
+                                <>
+                                  <ClipboardCheck className="w-3.5 h-3.5 text-theme-primary" />
+                                  <span>سرد ذاتي</span>
+                                </>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="w-3.5 h-3.5 text-[#9A5643]" />
+                                  <span>{isSaqaaMode ? 'منقطعة (فقدت بطاقتين)' : 'تجاوزت حد الغياب (منقطعة)'}</span>
+                                </>
+                              )}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       <div className="text-[11px] text-stone-600 bg-white px-3 py-2 rounded-xl border border-stone-100 flex flex-wrap items-center justify-between gap-2">
@@ -2080,7 +2178,9 @@ export const AttendanceView: React.FC = () => {
           const score = allStudentScores[student.id];
           const weeklyAbsences = getStudentWeeklyAbsences(student.id);
           const hasWeeklyStar = weeklyAbsences === 0;
-          const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent;
+          const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
+          const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
+          const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
 
           return (
             <div
@@ -2101,11 +2201,15 @@ export const AttendanceView: React.FC = () => {
                   <div className="text-[11px] text-stone-400 font-mono mt-0.5 mr-7">
                     كود: <span className="privacy-phone">{student.code}</span> • حضور: <strong className="text-[#2D5A43]"><span className="privacy-score-digit">{score?.attendanceRate ?? 100}</span>%</strong> • مبكر: <strong className="text-amber-700 privacy-score-digit">{score?.earlyPrepCount ?? 0}</strong>
                   </div>
-                  {(score?.absentUnexcusedCount ?? 0) >= 3 && (
+                  {showAlertBadge && (
                     <div className="mt-1.5 mr-7 space-y-1.5">
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
                         <AlertTriangle className="w-3 h-3 text-theme-primary" />
-                        <span>تجاوزت حد الغياب (منقطعة) ({score?.absentUnexcusedCount} بدون عذر)</span>
+                        <span>
+                          {isSaqaaMode
+                            ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
+                            : `تجاوزت حد الغياب (منقطعة) (${score?.absentUnexcusedCount} بدون عذر)`}
+                        </span>
                       </span>
                       <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
                         <button
@@ -2114,7 +2218,7 @@ export const AttendanceView: React.FC = () => {
                             triggerStudentTelegramAlert({
                               studentName: student.name,
                               circleName: activeCircle?.name || 'الحلقة القرآنية',
-                              absenceCount: Math.max(4, score?.absentUnexcusedCount ?? 4),
+                              absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
                               telegramUsername: student.telegramUsername,
                               showToast
                             })
@@ -2127,7 +2231,13 @@ export const AttendanceView: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`)}
+                          onClick={() => {
+                            if (isSaqaaMode) {
+                              setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
+                            } else {
+                              archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
+                            }
+                          }}
                           title="نقل إلى قسم المؤرشفات"
                           aria-label="نقل إلى قسم المؤرشفات"
                           className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
@@ -2146,13 +2256,29 @@ export const AttendanceView: React.FC = () => {
                   )}
                 </div>
 
-                {/* Mobile Early Prep & Delete Buttons */}
+                {/* Mobile Early Prep / Daily Card & Delete Buttons */}
                 <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
+                  {isSaqaaMode && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDailyAchievementCard(student.id)}
+                      title="بطاقة الإنجاز اليومية"
+                      aria-label="بطاقة الإنجاز اليومية"
+                      className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
+                        rec.achievementCardSent
+                          ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
+                          : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
+                      }`}
+                    >
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleToggleEarlyPrep(student.id)}
-                    title="تحضير مبكر"
-                    aria-label="تحضير مبكر"
+                    title={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
+                    aria-label={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
                     className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
                       rec.earlyPrepCardSent
                         ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
@@ -2198,46 +2324,52 @@ export const AttendanceView: React.FC = () => {
               </div>
 
               {/* Status Action Buttons (Touch-friendly 44px min height) */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleUpdateStatus(student.id, 'present')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
-                    rec.status === 'present'
-                      ? 'bg-[#2D5A43] text-white border-[#2D5A43] shadow-xs'
-                      : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>حاضرة</span>
-                </button>
+              {isSaqaaMode && isSelectedDateFriday ? (
+                <div className="py-2.5 px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
+                  راحة أسبوعية (الجمعة) — لا توجد بطاقة مطلوبة ولا يُحتسب فقد بطاقة
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateStatus(student.id, 'present')}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
+                      rec.status === 'present'
+                        ? 'bg-[#2D5A43] text-white border-[#2D5A43] shadow-xs'
+                        : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{isSaqaaMode ? 'بطاقة منجزة' : 'حاضرة'}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleUpdateStatus(student.id, 'absent_excused')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
-                    rec.status === 'absent_excused'
-                      ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                      : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
-                  }`}
-                >
-                  <AlertCircle className="w-3.5 h-3.5" />
-                  <span>بعذر</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateStatus(student.id, 'absent_excused')}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
+                      rec.status === 'absent_excused'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
+                    }`}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>بعذر</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleUpdateStatus(student.id, 'absent_unexcused')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
-                    rec.status === 'absent_unexcused'
-                      ? 'bg-[#9A5643] text-white border-[#9A5643] shadow-xs'
-                      : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
-                  }`}
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  <span>بدون عذر</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateStatus(student.id, 'absent_unexcused')}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer touch-manipulation border ${
+                      rec.status === 'absent_unexcused'
+                        ? 'bg-[#9A5643] text-white border-[#9A5643] shadow-xs'
+                        : 'bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border-stone-200'
+                    }`}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>{isSaqaaMode ? 'فقد بطاقة' : 'بدون عذر'}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Excused Reason Input on Mobile */}
               {rec.status === 'absent_excused' && (
@@ -2267,7 +2399,7 @@ export const AttendanceView: React.FC = () => {
                 <th className="p-3.5">اسم الطالبة</th>
                 <th className="p-3.5 text-center">
                   <span className="inline-flex items-center gap-1">
-                    <span>التحضير المبكر</span>
+                    <span>{isSaqaaMode ? 'البطاقة اليومية وإنجاز ٥ عصراً' : 'التحضير المبكر'}</span>
                     <Zap className="w-3.5 h-3.5 text-[#9A5643]" />
                   </span>
                 </th>
@@ -2277,7 +2409,7 @@ export const AttendanceView: React.FC = () => {
                     <Star className="w-3.5 h-3.5 text-[#9A5643]" />
                   </span>
                 </th>
-                <th className="p-3.5 text-center">حالة الحضور</th>
+                <th className="p-3.5 text-center">{isSaqaaMode ? 'حالة البطاقة اليومية' : 'حالة الحضور'}</th>
                 <th className="p-3.5">مصدر المزامنة التلقائية</th>
                 <th className="p-3.5">سبب الغياب (إن وُجد)</th>
                 <th className="p-3.5">الإحصائية التراكمية</th>
@@ -2290,7 +2422,9 @@ export const AttendanceView: React.FC = () => {
                 const score = allStudentScores[student.id];
                 const weeklyAbsences = getStudentWeeklyAbsences(student.id);
                 const hasWeeklyStar = weeklyAbsences === 0;
-                const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent;
+                const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
+                const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
+                const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
 
                 return (
                   <tr key={student.id} className="hover:bg-[#FCF9FA] transition">
@@ -2299,17 +2433,21 @@ export const AttendanceView: React.FC = () => {
                     <td className="p-3.5">
                       <div className="font-bold text-stone-900 text-sm flex flex-wrap items-center gap-1.5">
                         <span className="privacy-student-name">{student.name}</span>
-                        {(score?.absentUnexcusedCount ?? 0) >= 3 && (
+                        {showAlertBadge && (
                           <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
-                            <span>تجاوزت حد الغياب (منقطعة)</span>
+                            <span>
+                              {isSaqaaMode
+                                ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
+                                : 'تجاوزت حد الغياب (منقطعة)'}
+                            </span>
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] text-stone-400 font-mono">
                         <span className="privacy-phone">{student.code}</span>
                       </div>
-                      {(score?.absentUnexcusedCount ?? 0) >= 3 && (
+                      {showAlertBadge && (
                         <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
                           <button
                             type="button"
@@ -2317,7 +2455,7 @@ export const AttendanceView: React.FC = () => {
                               triggerStudentTelegramAlert({
                                 studentName: student.name,
                                 circleName: activeCircle?.name || 'الحلقة القرآنية',
-                                absenceCount: Math.max(4, score?.absentUnexcusedCount ?? 4),
+                                absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
                                 telegramUsername: student.telegramUsername,
                                 showToast
                               })
@@ -2330,7 +2468,13 @@ export const AttendanceView: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`)}
+                            onClick={() => {
+                              if (isSaqaaMode) {
+                                setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
+                              } else {
+                                archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
+                              }
+                            }}
                             title="نقل إلى قسم المؤرشفات"
                             aria-label="نقل إلى قسم المؤرشفات"
                             className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
@@ -2341,21 +2485,52 @@ export const AttendanceView: React.FC = () => {
                       )}
                     </td>
 
-                    {/* Early Prep 2-Way Toggle */}
+                    {/* Early Prep / Daily Card 2-Way Toggle */}
                     <td className="p-3.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleEarlyPrep(student.id)}
-                        title="تحضير مبكر"
-                        aria-label="تحضير مبكر"
-                        className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
-                          rec.earlyPrepCardSent
-                            ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
-                            : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
-                        }`}
-                      >
-                        <Zap className="w-4 h-4 shrink-0" />
-                      </button>
+                      {isSaqaaMode ? (
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDailyAchievementCard(student.id)}
+                            title="بطاقة الإنجاز اليومية"
+                            aria-label="بطاقة الإنجاز اليومية"
+                            className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
+                              rec.achievementCardSent
+                                ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
+                                : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
+                            }`}
+                          >
+                            <ClipboardCheck className="w-4 h-4 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleEarlyPrep(student.id)}
+                            title="إنجاز مبكر قبل ٥ عصراً"
+                            aria-label="إنجاز مبكر قبل ٥ عصراً"
+                            className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
+                              rec.earlyPrepCardSent
+                                ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
+                                : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
+                            }`}
+                          >
+                            <Zap className="w-4 h-4 shrink-0" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEarlyPrep(student.id)}
+                          title="تحضير مبكر"
+                          aria-label="تحضير مبكر"
+                          className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
+                            rec.earlyPrepCardSent
+                              ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
+                              : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
+                          }`}
+                        >
+                          <Zap className="w-4 h-4 shrink-0" />
+                        </button>
+                      )}
                     </td>
 
                     {/* Weekly Commitment Star Column */}
@@ -2388,44 +2563,51 @@ export const AttendanceView: React.FC = () => {
 
                     {/* Attendance Status Buttons */}
                     <td className="p-3.5 text-center">
-                      <div className="inline-flex items-center gap-1.5 bg-[#FAF6F2] p-1 rounded-xl border border-[#EFE8E2]">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(student.id, 'present')}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
-                            rec.status === 'present'
-                              ? 'bg-[#2D5A43] text-white shadow-2xs'
-                              : 'text-stone-600 hover:text-stone-900'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>حاضرة</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(student.id, 'absent_unexcused')}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
-                            rec.status === 'absent_unexcused'
-                              ? 'bg-[#9A5643] text-white shadow-2xs'
-                              : 'text-stone-600 hover:text-[#9A5643]'
-                          }`}
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>بدون عذر</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(student.id, 'absent_excused')}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
-                            rec.status === 'absent_excused'
-                              ? 'bg-amber-600 text-white shadow-2xs'
-                              : 'text-stone-600 hover:text-amber-700'
-                          }`}
-                        >
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          <span>بعذر</span>
-                        </button>
-                      </div>
+                      {isSaqaaMode && isSelectedDateFriday ? (
+                        <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>راحة أسبوعية (الجمعة)</span>
+                        </span>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 bg-[#FAF6F2] p-1 rounded-xl border border-[#EFE8E2]">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateStatus(student.id, 'present')}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
+                              rec.status === 'present'
+                                ? 'bg-[#2D5A43] text-white shadow-2xs'
+                                : 'text-stone-600 hover:text-stone-900'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{isSaqaaMode ? 'بطاقة منجزة' : 'حاضرة'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateStatus(student.id, 'absent_unexcused')}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
+                              rec.status === 'absent_unexcused'
+                                ? 'bg-[#9A5643] text-white shadow-2xs'
+                                : 'text-stone-600 hover:text-[#9A5643]'
+                            }`}
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>{isSaqaaMode ? 'فقد بطاقة' : 'بدون عذر'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateStatus(student.id, 'absent_excused')}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer touch-manipulation ${
+                              rec.status === 'absent_excused'
+                                ? 'bg-amber-600 text-white shadow-2xs'
+                                : 'text-stone-600 hover:text-amber-700'
+                            }`}
+                          >
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>بعذر</span>
+                          </button>
+                        </div>
+                      )}
                     </td>
 
                     {/* Sync Source & Time */}
@@ -2470,7 +2652,7 @@ export const AttendanceView: React.FC = () => {
                         حضور: <span className="text-[#2D5A43] font-bold privacy-score-digit">{score?.attendanceRate ?? 100}%</span>
                       </div>
                       <div className="text-[10px] text-stone-500">
-                        غياب: <span className="privacy-score-digit font-bold text-[#9A5643]">{(score?.absentUnexcusedCount ?? 0) + (score?.absentExcusedCount ?? 0)}</span> ({score?.absentUnexcusedCount ?? 0} دون عذر) | مبكر: <span className="privacy-score-digit font-bold text-emerald-700">{score?.earlyPrepCount ?? 0}</span>
+                        {isSaqaaMode ? 'فقد بطاقة:' : 'غياب:'} <span className="privacy-score-digit font-bold text-[#9A5643]">{(score?.absentUnexcusedCount ?? 0) + (score?.absentExcusedCount ?? 0)}</span> ({missedCardsCount} دون عذر) | مبكر: <span className="privacy-score-digit font-bold text-emerald-700">{score?.earlyPrepCount ?? 0}</span>
                       </div>
                       <div className="text-[10px] text-[#7B3F30] font-bold mt-0.5 inline-flex items-center gap-1">
                         <span>نجوم الشهر:</span>
@@ -2497,7 +2679,13 @@ export const AttendanceView: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => archiveStudent(student.id, 'نقل يدوي إلى قسم المؤرشفات (منقطعة)')}
+                          onClick={() => {
+                            if (isSaqaaMode) {
+                              setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
+                            } else {
+                              archiveStudent(student.id, 'نقل يدوي إلى قسم المؤرشفات (منقطعة)');
+                            }
+                          }}
                           className="p-2 rounded-xl transition inline-flex items-center justify-center border text-[#7B3F30] hover:text-white bg-[#F6EFEA] hover:bg-[#7B3F30] border-[#DFCEBF] shadow-2xs cursor-pointer"
                           title="نقل إلى قسم المؤرشفات"
                         >
@@ -6016,6 +6204,76 @@ export const AttendanceView: React.FC = () => {
                 لا توجد حلقات نشطة حالياً للمقارنة.
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Saqaa Al-Ghaym Archive Choice Modal ("سرد ذاتي" vs "منقطعة") */}
+      {archiveChoiceStudent && (
+        <div className="fixed inset-0 z-50 bg-stone-900/55 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in" dir="rtl">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-[#E2D5CC] space-y-4 text-right">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-[#FAF6F2] border border-[#E2D5CC] text-theme-primary flex items-center justify-center">
+                  <Archive className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-stone-900 text-sm font-quran">نقل الطالبة للأرشيف (سقاء الغيم)</h3>
+                  <p className="text-[11px] text-stone-500">{archiveChoiceStudent.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArchiveChoiceStudent(null)}
+                className="w-8 h-8 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-500 flex items-center justify-center cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-stone-600 leading-relaxed">
+              حدّدي حالة الأرشفة المناسبة للطالبة مع حفظ 100% من سجلاتها وملف إنجازها:
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = archiveChoiceStudent;
+                  setArchiveChoiceStudent(null);
+                  await archiveStudent(target.id, 'سرد ذاتي (سقاء الغيم) — متابعة ذاتية مع حفظ كامل السجلات');
+                }}
+                className="w-full p-3.5 rounded-2xl bg-theme-primary hover:bg-theme-primary-hover text-white text-right transition shadow-xs cursor-pointer flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-bold text-xs">سرد ذاتي</div>
+                  <div className="text-[11px] text-white/85 mt-0.5">تستمر في المراجعة الذاتية وتُحفظ سجلاتها منفصلة عن المنقطعات</div>
+                </div>
+                <ClipboardCheck className="w-4 h-4 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = archiveChoiceStudent;
+                  setArchiveChoiceStudent(null);
+                  await archiveStudent(
+                    target.id,
+                    target.missedCount && target.missedCount >= 2
+                      ? `فقدت بطاقتين بدون عذر (${target.missedCount}) — منقطعة`
+                      : 'نقل يدوي إلى قسم المؤرشفات (منقطعة)'
+                  );
+                }}
+                className="w-full p-3.5 rounded-2xl bg-[#FDF6F2] hover:bg-[#F5E7DF] text-theme-primary border border-[#E5C3B3] text-right transition cursor-pointer flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-bold text-xs">منقطعة (فقدت بطاقتين بدون عذر)</div>
+                  <div className="text-[11px] text-stone-600 mt-0.5">نقل كطالبة منقطعة عن المسار</div>
+                </div>
+                <AlertTriangle className="w-4 h-4 shrink-0 text-theme-primary" />
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -3,12 +3,12 @@ import {
   BookOpen, Calendar, Clock, CheckCircle2, AlertCircle, 
   Search, Award, Edit3, X, Check, Sparkles, Plus, Minus,
   RotateCcw, Bookmark, ChevronLeft, Layers, Trash2, FileText, User,
-  Zap, Trophy, ScrollText, XCircle, Unlock, Star, Settings
+  Zap, Trophy, ScrollText, XCircle, Unlock, Star, Settings, ClipboardCheck, AlertTriangle
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { QURAN_SURAHS, SurahInfo } from '../data/quranData';
-import { defaultMasteryGuideConfig, CustomMasteryCriterion, MasteryGuideConfig, Student, isStudentEffectivelyArchived, AtqiniAssignment, StudentAtqiniSubmission } from '../types';
-import { HijriDateNavigationBar, formatHijriDate, formatHijriShort, getHijriParts, getTodayISO } from '../utils/hijriDate';
+import { defaultMasteryGuideConfig, CustomMasteryCriterion, MasteryGuideConfig, Student, isStudentEffectivelyArchived, AtqiniAssignment, StudentAtqiniSubmission, isSaqaaTrack } from '../types';
+import { HijriDateNavigationBar, formatHijriDate, formatHijriShort, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { NOORANIA_LESSONS, isStudentDefaultNoorania, formatNooraniaRangeLabel, formatDailyStepLabel } from './MonthlyPlansView';
 
 /**
@@ -318,8 +318,14 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
   const [viewingStudentRecord, setViewingStudentRecord] = useState<Student | null>(null);
 
   const selectedCircle = circles.find(c => c.id === selectedCircleId);
+  const selectedTrackObj = useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const modalStudent = students.find(s => s.id === activeModalStudentId);
   const modalTrack = tracks.find(t => t.id === modalStudent?.trackId) || tracks[0];
+  const isModalSaqaa = isSaqaaTrack(modalTrack);
 
   // حساب بيانات كشف سجل الطالبة المحددة
   const studentRecords = useMemo(() => {
@@ -996,26 +1002,28 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
       newWithConditions: isNewMemPlanEnabled
     });
 
-    // حفظ ومزامنة واجب «أتقني» اليومي للتجويد في نفس مستودع البيانات الموحد بدون تكرار
-    const targetStudent = students.find(s => s.id === activeModalStudentId);
-    const { ass: targetAtqAss, assignmentId: targetAtqId, maxScore: atqMax } = getScheduledAtqiniInfo(targetStudent, selectedDate);
-    const existingAtq = getStudentDailyAtqiniSub(activeModalStudentId, selectedDate, targetAtqAss);
-    const clampedAtqScore = Math.max(0, Math.min(atqMax, Number(atqiniForm.score) || 0));
+    // حفظ ومزامنة واجب «أتقني» اليومي للتجويد في نفس مستودع البيانات الموحد بدون تكرار (للمسارات القياسية فقط)
+    if (!isModalSaqaa) {
+      const targetStudent = students.find(s => s.id === activeModalStudentId);
+      const { ass: targetAtqAss, assignmentId: targetAtqId, maxScore: atqMax } = getScheduledAtqiniInfo(targetStudent, selectedDate);
+      const existingAtq = getStudentDailyAtqiniSub(activeModalStudentId, selectedDate, targetAtqAss);
+      const clampedAtqScore = Math.max(0, Math.min(atqMax, Number(atqiniForm.score) || 0));
 
-    await saveAtqiniSubmission({
-      id: existingAtq?.hijriDate === selectedDate ? existingAtq?.id : undefined,
-      assignmentId: targetAtqId,
-      studentId: activeModalStudentId,
-      hijriDate: selectedDate,
-      hijriDateLabel: formatHijriShort(selectedDate),
-      status: atqiniForm.status === 'not_submitted' ? 'not_started' : 'completed',
-      isCompletedCorrectly: atqiniForm.status === 'mastered',
-      extractedExamplesDone: atqiniForm.status === 'mastered' || atqiniForm.status === 'needs_improvement',
-      appliedDuringRecitation: atqiniForm.status === 'mastered',
-      rating: atqiniForm.status === 'mastered' ? 'ممتاز' : atqiniForm.status === 'needs_improvement' ? 'جيد' : 'لم يُنجز',
-      score: atqiniForm.status === 'not_submitted' ? 0 : clampedAtqScore,
-      teacherNotes: atqiniForm.teacherNotes.trim()
-    });
+      await saveAtqiniSubmission({
+        id: existingAtq?.hijriDate === selectedDate ? existingAtq?.id : undefined,
+        assignmentId: targetAtqId,
+        studentId: activeModalStudentId,
+        hijriDate: selectedDate,
+        hijriDateLabel: formatHijriShort(selectedDate),
+        status: atqiniForm.status === 'not_submitted' ? 'not_started' : 'completed',
+        isCompletedCorrectly: atqiniForm.status === 'mastered',
+        extractedExamplesDone: atqiniForm.status === 'mastered' || atqiniForm.status === 'needs_improvement',
+        appliedDuringRecitation: atqiniForm.status === 'mastered',
+        rating: atqiniForm.status === 'mastered' ? 'ممتاز' : atqiniForm.status === 'needs_improvement' ? 'جيد' : 'لم يُنجز',
+        score: atqiniForm.status === 'not_submitted' ? 0 : clampedAtqScore,
+        teacherNotes: atqiniForm.teacherNotes.trim()
+      });
+    }
 
     setEditingRecordId(null);
     setActiveModalStudentId(null);
@@ -1034,8 +1042,33 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
       circleId: selectedCircleId || student.circleId || '',
       date: selectedDate,
       status: 'present',
-      earlyPrepCardSent: nextEarly
+      earlyPrepCardSent: nextEarly,
+      achievementCardSent: isSaqaaMode && nextEarly ? true : !!existingAtt?.achievementCardSent,
+      isManuallyCleared: false
     });
+  };
+
+  const handleQuickToggleAchievementCard = async (student: Student) => {
+    const existingAtt = (attendanceRecords || []).find(
+      a => a.studentId === student.id && a.date === selectedDate
+    );
+    const nextCard = !existingAtt?.achievementCardSent;
+
+    await saveAttendance({
+      ...(existingAtt || {}),
+      studentId: student.id,
+      circleId: selectedCircleId || student.circleId || '',
+      date: selectedDate,
+      status: nextCard ? 'present' : (existingAtt?.status || 'present'),
+      achievementCardSent: nextCard,
+      earlyPrepCardSent: nextCard ? !!existingAtt?.earlyPrepCardSent : false,
+      isManuallyCleared: false
+    });
+    showToast?.(
+      nextCard
+        ? `تم اعتماد بطاقة الإنجاز اليومية للطالبة «${student.name}» ✓`
+        : `تم إلغاء بطاقة الإنجاز اليومية للطالبة «${student.name}»`
+    );
   };
 
   // تبديل حالة الحضور السريع للطالبة مباشرة من صف التسميع
@@ -1062,6 +1095,46 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     return hijriWeekday.includes('الخميس');
   }, [selectedDate]);
 
+  const isIsoDateFriday = (iso: string): boolean => {
+    const d = parseDateInput(iso);
+    return d ? d.getDay() === 5 : false;
+  };
+  const selectedDateObj = useMemo(() => parseDateInput(selectedDate || getTodayISO()) || new Date(), [selectedDate]);
+  const isSelectedDateFriday = selectedDateObj.getDay() === 5;
+  const circleExamDayIndex = selectedCircle?.weeklyExamDay === 'sunday' ? 0 : 6;
+  const circleExamDayLabel = selectedCircle?.weeklyExamDay === 'sunday' ? 'الأحد' : 'السبت';
+  const isCircleWeeklyExamDay = isSaqaaMode && selectedDateObj.getDay() === circleExamDayIndex;
+
+  const getSaqaaMissedCardsCount = (studentId: string): number => {
+    return (attendanceRecords || []).filter(
+      a => a.studentId === studentId && a.status === 'absent_unexcused' && !a.isManuallyCleared && !isIsoDateFriday(a.date)
+    ).length;
+  };
+
+  const handleQuickMarkMissedCard = async (student: Student) => {
+    if (isSelectedDateFriday) return;
+    const existingAtt = (attendanceRecords || []).find(
+      a => a.studentId === student.id && a.date === selectedDate
+    );
+    const isCurrentlyMissed = existingAtt?.status === 'absent_unexcused' && !existingAtt?.isManuallyCleared;
+
+    await saveAttendance({
+      ...(existingAtt || {}),
+      studentId: student.id,
+      circleId: selectedCircleId || student.circleId || '',
+      date: selectedDate,
+      status: isCurrentlyMissed ? 'unrecorded' : 'absent_unexcused',
+      achievementCardSent: false,
+      earlyPrepCardSent: false,
+      isManuallyCleared: false
+    });
+    showToast?.(
+      isCurrentlyMissed
+        ? `تم إلغاء تسجيل فقد البطاقة للطالبة «${student.name}»`
+        : `تم تسجيل فقد بطاقة بدون عذر للطالبة «${student.name}»`
+    );
+  };
+
   const dayPresentCount = useMemo(() => {
     return circleStudents.filter(st => {
       const att = (attendanceRecords || []).find(a => a.studentId === st.id && a.date === selectedDate);
@@ -1085,15 +1158,19 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <BookOpen className="w-5 h-5 text-[#9A5643] shrink-0" />
             <h1 className="text-xl font-bold text-stone-800 dark:text-stone-100 font-quran">
-              سجل التسميع والمراجعة اليومية (الأحد – الأربعاء)
+              {isSaqaaMode
+                ? 'سجل البطاقة اليومية والتسميع الأسبوعي (سقاء الغيم)'
+                : 'سجل التسميع والمراجعة اليومية (الأحد – الأربعاء)'}
             </h1>
             <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1">
-              <span>حضور وتحضير مبكر تلقائي</span>
+              <span>{isSaqaaMode ? `اختبار الحلقة يوم ${circleExamDayLabel}` : 'حضور وتحضير مبكر تلقائي'}</span>
               <Zap className="w-3 h-3 text-[#9A5643]" />
             </span>
           </div>
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-            رصد الحفظ الجديد والمراجعة يسجّل الطالبة «حاضرة» تلقائياً، مع زر «تحضير مبكر» المباشر في كل صف
+            {isSaqaaMode
+              ? 'رصد بطاقة الإنجاز اليومية، الإنجاز المبكر قبل ٥ عصراً، ويوم التسميع والاختبار الأسبوعي'
+              : 'رصد الحفظ الجديد والمراجعة يسجّل الطالبة «حاضرة» تلقائياً، مع زر «تحضير مبكر» المباشر في كل صف'}
           </p>
         </div>
 
@@ -1119,8 +1196,8 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
         </div>
       </div>
 
-      {/* تنبيه سير عمل يوم الخميس (التحديات والمراجعة الثنائية) */}
-      {isSelectedDateThursday && (
+      {/* تنبيه سير عمل يوم الخميس (التحديات والمراجعة الثنائية) — للمسارات القياسية فقط */}
+      {!isSaqaaMode && isSelectedDateThursday && (
         <div className="bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-bold">
             <Trophy className="w-4 h-4 text-[#9A5643] shrink-0" />
@@ -1128,6 +1205,20 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
               يوم الخميس مخصص حصرياً لـ «التحديات والمراجعة الثنائية» — لا يُطلب إدخال تسميع يومي منفصل هنا، ويتم تسجيل حضور الخميس تلقائياً عند تقييم التحدي أو منح (+2 نقاط) في قسم التحديات.
             </span>
           </div>
+        </div>
+      )}
+
+      {/* تنبيهات سقاء الغيم: راحة الجمعة أو يوم الاختبار الأسبوعي */}
+      {isSaqaaMode && isSelectedDateFriday && (
+        <div className="bg-emerald-50/90 border border-emerald-200 rounded-2xl p-4 flex items-center gap-2 text-xs font-bold text-emerald-800">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>يوم الجمعة — راحة أسبوعية في مسار سقاء الغيم (لا تُحتسب بطاقة مفقودة أو غياب)</span>
+        </div>
+      )}
+      {isSaqaaMode && !isSelectedDateFriday && isCircleWeeklyExamDay && (
+        <div className="bg-[#FDF6F2] border border-[#E5C3B3] rounded-2xl p-4 flex items-center gap-2 text-xs font-bold text-theme-primary">
+          <Award className="w-4 h-4 text-theme-primary shrink-0" />
+          <span>يوم التسميع والاختبار الأسبوعي لحلقة ({selectedCircle?.name || 'الحلقة'}) — يوم {circleExamDayLabel}</span>
         </div>
       )}
 
@@ -1174,6 +1265,9 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
               a => a.studentId === st.id && a.date === selectedDate
             );
             const isEarlyPrep = !!attRecord?.earlyPrepCardSent;
+            const isAchievementCard = !!attRecord?.achievementCardSent;
+            const isMissedCard = attRecord?.status === 'absent_unexcused' && !attRecord?.isManuallyCleared;
+            const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(st.id) : 0;
             const isPresent = attRecord?.status === 'present' || !!record;
 
             return (
@@ -1210,18 +1304,38 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       >
                         {isPresent ? (
                           <>
-                            <span>حاضرة</span>
+                            <span>{isSaqaaMode ? 'بطاقة منجزة' : 'حاضرة'}</span>
                             <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                           </>
                         ) : (
-                          <span>تسجيل حضور +</span>
+                          <span>{isSaqaaMode ? 'اعتماد البطاقة +' : 'تسجيل حضور +'}</span>
                         )}
                       </button>
+                      {isSaqaaMode && missedCardsCount >= 2 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3 text-theme-primary" />
+                          <span>فقدت بطاقتين بدون عذر ({missedCardsCount})</span>
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2 mt-0.5">
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
                       <span className="text-[11px] text-stone-400 font-mono">
                         <span className="privacy-phone">{st.code}</span>
                       </span>
+                      {isSaqaaMode && st.dailyMemorizationTarget && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC] text-[10px] font-bold">
+                          {st.dailyMemorizationTarget === 'full_page' ? 'صفحة كاملة يومياً' : 'نصف صفحة يومياً'}
+                        </span>
+                      )}
+                      {isSaqaaMode && st.planApprovalStatus && (
+                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                          st.planApprovalStatus === 'approved'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}>
+                          {st.planApprovalStatus === 'approved' ? 'الخطة معتمدة' : 'بانتظار خطة الطالبة'}
+                        </span>
+                      )}
                       <span className="text-[10px] text-[#8E5364] dark:text-[#E8BDC8] font-bold underline inline-flex items-center gap-1">
                         <span>فتح كشف السجل</span>
                         <ScrollText className="w-3 h-3 text-[#9A5643]" />
@@ -1240,13 +1354,29 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                     if (!record) {
                       return (
                         <div className="flex flex-wrap items-center gap-2">
-                          {isStFreeMem && (
+                          {!isSaqaaMode && isStFreeMem && (
                             <span className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-[11px] font-extrabold inline-flex items-center gap-1">
                               <Unlock className="w-3.5 h-3.5 text-[#9A5643]" />
                               <span>الحفظ الحر • إجمالي المنجز: {stCumulativePages} صفحة متقنة</span>
                             </span>
                           )}
-                          {isSelectedDateThursday ? (
+                          {isSaqaaMode ? (
+                            isSelectedDateFriday ? (
+                              <span className="px-3 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>راحة أسبوعية (الجمعة)</span>
+                              </span>
+                            ) : isCircleWeeklyExamDay ? (
+                              <span className="px-3 py-1 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-xs font-bold inline-flex items-center gap-1">
+                                <Award className="w-3.5 h-3.5 text-theme-primary" />
+                                <span>يوم التسميع والاختبار الأسبوعي ({circleExamDayLabel})</span>
+                              </span>
+                            ) : (
+                              <span className="text-xs text-stone-400">
+                                {isMissedCard ? 'مسجل فقد بطاقة بدون عذر' : isAchievementCard ? 'تمت بطاقة الإنجاز اليومية' : 'بانتظار بطاقة الإنجاز اليومية'}
+                              </span>
+                            )
+                          ) : isSelectedDateThursday ? (
                             <span className="px-3 py-1 rounded-xl bg-[#FAF6F2] dark:bg-stone-800 text-[#8E5364] dark:text-[#E8BDC8] border border-[#E8DFD8] dark:border-stone-700 text-xs font-bold inline-flex items-center gap-1.5">
                               <Trophy className="w-3.5 h-3.5 text-[#9A5643]" />
                               <span>يوم التحديات والمراجعة الثنائية</span>
@@ -1309,12 +1439,29 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                   })()}
 
                   <div className="flex items-center gap-2 flex-nowrap">
-                    {/* زر التحضير المبكر السريع (أيقونة فقط) */}
+                    {/* بطاقة الإنجاز اليومية (سقاء الغيم فقط) */}
+                    {isSaqaaMode && (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickToggleAchievementCard(st)}
+                        title="بطاقة الإنجاز اليومية"
+                        aria-label="بطاقة الإنجاز اليومية"
+                        className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 select-none border ${
+                          isAchievementCard
+                            ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-xs'
+                            : 'bg-[#FAF6F2] dark:bg-stone-800 hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] dark:border-stone-700 hover:border-theme-primary'
+                        }`}
+                      >
+                        <ClipboardCheck className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {/* زر التحضير المبكر / الإنجاز المبكر قبل ٥ عصراً (أيقونة فقط) */}
                     <button
                       type="button"
                       onClick={() => handleQuickToggleEarlyPrep(st)}
-                      title="تحضير مبكر"
-                      aria-label="تحضير مبكر"
+                      title={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
+                      aria-label={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
                       className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 select-none border ${
                         isEarlyPrep
                           ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-xs'
@@ -1324,8 +1471,25 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       <Zap className="w-4 h-4" />
                     </button>
 
-                    {/* زر واجب «أتقني» للتجويد اليومي (أيقونة فقط) */}
-                    {(() => {
+                    {/* زر تسجيل فقد بطاقة بدون عذر (سقاء الغيم فقط، باستثناء الجمعة) */}
+                    {isSaqaaMode && !isSelectedDateFriday && (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickMarkMissedCard(st)}
+                        title="تسجيل فقد بطاقة بدون عذر"
+                        aria-label="تسجيل فقد بطاقة بدون عذر"
+                        className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 select-none border ${
+                          isMissedCard
+                            ? 'bg-[#9A5643] hover:bg-[#824635] text-white border-[#9A5643] shadow-xs'
+                            : 'bg-[#FAF6F2] hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] hover:border-theme-primary'
+                        }`}
+                      >
+                        <XCircle className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {/* زر واجب «أتقني» للتجويد اليومي (أيقونة فقط — للمسارات القياسية فقط) */}
+                    {!isSaqaaMode && (() => {
                       const stAtqInfo = getScheduledAtqiniInfo(st, selectedDate);
                       const stAtqSub = getStudentDailyAtqiniSub(st.id, selectedDate, stAtqInfo.ass);
                       const isAtqCompleted = Boolean(stAtqSub && stAtqSub.status === 'completed');
@@ -1347,15 +1511,31 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       );
                     })()}
 
-                    {(!isSelectedDateThursday || record) && (
+                    {(isSaqaaMode ? (isCircleWeeklyExamDay || !isSelectedDateFriday || !!record) : (!isSelectedDateThursday || !!record)) && (
                       <button
                         type="button"
                         onClick={() => handleOpenModal(st.id)}
-                        className="px-4 py-2 bg-[#8E5364] hover:bg-[#744251] text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-                        title={record ? 'تعديل هذا الرصد' : 'رصد التسميع اليومي (يسجل الطالبة حاضرة تلقائياً)'}
+                        className={`px-4 py-2 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
+                          isSaqaaMode
+                            ? 'bg-theme-primary hover:bg-theme-primary-hover'
+                            : 'bg-[#8E5364] hover:bg-[#744251]'
+                        }`}
+                        title={
+                          record
+                            ? 'تعديل هذا الرصد'
+                            : isSaqaaMode && isCircleWeeklyExamDay
+                            ? 'رصد التسميع والاختبار الأسبوعي'
+                            : 'رصد التسميع اليومي (يسجل الطالبة حاضرة تلقائياً)'
+                        }
                       >
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span>{record ? 'تعديل الرصد' : 'رصد التسميع'}</span>
+                        <span>
+                          {record
+                            ? 'تعديل الرصد'
+                            : isSaqaaMode && isCircleWeeklyExamDay
+                            ? 'رصد الاختبار الأسبوعي'
+                            : 'رصد التسميع'}
+                        </span>
                       </button>
                     )}
 
@@ -1393,7 +1573,11 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 font-quran flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-[#9A5643]" />
-                  <span>رصد تسميع: {modalStudent.name}</span>
+                  <span>
+                    {isModalSaqaa && isCircleWeeklyExamDay
+                      ? `رصد الاختبار الأسبوعي: ${modalStudent.name}`
+                      : `رصد تسميع: ${modalStudent.name}`}
+                  </span>
                 </h3>
                 <span className="text-[11px] text-stone-400 font-bold inline-flex items-center gap-1">
                   <span>{formatHijriDate(selectedDate)} • يُسجَّل الحضور تلقائياً عند الحفظ</span>
@@ -1417,7 +1601,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       }`}
                     >
                       <Zap className="w-3 h-3" />
-                      <span>تحضير مبكر</span>
+                      <span>{isModalSaqaa ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}</span>
                       {modalEarly && <Check className="w-3 h-3" />}
                     </button>
                   );
@@ -2519,8 +2703,8 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
               </div>
             )}
 
-            {/* ===================== 5. واجب أتقني اليومي (التجويد) ===================== */}
-            {(() => {
+            {/* ===================== 5. واجب أتقني اليومي (التجويد — للمسارات القياسية فقط) ===================== */}
+            {!isModalSaqaa && (() => {
               const modalAtqInfo = getScheduledAtqiniInfo(modalStudent, selectedDate);
               const maxAtq = modalAtqInfo.maxScore;
 

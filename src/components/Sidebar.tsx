@@ -7,7 +7,7 @@ import {
   CreditCard, ClipboardList
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
-import { hasFullAccess } from '../types';
+import { hasFullAccess, isSaqaaTrack } from '../types';
 import { computeUnreadStaffChatCount, markStaffChatSeenNow } from '../utils/staffNotifications';
 
 export type ViewType =
@@ -48,9 +48,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAuditLog,
   unreadStaffChatCount: externalUnreadCount
 }) => {
-  const { circles, students, settings, isDarkMode, currentUser } = useApp();
+  const { circles, students, tracks, selectedTrackId, settings, isDarkMode, currentUser } = useApp();
   const primaryColor = settings?.primaryColor || '#8E5364';
   const hasAdminAccess = hasFullAccess(currentUser);
+  const selectedTrackObj =
+    selectedTrackId && selectedTrackId !== 'all'
+      ? tracks.find(t => t.id === selectedTrackId) || null
+      : null;
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
 
   const computedUnreadCount =
     currentView === 'staff-attendance'
@@ -65,8 +70,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'subscriptions', label: 'الاشتراكات والمالية', icon: CreditCard, adminOnly: true },
     { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: students.length },
     { id: 'monthly_plans', label: 'الخطط الشهرية والمقرر', icon: Calendar },
-    { id: 'attendance', label: 'الحضور والتحضير المبكر', icon: CheckSquare },
-    { id: 'recitation', label: 'سجل الحفظ والتسميع', icon: BookOpenCheck },
+    {
+      id: 'attendance',
+      label: isSaqaaMode ? 'الحضور والتحضير المبكر (البطاقة اليومية)' : 'الحضور والتحضير المبكر',
+      icon: CheckSquare
+    },
+    {
+      id: 'recitation',
+      label: isSaqaaMode ? 'بطاقة الإنجاز اليومية والتسميع' : 'سجل الحفظ والتسميع',
+      icon: BookOpenCheck
+    },
     { id: 'atqini', label: 'واجبات «أتقني» للتجويد', icon: Sparkles, accent: 'text-[#9E5B6D]' },
     { id: 'challenges', label: 'التحديات والمراجعة الثنائية', icon: Trophy },
     { id: 'exams', label: 'الاختبارات الشهرية', icon: FileText },
@@ -83,10 +96,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'settings', label: 'الإعدادات والنسخ الاحتياطي', icon: Settings, adminOnly: true },
   ];
 
-  // تخصيص الأقسام الإدارية والمالية والكادر بحسب الصلاحيات المخصصة
+  // تخصيص الأقسام الإدارية والمالية والكادر بحسب الصلاحيات المخصصة والمسار النشط
   const canAccessFinances = hasAdminAccess || !!currentUser?.permissions?.canManageFinances;
   const canAccessStaffProfiles = hasAdminAccess || !!currentUser?.permissions?.canAccessStaff || !!currentUser?.permissions?.canManageUsers;
   const menuItems = rawMenuItems.filter(item => {
+    if (isSaqaaMode && item.id === 'atqini') return false;
     if (item.id === 'subscriptions') return canAccessFinances;
     if (item.id === 'staff') return canAccessStaffProfiles;
     if (item.adminOnly) return hasAdminAccess;

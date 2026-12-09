@@ -4,7 +4,7 @@ import {
   DailyRecord, AttendanceRecord, AtqiniAssignment, StudentAtqiniSubmission,
   Challenge, StudentChallengeSubmission, MonthlyExam, StudentExamResult,
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
-  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived
+  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack
 } from '../types';
 import initialData from '../data/initialData';
 import {
@@ -178,7 +178,11 @@ interface AppContextType {
   archiveStudent: (id: string, reason?: string) => Promise<void>;
   restoreStudent: (id: string) => Promise<void>;
   deleteStudent: (id: string) => Promise<void>;
-  assignPartner: (studentId: string, partnerId: string | null) => Promise<void>;
+  assignPartner: (
+    studentId: string,
+    partnerId: string | null,
+    externalPartner?: { name: string; contact?: string } | null
+  ) => Promise<void>;
   
   createMonthlyPlan: (plan: Partial<MonthlyPlan>) => Promise<MonthlyPlan>;
   updateMonthlyPlan: (id: string, plan: Partial<MonthlyPlan>) => Promise<void>;
@@ -522,9 +526,40 @@ const ensureDefaultTrackIntegrity = (data: any) => {
         monthlyPlans: Array.from(deletedPlanIds)
       };
     }
-    data.monthlyPlans = data.monthlyPlans
+    let mpList = data.monthlyPlans
       .filter((p: any) => p && !deletedPlanIds.has(String(p.id)))
       .map((p: any) => ({ ...p, trackId: p.trackId || 't-1' }));
+    try {
+      if (typeof window !== 'undefined') {
+        const localMpRaw = localStorage.getItem('ghaith_monthly_plans_local_v1');
+        if (localMpRaw) {
+          const localMp: any[] = JSON.parse(localMpRaw);
+          if (Array.isArray(localMp) && localMp.length > 0) {
+            const byId = new Map<string, any>();
+            mpList.forEach((p: any) => {
+              if (p && p.id) byId.set(String(p.id), p);
+            });
+            localMp.forEach((loc: any) => {
+              if (!loc || !loc.id || deletedPlanIds.has(String(loc.id))) return;
+              const existing = byId.get(String(loc.id));
+              if (!existing) {
+                byId.set(String(loc.id), { ...loc, trackId: loc.trackId || 't-1' });
+              } else {
+                const locTime = Date.parse(loc.updatedAt || loc.createdAt || '') || 0;
+                const exTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+                if (locTime >= exTime) {
+                  byId.set(String(loc.id), { ...existing, ...loc, trackId: loc.trackId || existing.trackId || 't-1' });
+                }
+              }
+            });
+            mpList = Array.from(byId.values());
+          }
+        }
+      }
+    } catch {
+      // ignore storage read errors
+    }
+    data.monthlyPlans = mpList;
   }
   if (Array.isArray(data.challenges)) {
     data.challenges = data.challenges.map((ch: any) => ({ ...ch, trackId: ch.trackId || 't-1' }));
@@ -3248,10 +3283,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     } catch {}
 
-    // إذا كان التسعير التلقائي مفعلاً على مسار الطالبة، يتم اعتماد رسوم التسجيل تلقائياً حسب اليوم الهجري
+    // إذا كان التسعير التلقائي مفعلاً على مسار سقاء الغيم / الدفعات المرنة، يتم اعتماد رسوم التسجيل تلقائياً حسب اليوم الهجري
     let updatedSubsPayload: StudentSubscription[] | undefined;
     const targetTrack = currentTracks.find((t: Track) => t.id === newStudent.trackId);
-    if (targetTrack?.subscriptionFee?.autoPricing?.enabled) {
+    if (isSaqaaTrack(targetTrack) && targetTrack?.subscriptionFee?.autoPricing?.enabled) {
       const regHijriDay = extractHijriDayFromInput(student.joinDate || currentHijri.day);
       const resolvedFee = resolveTrackSubscriptionFee(
         targetTrack,
@@ -3322,9 +3357,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateStudent = async (id: string, student: Partial<Student>) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const existingStudent = currentStudents.find((s: Student) => s.id === id);
-    const next = currentStudents.map((s: Student) => s.id === id ? { ...s, ...student, updatedAt: new Date().toISOString() } : s);
+    const next = currentStudents.map((s: Student) =>
+      s.id === id ? { ...s, ...student, updatedAt: nowIso } : s
+    );
     masterStateRef.current.students = next;
     setStudents(next);
     try {
@@ -3338,7 +3378,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       `تحديث بيانات وملف الطالبة: ${student.name || existingStudent?.name || id}`,
       id
     );
-    persistState({ students: next, auditLogs: nextLogs });
+    persistState({ students: next, auditLogs: nextLogs, _immediateSync: true });
     showToast('تم تحديث ملف الطالبة بنجاح');
   };
 
@@ -3472,29 +3512,78 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     showToast(`تم حذف سجل الطالبة "${studentToDelete?.name || ''}" نهائياً من المقرأة بنجاح`);
   };
 
-  const assignPartner = async (studentId: string, partnerId: string | null) => {
+  const assignPartner = async (
+    studentId: string,
+    partnerId: string | null,
+    externalPartner?: { name: string; contact?: string } | null
+  ) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const s1 = currentStudents.find((s: Student) => s.id === studentId);
-    const s2 = partnerId ? currentStudents.find((s: Student) => s.id === partnerId) : null;
+    const extName = externalPartner?.name?.trim() || '';
+    const extContact = externalPartner?.contact?.trim() || '';
+    const s2 = !extName && partnerId ? currentStudents.find((s: Student) => s.id === partnerId) : null;
+
     const next = currentStudents.map((s: Student) => {
       if (s.id === studentId) {
-        return { ...s, partnerStudentId: partnerId || undefined, partnerStudentName: s2 ? s2.name : undefined, updatedAt: new Date().toISOString() };
+        if (extName) {
+          return {
+            ...s,
+            partnerStudentId: undefined,
+            partnerStudentName: undefined,
+            externalPartnerName: extName,
+            externalPartnerContact: extContact || undefined,
+            updatedAt: nowIso
+          };
+        }
+        return {
+          ...s,
+          partnerStudentId: partnerId || undefined,
+          partnerStudentName: s2 ? s2.name : undefined,
+          externalPartnerName: undefined,
+          externalPartnerContact: undefined,
+          updatedAt: nowIso
+        };
       }
-      if (partnerId && s.id === partnerId) {
-        return { ...s, partnerStudentId: studentId, partnerStudentName: s1 ? s1.name : undefined, updatedAt: new Date().toISOString() };
+      if (!extName && partnerId && s.id === partnerId) {
+        return {
+          ...s,
+          partnerStudentId: studentId,
+          partnerStudentName: s1 ? s1.name : undefined,
+          externalPartnerName: undefined,
+          externalPartnerContact: undefined,
+          updatedAt: nowIso
+        };
       }
       return s;
     });
     masterStateRef.current.students = next;
     setStudents(next);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(next));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry(
       'update',
       'student',
-      partnerId ? `تعيين رفيقة المراجعة الثنائية: ${s1?.name || ''} ↔ ${s2?.name || ''}` : `إلغاء اقتران المراجعة الثنائية للطالبة: ${s1?.name || ''}`,
+      extName
+        ? `تعيين رفيقة من خارج الدورة للطالبة ${s1?.name || ''}: ${extName}`
+        : partnerId
+        ? `تعيين رفيقة المراجعة الثنائية: ${s1?.name || ''} ↔ ${s2?.name || ''}`
+        : `إلغاء اقتران المراجعة الثنائية للطالبة: ${s1?.name || ''}`,
       studentId
     );
-    persistState({ students: next, auditLogs: nextLogs });
-    showToast(partnerId ? `تم تعيين الثنائي: ${s1?.name || ''} ↔ ${s2?.name || ''}` : 'تم إلغاء اقتران الثنائي');
+    persistState({ students: next, auditLogs: nextLogs, _immediateSync: true });
+    showToast(
+      extName
+        ? `تم تعيين الرفيقة الخارجية (${extName}) للطالبة ${s1?.name || ''}`
+        : partnerId
+        ? `تم تعيين الثنائي: ${s1?.name || ''} ↔ ${s2?.name || ''}`
+        : 'تم إلغاء اقتران الثنائي'
+    );
   };
 
   const saveStudentSubscription = async (sub: Partial<StudentSubscription>) => {
@@ -3582,10 +3671,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const createMonthlyPlan = async (plan: Partial<MonthlyPlan>) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
+    const resolvedTrackId = plan.trackId || (selectedTrackId && selectedTrackId !== 'all' ? selectedTrackId : (tracks[0]?.id ?? 't-1'));
     const newPlan: MonthlyPlan = {
       id: plan.id || `mp-${Date.now()}`,
       title: plan.title || 'خطة شهرية جديدة',
-      trackId: plan.trackId || (tracks[0]?.id ?? 't-1'),
       hijriMonth: plan.hijriMonth || 'جمادى الأولى',
       hijriYear: plan.hijriYear || '1446',
       startDateHijri: plan.startDateHijri || '١ جمادى الأولى',
@@ -3594,14 +3686,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       scheduleDays: plan.scheduleDays || ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
       thursdayFocus: plan.thursdayFocus || 'مخصص للتحديات والمراجعة الثنائية',
       status: plan.status || 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      ...plan
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...plan,
+      trackId: resolvedTrackId
     };
     const currentPlans = Array.isArray(masterStateRef.current.monthlyPlans) ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const next = [...currentPlans.filter((p: MonthlyPlan) => p.id !== newPlan.id), newPlan];
     masterStateRef.current.monthlyPlans = next;
     setMonthlyPlans(next);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(next));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry('create', 'monthlyPlan', `إنشاء خطة شهرية جديدة: ${newPlan.title} (${newPlan.hijriMonth})`, newPlan.id);
     persistState({ monthlyPlans: next, auditLogs: nextLogs, _immediateSync: true });
     showToast(`تم إنشاء الخطة الشهرية: ${newPlan.title}`);
@@ -3609,17 +3707,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateMonthlyPlan = async (id: string, plan: Partial<MonthlyPlan>) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
     const currentPlans = Array.isArray(masterStateRef.current.monthlyPlans) ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const existingPlan = currentPlans.find((p: MonthlyPlan) => p.id === id);
     const next = currentPlans.map((p: MonthlyPlan) => p.id === id ? { ...p, ...plan, updatedAt: new Date().toISOString() } : p);
     masterStateRef.current.monthlyPlans = next;
     setMonthlyPlans(next);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(next));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry('update', 'monthlyPlan', `تعديل الخطة الشهرية: ${plan.title || existingPlan?.title || id}`, id);
     persistState({ monthlyPlans: next, auditLogs: nextLogs, _immediateSync: true });
     showToast('تم تعديل الخطة الشهرية');
   };
 
   const duplicateMonthlyPlan = async (id: string) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
     const currentPlans = Array.isArray(masterStateRef.current.monthlyPlans) ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const orig = currentPlans.find((p: MonthlyPlan) => p.id === id);
     if (!orig) return;
@@ -3633,12 +3740,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const next = [...currentPlans, duplicated];
     masterStateRef.current.monthlyPlans = next;
     setMonthlyPlans(next);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(next));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry('create', 'monthlyPlan', `نسخ الخطة الشهرية: ${duplicated.title}`, duplicated.id);
     persistState({ monthlyPlans: next, auditLogs: nextLogs, _immediateSync: true });
     showToast('تم نسخ الخطة الشهرية بنجاح');
   };
 
   const deleteMonthlyPlan = async (id: string) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
     const currentPlans = Array.isArray(masterStateRef.current.monthlyPlans) ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const existingPlan = currentPlans.find((p: MonthlyPlan) => p.id === id);
     const nextPlans = currentPlans.filter((p: MonthlyPlan) => p.id !== id);
@@ -3653,6 +3767,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     try {
       if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(nextPlans));
         const localDeletedRaw = localStorage.getItem('ghaith_deleted_monthly_plans_v1');
         const prevDeleted: string[] = localDeletedRaw ? JSON.parse(localDeletedRaw) : [];
         const updatedDeleted = Array.from(new Set([...(Array.isArray(prevDeleted) ? prevDeleted : []), String(id)]));
@@ -4023,6 +4138,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       isManuallyCleared: record.isManuallyCleared ?? false,
       weeklyStarOverride: record.weeklyStarOverride !== undefined ? record.weeklyStarOverride : existingAtt?.weeklyStarOverride,
       earlyPrepCardSent: isAbsentOrUnrecorded ? false : !!record.earlyPrepCardSent,
+      achievementCardSent: isAbsentOrUnrecorded
+        ? false
+        : (record.achievementCardSent !== undefined ? !!record.achievementCardSent : existingAtt?.achievementCardSent),
       reason: record.reason,
       recordedBy: currentUser?.name || 'معلمة الحلقة',
       recordedAt: new Date().toISOString()

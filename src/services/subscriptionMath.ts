@@ -1,4 +1,4 @@
-import type { StudentSubscription, Track, TrackAutoPricingConfig } from '../types';
+import { isSaqaaTrack, type StudentSubscription, type Track, type TrackAutoPricingConfig } from '../types';
 import { getHijriParts } from '../utils/hijriDate';
 
 export const CANONICAL_HIJRI_MONTHS = [
@@ -36,6 +36,37 @@ export interface ResolvedTrackFeeInfo {
 export const toWesternDigits = (value: string): string =>
   value.replace(/[٠-٩]/g, ch => String(ch.charCodeAt(0) - 0x0660));
 
+export const toArabicDigits = (value: number | string): string =>
+  String(value).replace(/\d/g, d => String.fromCharCode(0x0660 + Number(d)));
+
+export interface CohortCycleSpanParams {
+  cohortName?: string;
+  startDay: number;
+  startMonth: number;
+  startYear?: number;
+  endDay: number;
+  endMonth: number;
+  endYear?: number;
+}
+
+export const formatCohortCycleSpan = ({
+  cohortName,
+  startDay,
+  startMonth,
+  startYear = 1448,
+  endDay,
+  endMonth,
+  endYear
+}: CohortCycleSpanParams): string => {
+  const sDay = clampHijriDay(startDay || 1);
+  const eDay = clampHijriDay(endDay || 15);
+  const sMonthName = CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, (startMonth || 1) - 1))];
+  const eMonthName = CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, (endMonth || 1) - 1))];
+  const resolvedEndYear = endYear || startYear || 1448;
+  const cleanedName = (cohortName || 'الدفعة الأولى').trim();
+  return `${cleanedName}: من ${toArabicDigits(sDay)} ${sMonthName} إلى ${toArabicDigits(eDay)} ${eMonthName} ${toArabicDigits(resolvedEndYear)} هـ`;
+};
+
 const clampHijriDay = (day: number): number => Math.min(30, Math.max(1, Math.round(day) || 1));
 
 export const extractHijriDayFromInput = (input?: number | string | Date | null): number => {
@@ -72,17 +103,20 @@ const isDayInHijriRange = (day: number, rawStart: number, rawEnd: number): boole
 };
 
 export const resolveTrackSubscriptionFee = (
-  track: Pick<Track, 'subscriptionFee'> | null | undefined,
+  track: Pick<Track, 'name' | 'isCohortMode' | 'subscriptionFee'> | null | undefined,
   hijriDayOrDate?: number | string | Date | null,
   fallbackDefaultFee = 150
 ): ResolvedTrackFeeInfo => {
   const hijriDay = extractHijriDayFromInput(hijriDayOrDate);
   const subFee = track?.subscriptionFee;
   const baseAmount = Number(subFee?.amount ?? fallbackDefaultFee ?? 150);
+  const cohortActive = isSaqaaTrack(track);
   const auto = subFee?.autoPricing;
-  const customCycleSpan = (subFee?.customCycleSpan || auto?.customCycleSpan || '').trim() || undefined;
+  const customCycleSpan = cohortActive
+    ? (subFee?.customCycleSpan || auto?.customCycleSpan || '').trim() || undefined
+    : undefined;
 
-  if (auto?.enabled) {
+  if (cohortActive && auto?.enabled) {
     const early = auto.earlyRegistration || DEFAULT_TRACK_AUTO_PRICING.earlyRegistration;
     const general = auto.generalRegistration || DEFAULT_TRACK_AUTO_PRICING.generalRegistration;
     const earlyPrice = Math.max(0, Number(early.price ?? 50));
@@ -164,7 +198,12 @@ export interface ParsedHijriCycle {
 export const isExplicitCustomCycleSpan = (rawCycle: string | undefined | null): boolean => {
   if (!rawCycle || typeof rawCycle !== 'string') return false;
   const cleaned = rawCycle.trim();
-  return /^من\s+.+\s+إلى\s+/.test(cleaned) || cleaned.includes('منتصف الشهر');
+  return (
+    /^من\s+.+\s+إلى\s+/.test(cleaned) ||
+    cleaned.includes('منتصف الشهر') ||
+    cleaned.startsWith('الدفعة ') ||
+    /من\s+.+\s+إلى\s+/.test(cleaned)
+  );
 };
 
 export const parseHijriCycle = (

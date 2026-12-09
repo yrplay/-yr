@@ -6,7 +6,7 @@ import {
   Award, Calendar, MessageSquareQuote
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { hasFullAccess, Track, CustomMasteryCriterion, Circle, Student, isStudentEffectivelyArchived } from '../types';
+import { hasFullAccess, Track, CustomMasteryCriterion, Circle, Student, isStudentEffectivelyArchived, isSaqaaTrack, TrackCustomRequirement } from '../types';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
 import { HijriJoinDateSelector, formatHijriShort } from '../utils/hijriDate';
 
@@ -64,6 +64,7 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
   const [newCriterionUnit, setNewCriterionUnit] = useState('مرات');
 
   const track = tracks.find(t => t.id === trackId) || tracks[0];
+  const isSaqaa = isSaqaaTrack(track);
 
   const handleBackNavigation = (e?: React.MouseEvent) => {
     if (e) {
@@ -124,8 +125,12 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
     workflowText: track?.systemRules?.detailedWorkflowText || '',
     minorRevAmount: track?.systemRules?.masteryGuide?.minorRevisionAmount || 'آخر ٣ أوجه',
     tamkeenRevAmount: track?.systemRules?.masteryGuide?.tamkeenRevisionAmount || 'ربع حزب',
+    dailyCumulativeRevision: track?.systemRules?.dailyCumulativeRevision || 'المراجعة التراكمية اليومية المستمرة طوال ٥ أيام الحفظ الذاتي',
+    weeklyExamRuleText: track?.systemRules?.weeklyExamRuleText || 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+    customRequirements: (track?.systemRules?.customRequirements || []) as TrackCustomRequirement[],
     criteriaList: [] as Array<{ id: string; title: string; count: number; unit: string; description?: string }>
   });
+  const [newRequirementTitle, setNewRequirementTitle] = useState('');
 
   const handleOpenEditModal = () => {
     if (track) {
@@ -139,9 +144,15 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
         workflowText: track.systemRules?.detailedWorkflowText || '',
         minorRevAmount: track.systemRules?.masteryGuide?.minorRevisionAmount || 'آخر ٣ أوجه',
         tamkeenRevAmount: track.systemRules?.masteryGuide?.tamkeenRevisionAmount || 'ربع حزب',
+        dailyCumulativeRevision: track.systemRules?.dailyCumulativeRevision || 'المراجعة التراكمية اليومية المستمرة طوال ٥ أيام الحفظ الذاتي',
+        weeklyExamRuleText: track.systemRules?.weeklyExamRuleText || 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+        customRequirements: Array.isArray(track.systemRules?.customRequirements)
+          ? track.systemRules.customRequirements.map(r => ({ ...r }))
+          : [],
         criteriaList: unifiedCriteriaList.map(c => ({ ...c }))
       });
     }
+    setNewRequirementTitle('');
     setShowEditModal(true);
   };
 
@@ -203,10 +214,17 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
       description: editFormData.description,
       systemRules: {
         earlyPreparation: editFormData.earlyPrep,
-        atqiniHomeworkRequired: editFormData.atqiniReq,
+        atqiniHomeworkRequired: isSaqaa ? false : editFormData.atqiniReq,
         thursdayChallenges: editFormData.thursdayChallenges,
         customPlansAllowed: editFormData.customPlans,
         detailedWorkflowText: editFormData.workflowText,
+        ...(isSaqaa
+          ? {
+              dailyCumulativeRevision: editFormData.dailyCumulativeRevision,
+              weeklyExamRuleText: editFormData.weeklyExamRuleText,
+              customRequirements: editFormData.customRequirements
+            }
+          : {}),
         masteryGuide: {
           unifiedCriteria: editFormData.criteriaList,
           listenToReciterTimes: listenItem?.count || 3,
@@ -592,66 +610,184 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
               </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-                  واجب «أتقني» للتجويد
-                </span>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                  track.systemRules?.atqiniHomeworkRequired 
-                    ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300' 
-                    : 'bg-stone-200 text-stone-600'
-                }`}>
-                  {track.systemRules?.atqiniHomeworkRequired ? 'إلزامي يومياً' : 'غير ملزم'}
-                </span>
-              </div>
-              <p className="text-[11px] text-stone-500 leading-relaxed">
-                تسجيل مقطع صوتي تطبيقي لأحكام التجويد والوقف والابتداء وإرساله للمعلمة للتقييم والتصويب.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                  <Award className="w-3.5 h-3.5 text-amber-600" />
-                  تحديات يوم الخميس والمراجعة الثنائية
-                </span>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                  track.systemRules?.thursdayChallenges 
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300' 
-                    : 'bg-stone-200 text-stone-600'
-                }`}>
-                  {track.systemRules?.thursdayChallenges ? 'مفعلة أسبوعياً' : 'معطلة'}
-                </span>
-              </div>
-              <p className="text-[11px] text-stone-500 leading-relaxed">
-                تخصيص يوم الخميس للمسابقات التمكينية وتحدي الرفيقات في مراجعة ما تم حفظه خلال الأسبوع.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                  <BookmarkCheck className="w-3.5 h-3.5 text-blue-600" />
-                  مقادير المراجعة المقررة
-                </span>
-              </div>
-              <div className="flex items-center gap-4 text-xs font-bold pt-1">
-                <div>
-                  <span className="text-[10px] text-stone-400 block font-normal">المراجعة الصغرى:</span>
-                  <span className="text-[#8E5364] dark:text-[#E8BDC8]">
-                    {track.systemRules?.masteryGuide?.minorRevisionAmount || 'آخر ٣ أوجه'}
-                  </span>
+            {isSaqaa ? (
+              <>
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5 text-theme-primary" />
+                      المراجعة التراكمية اليومية
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3]">
+                        أساسي يومياً
+                      </span>
+                      {canEditCriteria && (
+                        <button
+                          type="button"
+                          onClick={handleOpenEditModal}
+                          title="تعديل"
+                          aria-label="تعديل المراجعة التراكمية اليومية"
+                          className="p-1 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-stone-600 leading-relaxed">
+                    {track.systemRules?.dailyCumulativeRevision || 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي خلال ٥ أيام العمل.'}
+                  </p>
                 </div>
-                <div>
-                  <span className="text-[10px] text-stone-400 block font-normal">مراجعة التمكين:</span>
-                  <span className="text-[#8E5364] dark:text-[#E8BDC8]">
-                    {track.systemRules?.masteryGuide?.tamkeenRevisionAmount || 'ربع حزب'}
-                  </span>
+
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-theme-primary" />
+                      التسميع والاختبار الأسبوعي
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EBF3EE] text-[#2D5A43]">
+                        السبت أو الأحد
+                      </span>
+                      {canEditCriteria && (
+                        <button
+                          type="button"
+                          onClick={handleOpenEditModal}
+                          title="تعديل"
+                          aria-label="تعديل التسميع والاختبار الأسبوعي"
+                          className="p-1 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-stone-600 leading-relaxed">
+                    {track.systemRules?.weeklyExamRuleText || 'لقاء التسميع والاختبار الأسبوعي لمحفوظ الأسبوع (صفر حفظ جديد يوم الاختبار، والجمعة إجازة).'}
+                  </p>
                 </div>
-              </div>
-            </div>
+
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <Award className="w-3.5 h-3.5 text-amber-600" />
+                      تحديات الخميس (اختياري)
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      track.systemRules?.thursdayChallenges
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                        : 'bg-stone-200 text-stone-600'
+                    }`}>
+                      {track.systemRules?.thursdayChallenges ? 'مفعلة اختيارياً' : 'غير مفعلة'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 leading-relaxed">
+                    مراجعة ومنافسات اختيارية يوم الخميس دون تعطيل جدول الخمسة أيام للحفظ الذاتي.
+                  </p>
+                </div>
+
+                {(track.systemRules?.customRequirements || []).map(req => (
+                  <div key={req.id} className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 flex items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <span className="font-bold text-xs text-stone-700 dark:text-stone-200 block">{req.title}</span>
+                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        req.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
+                      }`}>
+                        {req.enabled ? 'مفعّل' : 'اختياري'}
+                      </span>
+                    </div>
+                    {canEditCriteria && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={handleOpenEditModal}
+                          title="تعديل"
+                          className="p-1.5 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTrackSystemRules(track.id, {
+                              customRequirements: (track.systemRules?.customRequirements || []).filter(item => item.id !== req.id)
+                            })
+                          }
+                          title="حذف"
+                          className="p-1.5 text-stone-400 hover:text-rose-600 hover:bg-white rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </>
+            ) : (
+              <>
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                      واجب «أتقني» للتجويد
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      track.systemRules?.atqiniHomeworkRequired 
+                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300' 
+                        : 'bg-stone-200 text-stone-600'
+                    }`}>
+                      {track.systemRules?.atqiniHomeworkRequired ? 'إلزامي يومياً' : 'غير ملزم'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 leading-relaxed">
+                    تسجيل مقطع صوتي تطبيقي لأحكام التجويد والوقف والابتداء وإرساله للمعلمة للتقييم والتصويب.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <Award className="w-3.5 h-3.5 text-amber-600" />
+                      تحديات يوم الخميس والمراجعة الثنائية
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      track.systemRules?.thursdayChallenges 
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300' 
+                        : 'bg-stone-200 text-stone-600'
+                    }`}>
+                      {track.systemRules?.thursdayChallenges ? 'مفعلة أسبوعياً' : 'معطلة'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 leading-relaxed">
+                    تخصيص يوم الخميس للمسابقات التمكينية وتحدي الرفيقات في مراجعة ما تم حفظه خلال الأسبوع.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                      <BookmarkCheck className="w-3.5 h-3.5 text-blue-600" />
+                      مقادير المراجعة المقررة
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-4 text-xs font-bold pt-1">
+                    <div>
+                      <span className="text-[10px] text-stone-400 block font-normal">المراجعة الصغرى:</span>
+                      <span className="text-[#8E5364] dark:text-[#E8BDC8]">
+                        {track.systemRules?.masteryGuide?.minorRevisionAmount || 'آخر ٣ أوجه'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-stone-400 block font-normal">مراجعة التمكين:</span>
+                      <span className="text-[#8E5364] dark:text-[#E8BDC8]">
+                        {track.systemRules?.masteryGuide?.tamkeenRevisionAmount || 'ربع حزب'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           {track.systemRules?.detailedWorkflowText && (
@@ -967,28 +1103,127 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
               </div>
 
               {/* الضوابط المنهجية */}
-              <div className="p-3.5 bg-[#FAF7F5] dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 space-y-2">
+              <div className="p-3.5 bg-[#FAF7F5] dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 space-y-2.5">
                 <h4 className="font-bold text-stone-800 dark:text-stone-200 mb-1">الضوابط المقررة:</h4>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-stone-500 mb-1">مقدار المراجعة الصغرى</label>
-                    <input
-                      type="text"
-                      value={editFormData.minorRevAmount}
-                      onChange={e => setEditFormData({ ...editFormData, minorRevAmount: e.target.value })}
-                      className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
-                    />
+                {isSaqaa ? (
+                  <>
+                    <div className="space-y-2">
+                      <div>
+                        <label className="block text-[11px] text-stone-500 mb-1 font-bold">المراجعة التراكمية اليومية</label>
+                        <input
+                          type="text"
+                          value={editFormData.dailyCumulativeRevision}
+                          onChange={e => setEditFormData({ ...editFormData, dailyCumulativeRevision: e.target.value })}
+                          className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-stone-500 mb-1 font-bold">التسميع والاختبار الأسبوعي</label>
+                        <input
+                          type="text"
+                          value={editFormData.weeklyExamRuleText}
+                          onChange={e => setEditFormData({ ...editFormData, weeklyExamRuleText: e.target.value })}
+                          className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-stone-200/70">
+                      <span className="block text-[11px] font-bold text-stone-600">بنود وضوابط إضافية (إضافة / تعديل / حذف)</span>
+                      {editFormData.customRequirements.map((req, idx) => (
+                        <div key={req.id} className="flex items-center gap-1.5 bg-white dark:bg-stone-900 p-2 rounded-xl border border-stone-200">
+                          <input
+                            type="checkbox"
+                            checked={req.enabled}
+                            onChange={e =>
+                              setEditFormData(prev => ({
+                                ...prev,
+                                customRequirements: prev.customRequirements.map((r, i) =>
+                                  i === idx ? { ...r, enabled: e.target.checked } : r
+                                )
+                              }))
+                            }
+                            className="accent-[#8E5364] rounded"
+                          />
+                          <input
+                            type="text"
+                            value={req.title}
+                            onChange={e =>
+                              setEditFormData(prev => ({
+                                ...prev,
+                                customRequirements: prev.customRequirements.map((r, i) =>
+                                  i === idx ? { ...r, title: e.target.value } : r
+                                )
+                              }))
+                            }
+                            className="flex-1 text-xs font-bold bg-transparent outline-hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditFormData(prev => ({
+                                ...prev,
+                                customRequirements: prev.customRequirements.filter((_, i) => i !== idx)
+                              }))
+                            }
+                            title="حذف الضابط"
+                            className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newRequirementTitle}
+                          onChange={e => setNewRequirementTitle(e.target.value)}
+                          placeholder="أضيفي ضابطاً أو متطلباً جديداً..."
+                          className="flex-1 bg-white dark:bg-stone-900 border border-stone-200 rounded-xl px-2.5 py-1.5 text-xs outline-hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newRequirementTitle.trim()) return;
+                            setEditFormData(prev => ({
+                              ...prev,
+                              customRequirements: [
+                                ...prev.customRequirements,
+                                { id: `req-${Date.now()}`, title: newRequirementTitle.trim(), enabled: true }
+                              ]
+                            }));
+                            setNewRequirementTitle('');
+                          }}
+                          title="إضافة ضابط جديد"
+                          className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-stone-500 mb-1">مقدار المراجعة الصغرى</label>
+                      <input
+                        type="text"
+                        value={editFormData.minorRevAmount}
+                        onChange={e => setEditFormData({ ...editFormData, minorRevAmount: e.target.value })}
+                        className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-stone-500 mb-1">مقدار مراجعة التمكين</label>
+                      <input
+                        type="text"
+                        value={editFormData.tamkeenRevAmount}
+                        onChange={e => setEditFormData({ ...editFormData, tamkeenRevAmount: e.target.value })}
+                        className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-stone-500 mb-1">مقدار مراجعة التمكين</label>
-                    <input
-                      type="text"
-                      value={editFormData.tamkeenRevAmount}
-                      onChange={e => setEditFormData({ ...editFormData, tamkeenRevAmount: e.target.value })}
-                      className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div className="space-y-1.5 pt-2">
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -1001,15 +1236,17 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                     <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">تفعيل التحضير المبكر وإلزامية إرسال البطاقة</span>
                   </label>
 
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editFormData.atqiniReq}
-                      onChange={e => setEditFormData({ ...editFormData, atqiniReq: e.target.checked })}
-                      className="accent-[#8E5364] rounded"
-                    />
-                    <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">إلزامية واجب «أتقني» للتجويد الصوتي</span>
-                  </label>
+                  {!isSaqaa && (
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editFormData.atqiniReq}
+                        onChange={e => setEditFormData({ ...editFormData, atqiniReq: e.target.checked })}
+                        className="accent-[#8E5364] rounded"
+                      />
+                      <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">إلزامية واجب «أتقني» للتجويد الصوتي</span>
+                    </label>
+                  )}
 
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
@@ -1018,7 +1255,9 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                       onChange={e => setEditFormData({ ...editFormData, thursdayChallenges: e.target.checked })}
                       className="accent-[#8E5364] rounded"
                     />
-                    <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">تفعيل تحديات يوم الخميس والمراجعة الثنائية</span>
+                    <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">
+                      {isSaqaa ? 'تفعيل تحديات يوم الخميس (اختياري)' : 'تفعيل تحديات يوم الخميس والمراجعة الثنائية'}
+                    </span>
                   </label>
                 </div>
               </div>

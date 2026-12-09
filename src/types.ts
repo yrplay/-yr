@@ -155,6 +155,12 @@ export interface MasteryGuideConfig {
   unifiedCriteria?: CriterionItem[]; // كافة المعايير موحدة (كلها زي بعض)
 }
 
+export interface TrackCustomRequirement {
+  id: string;
+  title: string;
+  enabled: boolean;
+}
+
 // 2. نظام العمل ورسوم الاشتراك التابعة للمسار
 export interface TrackSystemRules {
   earlyPreparation: boolean;        // اشتراط التحضير المبكر
@@ -163,6 +169,9 @@ export interface TrackSystemRules {
   customPlansAllowed: boolean;      // السماح بالخطط الفردية المرنة
   detailedWorkflowText: string;     // نص يشرح آلية ونظام المسار
   masteryGuide: MasteryGuideConfig; // معايير الدليل الخاصة بالمسار
+  customRequirements?: TrackCustomRequirement[];
+  dailyCumulativeRevision?: string;
+  weeklyExamRuleText?: string;
 }
 
 export interface TrackSubscriptionPricingTier {
@@ -187,6 +196,37 @@ export interface TrackSubscriptionFee {
   customCycleSpan?: string;         // مدة الدورة المخصصة (مثلاً: من ١٥ رجب إلى ١٥ شعبان)
 }
 
+export type CohortStatus = 'active' | 'previous' | 'archived';
+
+export interface TrackCohortItem {
+  id: string;
+  name: string;
+  status: CohortStatus;
+  startDay: number;
+  startMonth: number;
+  startYear?: number;
+  endDay: number;
+  endMonth: number;
+  endYear?: number;
+  weeksCount?: number;
+  customCycleSpan?: string;
+  earlyPrice?: number;
+  generalPrice?: number;
+}
+
+export interface TrackCohortSettings {
+  cohortName?: string;
+  status?: CohortStatus;
+  startDay?: number;
+  startMonth?: number;
+  startYear?: number;
+  endDay?: number;
+  endMonth?: number;
+  endYear?: number;
+  weeksCount?: number;
+  cohorts?: TrackCohortItem[];
+}
+
 // 3. واجهة المسار المحدثة
 export interface Track {
   id: string;
@@ -199,10 +239,20 @@ export interface Track {
   logoText?: string;
   subscriptionFee?: TrackSubscriptionFee;
   systemRules?: TrackSystemRules;
+  isCohortMode?: boolean;
+  cohortSettings?: TrackCohortSettings;
+  partnerMode?: 'flexible' | 'mandatory';
   isArchived: boolean;
   createdAt: string;
   updatedAt?: string;
 }
+
+export const isSaqaaTrack = (
+  track?: Pick<Track, 'name' | 'isCohortMode'> | null
+): boolean => {
+  if (!track) return false;
+  return Boolean(track.isCohortMode === true || (track.name || '').includes('سقاء الغيم'));
+};
 
 // 4. الحلقات القرآنية
 export interface Circle {
@@ -216,6 +266,10 @@ export interface Circle {
   supervisorName?: string;
   maxStudents: number;
   scheduleDays: string[];
+  weeklyExamDay?: 'saturday' | 'sunday';
+  cohortId?: string;
+  cohortStatus?: CohortStatus;
+  cohortLabel?: string;
   startTime: string;
   endTime: string;
   earlyPrepCutoffTime: string;
@@ -241,6 +295,13 @@ export interface Student {
   circleId: string;
   partnerStudentId?: string;
   partnerStudentName?: string;
+  externalPartnerName?: string;
+  externalPartnerContact?: string;
+  residence?: string;
+  age?: string;
+  referralSource?: string;
+  dailyMemorizationTarget?: 'half_page' | 'full_page';
+  planApprovalStatus?: 'approved' | 'pending';
   notes?: string;
   createdAt: string;
   updatedAt?: string;
@@ -278,6 +339,10 @@ export interface MonthlyPlan {
   examDateHijri: string;
   scheduleDays: string[];
   thursdayFocus: string;
+  weeklyScheduleMode?: 'saqaa_5_days' | 'standard';
+  weeklyExamDays?: string[];
+  thursdayChallengeOptional?: boolean;
+  thursdayChallengeEnabled?: boolean;
   status: 'active' | 'archived';
   isArchived?: boolean;
   createdAt: string;
@@ -506,6 +571,7 @@ export interface AttendanceRecord {
   date: string;
   status: 'present' | 'absent_unexcused' | 'absent_excused' | 'late' | 'unrecorded';
   earlyPrepCardSent: boolean;
+  achievementCardSent?: boolean;
   isManuallyCleared?: boolean;
   weeklyStarOverride?: boolean;
   reason?: string;
