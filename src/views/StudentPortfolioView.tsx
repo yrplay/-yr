@@ -5,11 +5,11 @@ import {
   Clock, BookOpen, Sparkles, Trophy, HeartHandshake, FileText,
   UserCheck, Shield, ChevronLeft, Check, FileSignature,
   Eye, Edit3, Palette, X, RefreshCw, Upload, Trash2, Printer,
-  ScrollText, Star, Unlock, AlertTriangle, Save
+  ScrollText, Star, Unlock, AlertTriangle, Save, Archive
 } from 'lucide-react';
 import { OfficialSeal } from '../components/OfficialSeal';
 import { isStudentDefaultNoorania } from './MonthlyPlansView';
-import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName } from '../types';
+import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName, hasStudentAbsenceWarningHistory, isSaqaaTrack } from '../types';
 
 interface StudentPortfolioViewProps {
   initialStudentId?: string;
@@ -38,6 +38,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const [selectedPortfolioScope, setSelectedPortfolioScope] = useState<string>(
     isInitialStudentArchived ? 'archived_previous' : 'active_current'
   );
+  const [studentFilterMode, setStudentFilterMode] = useState<'all' | 'active' | 'archived'>(
+    isInitialStudentArchived ? 'archived' : 'all'
+  );
 
   useEffect(() => {
     if (initialStudentId) {
@@ -45,6 +48,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       if (target) {
         const archived = isStudentEffectivelyArchived(target, circles, tracks);
         setSelectedPortfolioScope(archived ? 'archived_previous' : 'active_current');
+        setStudentFilterMode(archived ? 'archived' : 'all');
         setSelectedStudentId(target.id);
       }
     }
@@ -57,23 +61,40 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     return plan ? isPlanHistoricalOrArchived(plan, monthlyPlans) : false;
   }, [selectedPortfolioScope, monthlyPlans]);
 
+  const trackScopedStudents = React.useMemo(() => {
+    return deduplicateStudentsByName(
+      students.filter(s => {
+        if (!selectedTrackId || selectedTrackId === 'all') return true;
+        const circle = circles.find(c => c.id === s.circleId);
+        const stTrackId = s.trackId || circle?.trackId;
+        return stTrackId === selectedTrackId;
+      })
+    );
+  }, [students, circles, selectedTrackId]);
+
+  const activeStudentsCount = React.useMemo(
+    () => trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks)).length,
+    [trackScopedStudents, circles, tracks]
+  );
+
+  const archivedStudentsCount = React.useMemo(
+    () => trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks)).length,
+    [trackScopedStudents, circles, tracks]
+  );
+
   const availableStudents = React.useMemo(() => {
-    const trackScoped = students.filter(s => {
-      if (!selectedTrackId || selectedTrackId === 'all') return true;
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      return stTrackId === selectedTrackId;
-    });
+    const activeList = trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
+    const archivedList = trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
 
-    if (!isHistoricalPortfolioMode) {
-      return deduplicateStudentsByName(
-        trackScoped.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
-      );
+    if (selectedPortfolioScope === 'archived_previous' || studentFilterMode === 'archived') {
+      return archivedList.length > 0 ? archivedList : trackScopedStudents;
     }
-
-    const archivedList = trackScoped.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
-    return deduplicateStudentsByName(archivedList.length > 0 ? archivedList : trackScoped);
-  }, [students, circles, tracks, selectedTrackId, isHistoricalPortfolioMode]);
+    if (studentFilterMode === 'active') {
+      return activeList;
+    }
+    // Combined active + archived list so archived students can always be selected for portfolios & certificates without unarchiving
+    return [...activeList, ...archivedList];
+  }, [trackScopedStudents, circles, tracks, selectedPortfolioScope, studentFilterMode]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || availableStudents[0]?.id || students[0]?.id || ''
@@ -89,6 +110,16 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const circle = circles.find(c => c.id === student?.circleId);
   const track = tracks.find(t => t.id === student?.trackId) || tracks[0];
   const score = allStudentScores[student?.id];
+  const isSelectedStudentArchived = student ? isStudentEffectivelyArchived(student, circles, tracks) : false;
+  const hasSelectedStudentAbsenceWarning = student
+    ? hasStudentAbsenceWarningHistory(
+        student,
+        score?.absentUnexcusedCount ?? 0,
+        isSaqaaTrack(track),
+        score?.absentUnexcusedCount ?? 0,
+        attendanceRecords.some(a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة'))
+      )
+    : false;
 
   // Active student plan with reliable fallback
   const activeStudentPlan = studentPlans.find(sp => sp.studentId === student?.id && sp.status === 'active')
@@ -963,10 +994,18 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
             </label>
             <select
               value={selectedPortfolioScope}
-              onChange={e => setSelectedPortfolioScope(e.target.value)}
+              onChange={e => {
+                const nextScope = e.target.value;
+                setSelectedPortfolioScope(nextScope);
+                if (nextScope === 'archived_previous') {
+                  setStudentFilterMode('archived');
+                } else if (studentFilterMode === 'archived') {
+                  setStudentFilterMode('all');
+                }
+              }}
               className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-[#FAF6F2] text-[#7B3F30] focus:ring-2 focus:ring-[#8E5364]"
             >
-              <option value="active_current">الشهر الحالي النشط (الطالبات النشطات)</option>
+              <option value="active_current">الشهر الحالي النشط (النشطات والمؤرشفات)</option>
               {monthlyPlans
                 .filter(p => isPlanHistoricalOrArchived(p, monthlyPlans))
                 .map(p => (
@@ -974,28 +1013,93 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                     {p.title} ({p.hijriMonth} - مؤرشف)
                   </option>
                 ))}
-              <option value="archived_previous">أرشيف الشهور والحلقات السابقة (الطالبات المؤرشفات)</option>
+              <option value="archived_previous">أرشيف الشهور والحلقات السابقة (الطالبات المؤرشفات فقط)</option>
             </select>
           </div>
           <div>
             <label className="block text-[11px] font-bold text-stone-600 mb-0.5">
               اختاري الطالبة لعرض ملف إنجازها وشهادتها الشهرية:
             </label>
-            <select
-              value={selectedStudentId}
-              onChange={e => setSelectedStudentId(e.target.value)}
-              className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-[#8E5364]"
-            >
-              {availableStudents.map(s => {
-                const c = circles.find(ci => ci.id === s.circleId);
-                return (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code}) - {c?.name}{c?.isArchived ? ' [مؤرشفة]' : ''}
-                  </option>
-                );
-              })}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedStudentId}
+                onChange={e => setSelectedStudentId(e.target.value)}
+                className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-[#8E5364]"
+              >
+                {availableStudents.map(s => {
+                  const c = circles.find(ci => ci.id === s.circleId);
+                  const isStArchived = isStudentEffectivelyArchived(s, circles, tracks);
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code}) - {c?.name || 'غير محدد'}{isStArchived ? ' [مؤرشفة]' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-[#FAF6F2] border border-[#E8DFD8]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedPortfolioScope === 'archived_previous') setSelectedPortfolioScope('active_current');
+                    setStudentFilterMode('all');
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    studentFilterMode === 'all' && selectedPortfolioScope !== 'archived_previous'
+                      ? 'bg-theme-primary text-white shadow-2xs'
+                      : 'text-stone-600 hover:text-theme-primary'
+                  }`}
+                >
+                  الكل ({activeStudentsCount + archivedStudentsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedPortfolioScope === 'archived_previous') setSelectedPortfolioScope('active_current');
+                    setStudentFilterMode('active');
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    studentFilterMode === 'active'
+                      ? 'bg-theme-primary text-white shadow-2xs'
+                      : 'text-stone-600 hover:text-theme-primary'
+                  }`}
+                >
+                  النشطات ({activeStudentsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudentFilterMode('archived')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 ${
+                    studentFilterMode === 'archived' || selectedPortfolioScope === 'archived_previous'
+                      ? 'bg-theme-primary text-white shadow-2xs'
+                      : 'text-stone-600 hover:text-theme-primary'
+                  }`}
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>المؤرشفات ({archivedStudentsCount})</span>
+                </button>
+              </div>
+            </div>
           </div>
+          {(isSelectedStudentArchived || hasSelectedStudentAbsenceWarning) && (
+            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+              {isSelectedStudentArchived && (
+                <span className="px-2.5 py-1 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[11px] font-bold inline-flex items-center gap-1">
+                  <Archive className="w-3 h-3 text-[#9A5643]" />
+                  <span>مؤرشفة (سجلاتها محفوظة للتصدير والمشاركة)</span>
+                </span>
+              )}
+              {hasSelectedStudentAbsenceWarning && (
+                <span
+                  className="px-2.5 py-1 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[11px] font-bold inline-flex items-center gap-1"
+                  title={student.absenceWarningReason || student.archivedReason || 'سبق أرشفتها لتجاوز الغياب'}
+                >
+                  <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
+                  <span>تنبيه: سبق أرشفتها لتجاوز الغياب</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Clean top action buttons */}
@@ -1083,9 +1187,16 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-[#FCFAF8] p-4 rounded-2xl border border-[#EFE8E2] text-xs">
           <div>
             <span className="text-stone-400 block text-[10px]">اسم الطالبة:</span>
-            <strong className="text-sm font-quran" style={{ color: customPrimaryColor }}>
-              <span className="privacy-student-name">{student.name}</span>
-            </strong>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <strong className="text-sm font-quran" style={{ color: customPrimaryColor }}>
+                <span className="privacy-student-name">{student.name}</span>
+              </strong>
+              {isSelectedStudentArchived && (
+                <span className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-bold">
+                  مؤرشفة
+                </span>
+              )}
+            </div>
           </div>
           <div>
             <span className="text-stone-400 block text-[10px]">كود الطالبة والحلقة:</span>
@@ -1562,8 +1673,13 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
               <div className="flex items-center gap-2">
                 <ScrollText className="w-5 h-5 text-[#9A5643]" />
                 <div>
-                  <h3 className="text-base sm:text-lg font-bold text-stone-900 font-quran">
-                    معاينة واعتماد شهادة إنجاز: {student.name}
+                  <h3 className="text-base sm:text-lg font-bold text-stone-900 font-quran flex flex-wrap items-center gap-2">
+                    <span>معاينة واعتماد شهادة إنجاز: {student.name}</span>
+                    {isSelectedStudentArchived && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-sans font-bold">
+                        مؤرشفة
+                      </span>
+                    )}
                   </h3>
                   <p className="text-xs text-stone-500">
                     يمكنك تعديل الألوان بحرية، تغيير التاريخ يدوياً، وتحديد الأختام والتواقيع قبل الحفظ

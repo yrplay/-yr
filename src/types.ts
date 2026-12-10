@@ -306,6 +306,10 @@ export interface Student {
   archived?: boolean;
   archivedAt?: string;
   archivedReason?: string;
+  absenceWarningHistory?: boolean;
+  absenceWarningReason?: string;
+  absenceWarningRecordedAt?: string;
+  restoredAt?: string;
   trackId: string;
   circleId: string;
   partnerStudentId?: string;
@@ -387,6 +391,36 @@ export const isStudentEffectivelyArchived = (
   if (Array.isArray(tracks) && student.trackId) {
     const track = tracks.find(t => t.id === student.trackId);
     if (track?.isArchived) return true;
+  }
+  return false;
+};
+
+export const isAbsenceArchiveReason = (reason?: string): boolean => {
+  if (!reason) return false;
+  if (
+    reason.includes('سرد ذاتي') ||
+    reason.includes('أرشفة حلقة') ||
+    reason.includes('أرشفة الحلقة')
+  ) {
+    return false;
+  }
+  return reason.includes('غياب') || reason.includes('منقطعة') || reason.includes('فقد');
+};
+
+export const hasStudentAbsenceWarningHistory = (
+  student: Pick<Student, 'status' | 'archived' | 'archivedReason' | 'absenceWarningHistory' | 'absenceWarningReason'> | null | undefined,
+  absentUnexcusedCount: number = 0,
+  isSaqaa: boolean = false,
+  missedCardsCount: number = 0,
+  hasLegacyRestoredAbsences: boolean = false
+): boolean => {
+  if (!student) return false;
+  if (Boolean(student.absenceWarningHistory)) return true;
+  if (hasLegacyRestoredAbsences) return true;
+  const reason = student.archivedReason || student.absenceWarningReason || '';
+  if (isAbsenceArchiveReason(reason)) return true;
+  if (isSaqaa ? missedCardsCount >= 2 : absentUnexcusedCount >= 3) {
+    return !reason.includes('سرد ذاتي');
   }
   return false;
 };

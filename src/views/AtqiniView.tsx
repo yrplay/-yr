@@ -3,11 +3,12 @@ import { useApp } from '../context/AppContext';
 import {
   Sparkles, Plus, Edit, Trash2, ExternalLink, CheckCircle2,
   AlertCircle, BookOpen, Clock, Award, Star, Video, Image, FileText,
-  AlertTriangle, X, Check, Archive, RotateCcw, Copy, Calendar, ChevronRight, ChevronLeft
+  AlertTriangle, X, Check, Archive, RotateCcw, Copy, Calendar, ChevronRight, ChevronLeft, Eye
 } from 'lucide-react';
 import {
   AtqiniAssignment, AtqiniRating, StudentAtqiniSubmission,
-  isStudentEffectivelyArchived, isAtqiniAssignmentArchived, deduplicateStudentsByName
+  isStudentEffectivelyArchived, isAtqiniAssignmentArchived, deduplicateStudentsByName,
+  hasStudentAbsenceWarningHistory, isSaqaaTrack
 } from '../types';
 import {
   formatHijriDate, formatHijriShort, formatHijriDateTime,
@@ -17,12 +18,14 @@ import {
 export const AtqiniView: React.FC = () => {
   const {
     atqiniAssignments, studentAtqiniSubmissions, students, circles, tracks,
+    attendanceRecords, allStudentScores,
     createAtqiniAssignment, updateAtqiniAssignment, deleteAtqiniAssignment,
     saveAtqiniSubmission, deleteStudentAtqiniSubmission, currentUser,
     quickModalAction, clearQuickModal, showToast, selectedTrackId
   } = useApp();
 
   const [assignmentTab, setAssignmentTab] = useState<'active' | 'archived'>('active');
+  const [showArchivedStudents, setShowArchivedStudents] = useState(false);
 
   const trackScopedAssignments = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return atqiniAssignments;
@@ -52,18 +55,34 @@ export const AtqiniView: React.FC = () => {
 
   const isCurrentArchived = isAtqiniAssignmentArchived(currentAssignment);
 
-  const availableStudents = React.useMemo(() => {
-    const trackScopedStudents = students.filter(s => {
+  const trackScopedStudents = React.useMemo(() => {
+    return students.filter(s => {
       if (!selectedTrackId || selectedTrackId === 'all') return true;
       const circle = circles.find(c => c.id === s.circleId);
       const stTrackId = s.trackId || circle?.trackId;
       return stTrackId === selectedTrackId;
     });
+  }, [students, circles, selectedTrackId]);
 
+  const archivedTrackStudentsCount = React.useMemo(
+    () =>
+      deduplicateStudentsByName(
+        trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks))
+      ).length,
+    [trackScopedStudents, circles, tracks]
+  );
+
+  const availableStudents = React.useMemo(() => {
     if (!isCurrentArchived) {
-      return deduplicateStudentsByName(
-        trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
-      );
+      if (!showArchivedStudents) {
+        return deduplicateStudentsByName(
+          trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
+        );
+      }
+      const deduped = deduplicateStudentsByName(trackScopedStudents);
+      const activeOnly = deduped.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
+      const archivedOnly = deduped.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
+      return [...activeOnly, ...archivedOnly];
     }
 
     // في الواجبات المؤرشفة: الحفاظ على السجل التاريخي الكامل للطالبات المؤرشفات أو اللاتي لديهن رصد في هذا الواجب
@@ -73,7 +92,7 @@ export const AtqiniView: React.FC = () => {
         studentAtqiniSubmissions.some(sub => sub.assignmentId === currentAssignment?.id && sub.studentId === s.id)
     );
     return historicalStudents.length > 0 ? historicalStudents : trackScopedStudents;
-  }, [students, circles, tracks, selectedTrackId, isCurrentArchived, studentAtqiniSubmissions, currentAssignment?.id]);
+  }, [trackScopedStudents, circles, tracks, isCurrentArchived, showArchivedStudents, studentAtqiniSubmissions, currentAssignment?.id]);
 
   // Modals state
   const [assignmentModalOpen, setAssignmentModalOpen] = useState(false);
@@ -964,6 +983,31 @@ export const AtqiniView: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+                {!isCurrentArchived && (
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedStudents(prev => !prev)}
+                    title={showArchivedStudents ? 'إخفاء الطالبات المؤرشفات' : 'إظهار الطالبات المؤرشفات في كشف أتقني'}
+                    aria-pressed={showArchivedStudents}
+                    className={`px-2.5 py-1 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-2xs active:scale-95 ${
+                      showArchivedStudents
+                        ? 'bg-theme-primary text-white border-theme-primary'
+                        : 'bg-white text-theme-primary border-[#E2D5CC] hover:bg-[#FAF6F2]'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>إظهار المؤرشفات</span>
+                    {archivedTrackStudentsCount > 0 && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                          showArchivedStudents ? 'bg-white/20 text-white' : 'bg-[#FAF6F2] text-theme-primary'
+                        }`}
+                      >
+                        {archivedTrackStudentsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <span className="px-2.5 py-1 rounded-xl bg-white border border-[#E8DFD8] font-bold text-stone-700">
                   اليوم المحدد: <strong className="text-theme-primary">{formatHijriDate(selectedSessionDate, { includeWeekday: true })}</strong>
                 </span>
@@ -1111,15 +1155,46 @@ export const AtqiniView: React.FC = () => {
               <tbody className="divide-y divide-stone-100">
                 {availableStudents.map((student, idx) => {
                   const circle = circles.find(c => c.id === student.circleId);
+                  const studentTrack = tracks.find(t => t.id === (student.trackId || circle?.trackId));
+                  const isSaqaaStudent = isSaqaaTrack(studentTrack);
+                  const isArchivedStudent = isStudentEffectivelyArchived(student, circles, tracks);
+                  const studentScore = allStudentScores[student.id];
+                  const hasLegacyRestoredAbsences = attendanceRecords.some(
+                    a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
+                  );
+                  const hasAbsenceWarning = hasStudentAbsenceWarningHistory(
+                    student,
+                    studentScore?.absentUnexcusedCount ?? 0,
+                    isSaqaaStudent,
+                    studentScore?.absentUnexcusedCount ?? 0,
+                    hasLegacyRestoredAbsences
+                  );
                   const sub = getStudentDaySubmission(student.id, selectedSessionDate);
                   const cumStats = getStudentCumulativeStats(student.id);
 
                   return (
-                    <tr key={student.id} className="hover:bg-[#FCF9FA] transition">
+                    <tr key={student.id} className={`hover:bg-[#FCF9FA] transition ${isArchivedStudent ? 'bg-[#FCF9F6]/60' : ''}`}>
                       <td className="p-3.5 text-stone-400 font-semibold">{idx + 1}</td>
 
                       <td className="p-3.5 font-bold text-stone-900">
-                        <div className="privacy-student-name">{student.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="privacy-student-name">{student.name}</span>
+                          {isArchivedStudent && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-bold inline-flex items-center gap-1">
+                              <Archive className="w-3 h-3 text-[#9A5643] shrink-0" />
+                              <span>مؤرشفة</span>
+                            </span>
+                          )}
+                          {hasAbsenceWarning && (
+                            <span
+                              className="px-2 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1"
+                              title={student.absenceWarningReason || student.archivedReason || 'سبق أرشفتها لتجاوز الغياب'}
+                            >
+                              <AlertTriangle className="w-3 h-3 text-[#9A5643] shrink-0" />
+                              <span>تنبيه: سبق أرشفتها لتجاوز الغياب</span>
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-stone-400 font-mono privacy-phone">{student.code}</div>
                       </td>
 

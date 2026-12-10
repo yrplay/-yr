@@ -2199,6 +2199,11 @@ export const AttendanceView: React.FC = () => {
           const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
           const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
           const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
+          const hasLegacyRestoredAbsences = attendanceRecords.some(
+            a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
+          );
+          const wasPreviouslyArchivedForAbsence =
+            Boolean(student.absenceWarningHistory) || hasLegacyRestoredAbsences;
 
           return (
             <div
@@ -2225,50 +2230,66 @@ export const AttendanceView: React.FC = () => {
                   <div className="text-[11px] text-stone-400 font-mono mt-0.5 mr-7">
                     كود: <span className="privacy-phone">{student.code}</span> • حضور: <strong className="text-[#2D5A43]"><span className="privacy-score-digit">{score?.attendanceRate ?? 100}</span>%</strong> • مبكر: <strong className="text-amber-700 privacy-score-digit">{score?.earlyPrepCount ?? 0}</strong>
                   </div>
-                  {showAlertBadge && (
+                  {(showAlertBadge || wasPreviouslyArchivedForAbsence) && (
                     <div className="mt-1.5 mr-7 space-y-1.5">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
-                        <AlertTriangle className="w-3 h-3 text-theme-primary" />
-                        <span>
-                          {isSaqaaMode
-                            ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
-                            : `تجاوزت حد الغياب (منقطعة) (${score?.absentUnexcusedCount} بدون عذر)`}
+                      {wasPreviouslyArchivedForAbsence && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold"
+                          title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                        >
+                          <AlertTriangle className="w-3 h-3 text-theme-primary shrink-0" />
+                          <span>
+                            تنبيه: سبق أرشفتها لتجاوز الغياب
+                            {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                          </span>
                         </span>
-                      </span>
-                      <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            triggerStudentTelegramAlert({
-                              studentName: student.name,
-                              circleName: activeCircle?.name || 'الحلقة القرآنية',
-                              absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
-                              telegramUsername: student.telegramUsername,
-                              showToast
-                            })
-                          }
-                          title="تنبيه تيليجرام"
-                          aria-label="تنبيه تيليجرام"
-                          className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
-                        >
-                          <Send className="w-3.5 h-3.5 shrink-0" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isSaqaaMode) {
-                              setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
-                            } else {
-                              archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
+                      )}
+                      {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
+                          <AlertTriangle className="w-3 h-3 text-theme-primary" />
+                          <span>
+                            {isSaqaaMode
+                              ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
+                              : `تجاوزت حد الغياب (منقطعة) (${score?.absentUnexcusedCount} بدون عذر)`}
+                          </span>
+                        </span>
+                      )}
+                      {showAlertBadge && (
+                        <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerStudentTelegramAlert({
+                                studentName: student.name,
+                                circleName: activeCircle?.name || 'الحلقة القرآنية',
+                                absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
+                                telegramUsername: student.telegramUsername,
+                                showToast
+                              })
                             }
-                          }}
-                          title="نقل إلى قسم المؤرشفات"
-                          aria-label="نقل إلى قسم المؤرشفات"
-                          className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
-                        >
-                          <Archive className="w-3.5 h-3.5 shrink-0" />
-                        </button>
-                      </div>
+                            title="تنبيه تيليجرام"
+                            aria-label="تنبيه تيليجرام"
+                            className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSaqaaMode) {
+                                setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
+                              } else {
+                                archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
+                              }
+                            }}
+                            title="نقل إلى قسم المؤرشفات"
+                            aria-label="نقل إلى قسم المؤرشفات"
+                            className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                          >
+                            <Archive className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                   {rec.syncSource && rec.status === 'present' && (
@@ -2450,6 +2471,11 @@ export const AttendanceView: React.FC = () => {
                 const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
                 const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
                 const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
+                const hasLegacyRestoredAbsences = attendanceRecords.some(
+                  a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
+                );
+                const wasPreviouslyArchivedForAbsence =
+                  Boolean(student.absenceWarningHistory) || hasLegacyRestoredAbsences;
 
                 return (
                   <tr key={student.id} className="hover:bg-[#FCF9FA] transition">
@@ -2464,7 +2490,19 @@ export const AttendanceView: React.FC = () => {
                             <span>مقفل (مؤرشف)</span>
                           </span>
                         )}
-                        {showAlertBadge && (
+                        {wasPreviouslyArchivedForAbsence && (
+                          <span
+                            className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1"
+                            title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                          >
+                            <AlertTriangle className="w-3 h-3 text-[#9A5643] shrink-0" />
+                            <span>
+                              تنبيه: سبق أرشفتها لتجاوز الغياب
+                              {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                            </span>
+                          </span>
+                        )}
+                        {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
                           <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
                             <span>

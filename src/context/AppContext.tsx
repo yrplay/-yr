@@ -4,7 +4,7 @@ import {
   DailyRecord, AttendanceRecord, AtqiniAssignment, StudentAtqiniSubmission,
   Challenge, StudentChallengeSubmission, MonthlyExam, StudentExamResult,
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
-  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isExamHistoricalOrArchived
+  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
 } from '../types';
 import initialData from '../data/initialData';
 import {
@@ -1617,6 +1617,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           delete (base as any).archivedAt;
           delete (base as any).archivedByCircleId;
           delete (base as any).archivedCycleLabel;
+        }
+        if (base.absenceWarningHistory === false) {
+          delete (base as any).absenceWarningReason;
+          delete (base as any).absenceWarningRecordedAt;
         }
         if (locTime >= incTime && Array.isArray((loc as any).tasks)) {
           (base as any).tasks = (loc as any).tasks;
@@ -3950,6 +3954,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const existingStudent = currentStudents.find((s: Student) => s.id === id);
     const nowIso = new Date().toISOString();
     const archiveNote = reason || 'تجاوزت حد الغياب بدون عذر (منقطعة)';
+    const isAbsenceArchive = isAbsenceArchiveReason(archiveNote);
     const next = currentStudents.map((s: Student) =>
       s.id === id
         ? {
@@ -3958,6 +3963,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             archived: true,
             archivedAt: nowIso,
             archivedReason: archiveNote,
+            ...(isAbsenceArchive
+              ? {
+                  absenceWarningHistory: true,
+                  absenceWarningReason: s.absenceWarningReason || archiveNote,
+                  absenceWarningRecordedAt: s.absenceWarningRecordedAt || nowIso
+                }
+              : {}),
             updatedAt: nowIso
           }
         : s
@@ -3975,13 +3987,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       `نقل الطالبة إلى قسم المؤرشفات: ${existingStudent?.name || id} (${archiveNote})`,
       id
     );
-    persistState({ students: next, auditLogs: nextLogs });
+    persistState({ students: next, auditLogs: nextLogs, _immediateSync: true });
     showToast(`تم نقل الطالبة "${existingStudent?.name || ''}" إلى قسم المؤرشفات مع حفظ كامل سجلاتها 📁`);
   };
 
   const restoreStudent = async (id: string) => {
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const currentTracks = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
     const existingStudent = currentStudents.find((s: Student) => s.id === id);
     const nowIso = new Date().toISOString();
 
@@ -4001,20 +4014,59 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    const nextStudents = currentStudents.map((s: Student) =>
-      s.id === id
-        ? {
-            ...s,
-            circleId: targetCircleId || s.circleId,
-            trackId: targetTrackId || s.trackId,
-            status: 'active' as const,
-            archived: false,
-            archivedAt: undefined,
-            archivedReason: undefined,
-            updatedAt: nowIso
-          }
-        : s
+    // Check historical absence counts WITHOUT modifying or clearing any attendance records
+    const currentAtt = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
     );
+    const isFridayDate = (iso?: string): boolean => {
+      if (!iso) return false;
+      const dt = new Date(`${iso}T12:00:00`);
+      return !isNaN(dt.getTime()) && dt.getDay() === 5;
+    };
+    const studentTrackObj = currentTracks.find(
+      (t: Track) => t.id === (targetTrackId || existingStudent?.trackId || studentCircle?.trackId)
+    );
+    const isSaqaaStudent = isSaqaaTrack(studentTrackObj);
+    const studentUnexcusedCount = currentAtt.filter(
+      (a: AttendanceRecord) => a.studentId === id && a.status === 'absent_unexcused'
+    ).length;
+    const studentMissedCardsCount = currentAtt.filter(
+      (a: AttendanceRecord) =>
+        a.studentId === id &&
+        a.status === 'absent_unexcused' &&
+        !a.isManuallyCleared &&
+        !isFridayDate(a.date)
+    ).length;
+
+    const nextStudents = currentStudents.map((s: Student) => {
+      if (s.id !== id) return s;
+      const hadAbsenceArchiveWarning =
+        Boolean(s.absenceWarningHistory) ||
+        isAbsenceArchiveReason(s.archivedReason) ||
+        isAbsenceArchiveReason(s.absenceWarningReason) ||
+        (isSaqaaStudent ? studentMissedCardsCount >= 2 : studentUnexcusedCount >= 3);
+      return {
+        ...s,
+        circleId: targetCircleId || s.circleId,
+        trackId: targetTrackId || s.trackId,
+        status: 'active' as const,
+        archived: false,
+        archivedAt: undefined,
+        archivedReason: undefined,
+        restoredAt: nowIso,
+        ...(hadAbsenceArchiveWarning
+          ? {
+              absenceWarningHistory: true,
+              absenceWarningReason:
+                s.absenceWarningReason ||
+                (isAbsenceArchiveReason(s.archivedReason) ? s.archivedReason : undefined) ||
+                'سبق أرشفتها لتجاوز حد الغياب',
+              absenceWarningRecordedAt: s.absenceWarningRecordedAt || s.archivedAt || nowIso
+            }
+          : {}),
+        updatedAt: nowIso
+      };
+    });
     masterStateRef.current.students = nextStudents;
     setStudents(nextStudents);
     try {
@@ -4023,45 +4075,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     } catch {}
 
-    // Convert previous unexcused absences to excused on restoration so she isn't immediately re-archived
-    const currentAtt = deduplicateAttendanceRecords<AttendanceRecord>(
-      masterStateRef.current.attendanceRecords || attendanceRecords || []
-    );
-    let attUpdated = false;
-    const nextAtt = currentAtt.map((a: AttendanceRecord) => {
-      if (a.studentId === id && a.status === 'absent_unexcused') {
-        attUpdated = true;
-        return {
-          ...a,
-          status: 'absent_excused' as const,
-          reason: a.reason ? `${a.reason} (تمت الاستعادة للحلقة)` : 'تمت الاستعادة للحلقة وإعادة ضبط عداد الغياب'
-        };
-      }
-      return a;
-    });
-
-    if (attUpdated) {
-      masterStateRef.current.attendanceRecords = nextAtt;
-      setAttendanceRecords(nextAtt);
-      try {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
-        }
-      } catch {}
-    }
-
     const nextLogs = appendAuditEntry(
       'update',
       'student',
-      `إلغاء أرشفة واستعادة الطالبة للحلقة: ${existingStudent?.name || id}`,
+      `إلغاء أرشفة واستعادة الطالبة للحلقة مع الاحتفاظ بسجلات الغياب والتنبيهات: ${existingStudent?.name || id}`,
       id
     );
-    persistState(
-      attUpdated
-        ? { students: nextStudents, attendanceRecords: nextAtt, auditLogs: nextLogs, _immediateSync: true }
-        : { students: nextStudents, auditLogs: nextLogs, _immediateSync: true }
-    );
-    showToast(`تم إلغاء الأرشفة واستعادة الطالبة "${existingStudent?.name || ''}" للحلقة النشطة بنجاح`);
+    persistState({ students: nextStudents, auditLogs: nextLogs, _immediateSync: true });
+    showToast(`تم إلغاء الأرشفة واستعادة الطالبة "${existingStudent?.name || ''}" للحلقة النشطة مع حفظ كافة سجلات الغياب`);
   };
 
   const deleteStudent = async (id: string) => {
@@ -4773,14 +4794,84 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unrecorded: 'غير مرصود'
     };
 
-    // Check if student exceeded 3 unexcused absences (> 3 بدون عذر) -> Auto-archive
+    // Check if admin manually edited a previously recorded absence/restored-absence entry
+    const wasRecordedAbsenceEdit =
+      !!existingAtt &&
+      (existingAtt.status === 'absent_unexcused' || (existingAtt.reason || '').includes('تمت الاستعادة للحلقة')) &&
+      finalStatus !== 'absent_unexcused';
+
+    const currentTracks = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const studentCircleObj = currentCircles.find((c: Circle) => c.id === studentObj?.circleId);
+    const studentTrackObj = currentTracks.find(
+      (t: Track) => t.id === (studentObj?.trackId || studentCircleObj?.trackId)
+    );
+    const isSaqaaStudent = isSaqaaTrack(studentTrackObj);
+    const isFridayDate = (iso?: string): boolean => {
+      if (!iso) return false;
+      const dt = new Date(`${iso}T12:00:00`);
+      return !isNaN(dt.getTime()) && dt.getDay() === 5;
+    };
+
     const studentUnexcusedCount = next.filter(
       (a: AttendanceRecord) => a.studentId === newRecord.studentId && a.status === 'absent_unexcused'
     ).length;
+    const studentMissedCardsCount = next.filter(
+      (a: AttendanceRecord) =>
+        a.studentId === newRecord.studentId &&
+        a.status === 'absent_unexcused' &&
+        !a.isManuallyCleared &&
+        !isFridayDate(a.date)
+    ).length;
+
+    let updatedStudentsForPersist: Student[] | null = null;
+    if (wasRecordedAbsenceEdit && studentObj?.absenceWarningHistory) {
+      const hasRemainingLegacyRestored = next.some(
+        (a: AttendanceRecord) =>
+          a.studentId === newRecord.studentId && (a.reason || '').includes('تمت الاستعادة للحلقة')
+      );
+      const belowWarningThreshold = isSaqaaStudent
+        ? studentMissedCardsCount < 2
+        : studentUnexcusedCount < 3;
+      if (belowWarningThreshold && !hasRemainingLegacyRestored) {
+        const nowIso = new Date().toISOString();
+        const nextStudentsList: Student[] = currentStudents.map((s: Student) => {
+          if (s.id !== studentObj.id) return s;
+          const cleaned: Student = {
+            ...s,
+            absenceWarningHistory: false,
+            updatedAt: nowIso
+          };
+          delete cleaned.absenceWarningReason;
+          delete cleaned.absenceWarningRecordedAt;
+          return cleaned;
+        });
+        updatedStudentsForPersist = nextStudentsList;
+        masterStateRef.current.students = nextStudentsList;
+        setStudents(nextStudentsList);
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudentsList));
+          }
+        } catch {}
+      }
+    }
+
+    // Check if student exceeded 3 unexcused absences (> 3 بدون عذر) -> Auto-archive
+    // If the student was previously restored, count unexcused absences from restore date onward so restored history does not immediately re-archive her on the first day back
+    const restoreIsoDate = studentObj?.restoredAt ? studentObj.restoredAt.slice(0, 10) : '';
+    const unexcusedCountForAutoArchive = restoreIsoDate
+      ? next.filter(
+          (a: AttendanceRecord) =>
+            a.studentId === newRecord.studentId &&
+            a.status === 'absent_unexcused' &&
+            a.date >= restoreIsoDate
+        ).length
+      : studentUnexcusedCount;
 
     if (
       finalStatus === 'absent_unexcused' &&
-      studentUnexcusedCount > 3 &&
+      unexcusedCountForAutoArchive > 3 &&
       studentObj &&
       studentObj.status !== 'archived' &&
       !studentObj.archived
@@ -4795,6 +4886,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               archived: true,
               archivedAt: nowIso,
               archivedReason: autoReason,
+              absenceWarningHistory: true,
+              absenceWarningReason: s.absenceWarningReason || autoReason,
+              absenceWarningRecordedAt: s.absenceWarningRecordedAt || nowIso,
               updatedAt: nowIso
             }
           : s
@@ -4825,7 +4919,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       `تسجيل حضور/تحضير للطالبة ${studentObj?.name || newRecord.studentId} بتاريخ ${recDate} (${statusMap[newRecord.status] || newRecord.status}${newRecord.earlyPrepCardSent ? ' + تحضير مبكر ⭐' : ''})`,
       cleanId
     );
-    persistState({ attendanceRecords: next, auditLogs: nextLogs });
+    persistState(
+      updatedStudentsForPersist
+        ? { attendanceRecords: next, students: updatedStudentsForPersist, auditLogs: nextLogs }
+        : { attendanceRecords: next, auditLogs: nextLogs }
+    );
     showToast(
       record.earlyPrepCardSent === false && existingAtt?.earlyPrepCardSent
         ? 'تم إلغاء التحضير المبكر وتحديث الإحصائية فوراً ⚡'
@@ -4877,13 +4975,62 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // ignore storage errors
     }
 
+    let updatedStudentsForClear: Student[] | null = null;
+    if (
+      existingAtt &&
+      (existingAtt.status === 'absent_unexcused' || (existingAtt.reason || '').includes('تمت الاستعادة للحلقة')) &&
+      studentObj?.absenceWarningHistory
+    ) {
+      const currentTracks = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+      const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+      const studentCircleObj = currentCircles.find((c: Circle) => c.id === studentObj.circleId);
+      const studentTrackObj = currentTracks.find(
+        (t: Track) => t.id === (studentObj.trackId || studentCircleObj?.trackId)
+      );
+      const isSaqaaStudent = isSaqaaTrack(studentTrackObj);
+      const isFridayDate = (iso?: string): boolean => {
+        if (!iso) return false;
+        const dt = new Date(`${iso}T12:00:00`);
+        return !isNaN(dt.getTime()) && dt.getDay() === 5;
+      };
+      const remUnexcused = next.filter(a => a.studentId === studentId && a.status === 'absent_unexcused').length;
+      const remMissed = next.filter(
+        a => a.studentId === studentId && a.status === 'absent_unexcused' && !a.isManuallyCleared && !isFridayDate(a.date)
+      ).length;
+      const hasRemLegacy = next.some(
+        a => a.studentId === studentId && (a.reason || '').includes('تمت الاستعادة للحلقة')
+      );
+      if ((isSaqaaStudent ? remMissed < 2 : remUnexcused < 3) && !hasRemLegacy) {
+        const nowIso = new Date().toISOString();
+        const nextStudentsList: Student[] = currentStudents.map((s: Student) => {
+          if (s.id !== studentObj.id) return s;
+          const cleaned: Student = { ...s, absenceWarningHistory: false, updatedAt: nowIso };
+          delete cleaned.absenceWarningReason;
+          delete cleaned.absenceWarningRecordedAt;
+          return cleaned;
+        });
+        updatedStudentsForClear = nextStudentsList;
+        masterStateRef.current.students = nextStudentsList;
+        setStudents(nextStudentsList);
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudentsList));
+          }
+        } catch {}
+      }
+    }
+
     const nextLogs = appendAuditEntry(
       'delete',
       'attendance',
       `حذف وإعادة ضبط سجل حضور الطالبة ${studentObj?.name || studentId} بتاريخ ${targetDate}`,
       cleanId
     );
-    persistState({ attendanceRecords: next, auditLogs: nextLogs });
+    persistState(
+      updatedStudentsForClear
+        ? { attendanceRecords: next, students: updatedStudentsForClear, auditLogs: nextLogs }
+        : { attendanceRecords: next, auditLogs: nextLogs }
+    );
     showToast(`تم حذف سجل الحضور والتمهيد المبكر لـ ${studentObj?.name || 'الطالبة'} وتحديث الإحصائية فوراً 🗑️`);
   };
 

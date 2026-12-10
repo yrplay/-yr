@@ -5,7 +5,7 @@ import {
   UserCheck, Shield, Phone, Mail, Award, ArrowUpDown, ChevronLeft,
   Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X, ClipboardCheck
 } from 'lucide-react';
-import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived, isSaqaaTrack } from '../types';
+import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived, isSaqaaTrack, hasStudentAbsenceWarningHistory } from '../types';
 import { formatHijriShort, getHijriParts, HijriJoinDateSelector } from '../utils/hijriDate';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
@@ -19,7 +19,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   onOpenQuickModal
 }) => {
   const {
-    students, circles, tracks, allStudentScores,
+    students, circles, tracks, allStudentScores, attendanceRecords,
     createStudent, updateStudent, archiveStudent, restoreStudent, deleteStudent, assignPartner,
     currentUser, quickModalAction, clearQuickModal, settings,
     selectedTrackId, showToast
@@ -569,6 +569,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 const isSaqaaStudent = isSaqaaTrack(studentTrack);
                 const isArchivedRow = isStudentArchived(student);
                 const isSardDhatiArchived = isSaqaaStudent && isArchivedRow && (student.archivedReason || '').includes('سرد ذاتي');
+                const hasLegacyRestoredAbsences = attendanceRecords.some(
+                  a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
+                );
+                const hasAbsenceWarningHistory = hasStudentAbsenceWarningHistory(
+                  student,
+                  score?.absentUnexcusedCount ?? 0,
+                  isSaqaaStudent,
+                  score?.absentUnexcusedCount ?? 0,
+                  hasLegacyRestoredAbsences
+                );
 
                 return (
                   <tr key={student.id} className="hover:bg-[#FCF9FA] transition group">
@@ -597,6 +607,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                 ? 'حلقة مؤرشفة'
                                 : 'مؤرشفة / منقطعة'}
                             </span>
+                          </span>
+                        )}
+                        {!isArchivedRow && hasAbsenceWarningHistory && (
+                          <span
+                            className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1"
+                            title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                          >
+                            <AlertTriangle className="w-3 h-3 text-[#9A5643] shrink-0" />
+                            <span>تنبيه: سبق أرشفتها لتجاوز الغياب</span>
                           </span>
                         )}
                       </div>
@@ -834,6 +853,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <h3 className="font-bold text-stone-900 text-base font-quran mb-3">
               {editingStudent ? 'تعديل بيانات الطالبة' : 'تسجيل طالبة جديدة في المقرأة'}
             </h3>
+            {editingStudent && Boolean(editingStudent.absenceWarningHistory) && (
+              <div className="mb-3 p-2.5 rounded-xl bg-[#FDF6F2] border border-[#E5C3B3] text-[11px] font-bold text-[#9A5643] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  تنبيه: سبق أرشفتها لتجاوز الغياب
+                  {editingStudent.absenceWarningReason ? ` (${editingStudent.absenceWarningReason})` : ''}
+                </span>
+              </div>
+            )}
             <form onSubmit={handleSaveStudent} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-stone-700 mb-1">اسم الطالبة الرباعي *</label>
