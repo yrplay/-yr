@@ -89,6 +89,8 @@ export const AtqiniView: React.FC = () => {
 
   const todayIso = React.useMemo(() => getTodayISO(), []);
   const [selectedSessionDate, setSelectedSessionDate] = useState<string>(todayIso);
+  const [addDayModalOpen, setAddDayModalOpen] = useState(false);
+  const [newDayIso, setNewDayIso] = useState<string>(() => shiftHijriDay(todayIso, 1));
 
   const computeDailyCriteriaGrade = React.useCallback(
     (
@@ -178,11 +180,28 @@ export const AtqiniView: React.FC = () => {
       });
     }
 
-    // 4. Always include selectedSessionDate and todayIso so the active day is visible
+    // 4. Include any custom Hijri session dates added manually for this assignment
+    if (Array.isArray(currentAssignment?.customSessionDates)) {
+      currentAssignment.customSessionDates.forEach(d => {
+        if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+          isoSet.add(d);
+        }
+      });
+    }
+
+    // 5. Include selectedSessionDate and todayIso when not explicitly excluded
     isoSet.add(selectedSessionDate);
     isoSet.add(todayIso);
 
-    const sortedIsos = Array.from(isoSet).sort();
+    // 6. Remove any explicitly excluded Hijri dates for this assignment (keep at least 1 active day)
+    const excludedSet = new Set(
+      Array.isArray(currentAssignment?.excludedSessionDates)
+        ? currentAssignment.excludedSessionDates
+        : []
+    );
+    const activeIsos = Array.from(isoSet).filter(iso => !excludedSet.has(iso));
+    const sortedIsos = (activeIsos.length > 0 ? activeIsos : Array.from(isoSet)).sort();
+
     return sortedIsos.map(iso => {
       const parts = getHijriParts(iso);
       return {
@@ -193,7 +212,16 @@ export const AtqiniView: React.FC = () => {
         isToday: iso === todayIso
       };
     });
-  }, [currentAssignment?.id, currentAssignment?.publishedDate, currentAssignment?.dueDate, selectedSessionDate, todayIso, studentAtqiniSubmissions]);
+  }, [
+    currentAssignment?.id,
+    currentAssignment?.publishedDate,
+    currentAssignment?.dueDate,
+    currentAssignment?.customSessionDates,
+    currentAssignment?.excludedSessionDates,
+    selectedSessionDate,
+    todayIso,
+    studentAtqiniSubmissions
+  ]);
 
   const getStudentDaySubmission = React.useCallback(
     (studentId: string, dateIso: string = selectedSessionDate): StudentAtqiniSubmission | undefined => {
@@ -226,16 +254,27 @@ export const AtqiniView: React.FC = () => {
       if (!currentAssignment) {
         return { gradedDaysCount: 0, totalScore: 0, totalPossible: 0, avgScore: 0 };
       }
-      const studentSubs = studentAtqiniSubmissions.filter(
-        s =>
-          s.assignmentId === currentAssignment.id &&
-          s.studentId === studentId &&
-          (s.status === 'completed' ||
-            s.isCompletedCorrectly ||
-            s.extractedExamplesDone ||
-            s.appliedDuringRecitation ||
-            (typeof s.score === 'number' && s.score > 0))
+      const excludedSet = new Set(
+        Array.isArray(currentAssignment.excludedSessionDates)
+          ? currentAssignment.excludedSessionDates
+          : []
       );
+      const studentSubs = studentAtqiniSubmissions.filter(s => {
+        if (s.assignmentId !== currentAssignment.id || s.studentId !== studentId) return false;
+        const hasActivity =
+          s.status === 'completed' ||
+          s.isCompletedCorrectly ||
+          s.extractedExamplesDone ||
+          s.appliedDuringRecitation ||
+          (typeof s.score === 'number' && s.score > 0);
+        if (!hasActivity) return false;
+        const subDayKey =
+          (s.hijriDate && String(s.hijriDate).trim()) ||
+          (s.submittedAt && /^\d{4}-\d{2}-\d{2}/.test(s.submittedAt) ? s.submittedAt.slice(0, 10) : '') ||
+          currentAssignment.publishedDate ||
+          todayIso;
+        return !excludedSet.has(subDayKey);
+      });
       if (studentSubs.length === 0) {
         return { gradedDaysCount: 0, totalScore: 0, totalPossible: 0, avgScore: 0 };
       }
@@ -254,8 +293,60 @@ export const AtqiniView: React.FC = () => {
       const avgScore = gradedDaysCount > 0 ? Math.round((rawSum / gradedDaysCount) * 10) / 10 : 0;
       return { gradedDaysCount, totalScore, totalPossible, avgScore };
     },
-    [currentAssignment, studentAtqiniSubmissions]
+    [currentAssignment, studentAtqiniSubmissions, todayIso]
   );
+
+  const handleSelectCalendarDate = async (newIso: string) => {
+    if (currentAssignment?.excludedSessionDates?.includes(newIso)) {
+      await updateAtqiniAssignment(currentAssignment.id, {
+        excludedSessionDates: currentAssignment.excludedSessionDates.filter(d => d !== newIso)
+      });
+    }
+    setSelectedSessionDate(newIso);
+  };
+
+  const handleRemoveSessionDay = async (dayIso: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentAssignment) return;
+    if (sessionHijriDays.length <= 1) {
+      showToast('يجب الإبقاء على يوم هجري واحد على الأقل للرصد', 'error');
+      return;
+    }
+    const prevExcluded = Array.isArray(currentAssignment.excludedSessionDates)
+      ? currentAssignment.excludedSessionDates
+      : [];
+    const prevCustom = Array.isArray(currentAssignment.customSessionDates)
+      ? currentAssignment.customSessionDates
+      : [];
+    const nextExcluded = Array.from(new Set([...prevExcluded, dayIso]));
+    const nextCustom = prevCustom.filter(d => d !== dayIso);
+    const remainingDays = sessionHijriDays.filter(d => d.iso !== dayIso);
+    if (selectedSessionDate === dayIso && remainingDays[0]) {
+      setSelectedSessionDate(remainingDays[0].iso);
+    }
+    await updateAtqiniAssignment(currentAssignment.id, {
+      excludedSessionDates: nextExcluded,
+      customSessionDates: nextCustom
+    });
+  };
+
+  const handleAddSessionDay = async () => {
+    if (!currentAssignment || !newDayIso) return;
+    const prevCustom = Array.isArray(currentAssignment.customSessionDates)
+      ? currentAssignment.customSessionDates
+      : [];
+    const prevExcluded = Array.isArray(currentAssignment.excludedSessionDates)
+      ? currentAssignment.excludedSessionDates
+      : [];
+    const nextCustom = Array.from(new Set([...prevCustom, newDayIso]));
+    const nextExcluded = prevExcluded.filter(d => d !== newDayIso);
+    await updateAtqiniAssignment(currentAssignment.id, {
+      customSessionDates: nextCustom,
+      excludedSessionDates: nextExcluded
+    });
+    setSelectedSessionDate(newDayIso);
+    setAddDayModalOpen(false);
+  };
 
   // Automatically open modal when quickModalAction is triggered
   React.useEffect(() => {
@@ -920,49 +1011,80 @@ export const AtqiniView: React.FC = () => {
                   }).length;
 
                   return (
-                    <button
+                    <div
                       key={dayItem.iso}
-                      type="button"
-                      onClick={() => setSelectedSessionDate(dayItem.iso)}
-                      title={`رصد يوم ${dayItem.weekday} — ${dayItem.hijriFull}`}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 border ${
+                      className={`group rounded-xl text-xs font-bold transition-all shrink-0 inline-flex items-center border ${
                         isSelected
                           ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
                           : 'bg-[#FAF6F2] text-stone-700 border-[#E8DFD8] hover:border-theme-primary/40 hover:text-theme-primary'
                       }`}
                     >
-                      <span>{dayItem.weekday}</span>
-                      <span className={`text-[10px] ${isSelected ? 'text-white/90' : 'text-stone-500'}`}>
-                        ({dayItem.hijriDayMonth})
-                      </span>
-                      {dayItem.isToday && (
-                        <span
-                          className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
-                            isSelected ? 'bg-white/25 text-white' : 'bg-theme-primary/12 text-theme-primary'
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSessionDate(dayItem.iso)}
+                        title={`رصد يوم ${dayItem.weekday} — ${dayItem.hijriFull}`}
+                        className="px-2.5 py-1.5 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>{dayItem.weekday}</span>
+                        <span className={`text-[10px] ${isSelected ? 'text-white/90' : 'text-stone-500'}`}>
+                          ({dayItem.hijriDayMonth})
+                        </span>
+                        {dayItem.isToday && (
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
+                              isSelected ? 'bg-white/25 text-white' : 'bg-theme-primary/12 text-theme-primary'
+                            }`}
+                          >
+                            اليوم
+                          </span>
+                        )}
+                        {gradedOnDayCount > 0 && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                              isSelected ? 'bg-white text-theme-primary font-extrabold' : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                            title={`تم تصحيح ${gradedOnDayCount} طالبة في هذا اليوم الهجري`}
+                          >
+                            {gradedOnDayCount}
+                          </span>
+                        )}
+                      </button>
+                      {sessionHijriDays.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={e => handleRemoveSessionDay(dayItem.iso, e)}
+                          title="حذف هذا اليوم الهجري من جدول الواجب"
+                          aria-label={`حذف يوم ${dayItem.weekday} ${dayItem.hijriDayMonth}`}
+                          className={`ml-1 w-5 h-5 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                            isSelected
+                              ? 'text-white/85 hover:text-white hover:bg-white/20 opacity-100'
+                              : 'text-stone-400 hover:text-rose-600 hover:bg-rose-50 opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
                           }`}
                         >
-                          اليوم
-                        </span>
+                          <X className="w-3 h-3" />
+                        </button>
                       )}
-                      {gradedOnDayCount > 0 && (
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
-                            isSelected ? 'bg-white text-theme-primary font-extrabold' : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                          title={`تم تصحيح ${gradedOnDayCount} طالبة في هذا اليوم الهجري`}
-                        >
-                          {gradedOnDayCount}
-                        </span>
-                      )}
-                    </button>
+                    </div>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewDayIso(shiftHijriDay(selectedSessionDate, 1));
+                    setAddDayModalOpen(true);
+                  }}
+                  title="إضافة يوم هجري"
+                  aria-label="إضافة يوم هجري"
+                  className="w-8 h-8 rounded-xl bg-theme-primary hover:brightness-105 text-white flex items-center justify-center shadow-2xs transition cursor-pointer active:scale-95 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
               </div>
 
               <div className="shrink-0">
                 <HijriDateNavigationBar
                   selectedDate={selectedSessionDate}
-                  onChangeDate={setSelectedSessionDate}
+                  onChangeDate={handleSelectCalendarDate}
                   compact
                 />
               </div>
@@ -1591,6 +1713,62 @@ export const AtqiniView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Custom Hijri Day Modal */}
+      {addDayModalOpen && currentAssignment && (
+        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-[#E8DFD8] space-y-4">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-5 h-5 text-theme-primary" />
+                <h3 className="text-base font-bold text-stone-900 font-quran">
+                  إضافة يوم هجري لجدول الواجب
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddDayModalOpen(false)}
+                className="w-7 h-7 rounded-full bg-stone-100 hover:bg-stone-200 flex items-center justify-center text-stone-600 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-stone-500">
+                اختاري التاريخ الهجري المراد إضافته إلى شريط أيام رصد واجب «{currentAssignment.title}»:
+              </p>
+              <div className="bg-[#FAF6F2] p-3 rounded-2xl border border-[#E8DFD8] space-y-2">
+                <HijriDateNavigationBar
+                  selectedDate={newDayIso}
+                  onChangeDate={setNewDayIso}
+                  label="التاريخ الهجري (أم القرى):"
+                />
+                <div className="text-[11px] font-bold text-theme-primary text-center pt-1">
+                  {formatHijriDate(newDayIso)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
+              <button
+                type="button"
+                onClick={() => setAddDayModalOpen(false)}
+                className="px-4 py-2 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleAddSessionDay}
+                className="px-5 py-2 bg-theme-primary hover:brightness-105 text-white text-xs font-bold rounded-xl shadow-xs active:scale-95 transition cursor-pointer"
+              >
+                إضافة اليوم
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -596,6 +596,8 @@ export interface AtqiniAssignment {
   examplesRequirement: string;
   recitationRuleApplication: string;
   maxScore: number;
+  customSessionDates?: string[];
+  excludedSessionDates?: string[];
   status?: 'active' | 'archived';
   archived?: boolean;
   isArchived?: boolean;

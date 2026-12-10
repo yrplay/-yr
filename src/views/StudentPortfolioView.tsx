@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { OfficialSeal } from '../components/OfficialSeal';
 import { isStudentDefaultNoorania } from './MonthlyPlansView';
-import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, deduplicateStudentsByName } from '../types';
+import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName } from '../types';
 
 interface StudentPortfolioViewProps {
   initialStudentId?: string;
@@ -90,12 +90,76 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const track = tracks.find(t => t.id === student?.trackId) || tracks[0];
   const score = allStudentScores[student?.id];
 
+  // Active student plan with reliable fallback
+  const activeStudentPlan = studentPlans.find(sp => sp.studentId === student?.id && sp.status === 'active')
+    || studentPlans.find(sp => sp.studentId === student?.id)
+    || monthlyPlans.find(mp => mp.trackId === student?.trackId)
+    || monthlyPlans[0];
+
+  const currentPlan = monthlyPlans.find(p => p.id === (activeStudentPlan as any)?.monthlyPlanId) || monthlyPlans[0];
+
   // Specific student records
   const studentAtqini = studentAtqiniSubmissions.filter(a => a.studentId === student?.id);
   const studentChallenges = studentChallengeSubmissions.filter(c => c.studentId === student?.id);
   const studentExams = studentExamResults.filter(e => e.studentId === student?.id);
-  const studentExam = studentExams[studentExams.length - 1];
-  const studentExamDef = monthlyExams.find(ex => ex.id === studentExam?.examId) || monthlyExams[0];
+  const studentTrackId = student?.trackId || circle?.trackId;
+  const scopePlan =
+    selectedPortfolioScope !== 'active_current' && selectedPortfolioScope !== 'archived_previous'
+      ? monthlyPlans.find(p => p.id === selectedPortfolioScope)
+      : undefined;
+  const effectiveScopePlan = scopePlan || currentPlan;
+
+  const trackExams = studentExams.filter(result => {
+    const ex = monthlyExams.find(m => m.id === result.examId);
+    return !ex?.trackId || !studentTrackId || ex.trackId === studentTrackId;
+  });
+
+  const examMatchesPlan = (examId: string, plan?: typeof currentPlan) => {
+    if (!plan) return false;
+    const ex = monthlyExams.find(m => m.id === examId);
+    if (!ex) return false;
+    if (ex.monthlyPlanId === plan.id) return true;
+    const hijriHint = String(plan.hijriMonth || '').trim();
+    if (hijriHint && `${ex.title || ''} ${ex.examDateHijri || ''}`.includes(hijriHint)) return true;
+    return false;
+  };
+
+  const planMatchedExams = effectiveScopePlan
+    ? trackExams.filter(r => examMatchesPlan(r.examId, effectiveScopePlan))
+    : [];
+  const activeTrackExams = trackExams.filter(r => {
+    const ex = monthlyExams.find(m => m.id === r.examId);
+    return !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans);
+  });
+
+  const examCandidates = scopePlan
+    ? planMatchedExams
+    : planMatchedExams.length > 0
+      ? planMatchedExams
+      : activeTrackExams.length > 0
+        ? activeTrackExams
+        : trackExams.length > 0
+          ? trackExams
+          : studentExams;
+
+  const isConcreteExamResult = (r: typeof studentExams[number]) =>
+    (r.status === 'examined' || (!r.status && typeof r.score === 'number')) &&
+    typeof r.score === 'number' &&
+    Number.isFinite(r.score);
+
+  const studentExam = [...examCandidates].sort((a, b) => {
+    const gradedDiff = (isConcreteExamResult(b) ? 1 : 0) - (isConcreteExamResult(a) ? 1 : 0);
+    if (gradedDiff !== 0) return gradedDiff;
+    const aTime = Date.parse(a.evaluatedAt || '') || 0;
+    const bTime = Date.parse(b.evaluatedAt || '') || 0;
+    return bTime - aTime;
+  })[0];
+
+  const studentExamDef =
+    monthlyExams.find(ex => ex.id === studentExam?.examId) ||
+    monthlyExams.find(ex => (!ex.trackId || !studentTrackId || ex.trackId === studentTrackId) && examMatchesPlan(ex.id, effectiveScopePlan)) ||
+    monthlyExams.find(ex => (!ex.trackId || !studentTrackId || ex.trackId === studentTrackId) && !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)) ||
+    monthlyExams[0];
   const examMaxScore = studentExamDef?.maxScore || score?.examRawMax || 100;
 
   const effectiveExamStatus: ExamResultStatus | 'unrecorded' = !studentExam
@@ -112,8 +176,39 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     typeof studentExam.score === 'number' &&
     Number.isFinite(studentExam.score);
 
+  const examPercentage =
+    hasValidExamScore && examMaxScore > 0
+      ? Math.round((Math.min(examMaxScore, Math.max(0, studentExam!.score!)) / examMaxScore) * 100)
+      : null;
+
+  const examGradeBadge =
+    examPercentage === null
+      ? ''
+      : examPercentage >= 95
+        ? 'ممتاز مرتفع'
+        : examPercentage >= 90
+          ? 'ممتاز'
+          : examPercentage >= 85
+            ? 'جيد جداً مرتفع'
+            : examPercentage >= 80
+              ? 'جيد جداً'
+              : examPercentage >= 75
+                ? 'جيد مرتفع'
+                : examPercentage >= 70
+                  ? 'جيد'
+                  : examPercentage >= 60
+                    ? 'مقبول'
+                    : 'يحتاج لمتابعة';
+
+  const DEFAULT_TEACHER_NOTE =
+    'طالبة مجتهدة ومثابرة، أظهرت إتقاناً متميزاً في الحفظ والتجويد والمراجعة مع رفيقتها. نوصي بالاستمرار على هذا النهج الراسخ.';
+  const rawExamNotes = (studentExam?.notes || '').trim();
+  const customExamNotes = rawExamNotes === 'رصد معتمد من ملف الإنجاز' ? '' : rawExamNotes;
+  const customStudentNotes = (student?.notes || '').trim();
+  const resolvedTeacherNotes = customExamNotes || customStudentNotes || DEFAULT_TEACHER_NOTE;
+
   const examActualText = hasValidExamScore
-    ? `${studentExam!.score} درجة`
+    ? `${studentExam!.score} درجة (${examPercentage}%)`
     : effectiveExamStatus === 'absent_unexcused'
       ? 'غائبة بدون عذر (0 درجة)'
       : effectiveExamStatus === 'exempt'
@@ -145,14 +240,6 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const leader = users.find(u => u.role === 'leader');
   const teacherSig = teacher?.signatureUrl;
   const leaderSig = settings.leaderSignatureUrl || leader?.signatureUrl;
-
-  // Active student plan with reliable fallback
-  const activeStudentPlan = studentPlans.find(sp => sp.studentId === student?.id && sp.status === 'active')
-    || studentPlans.find(sp => sp.studentId === student?.id)
-    || monthlyPlans.find(mp => mp.trackId === student?.trackId)
-    || monthlyPlans[0];
-
-  const currentPlan = monthlyPlans.find(p => p.id === (activeStudentPlan as any)?.monthlyPlanId) || monthlyPlans[0];
 
   const isNewMemPlanEnabled = (activeStudentPlan as any)?.newMemorization
     ? (activeStudentPlan as any).newMemorization.enabled !== false
@@ -262,23 +349,23 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     actualPages: doneNewPages,
     revisionTargetPages: targetRevPages,
     revisionActualPages: doneRevPages,
-    notes: student?.notes || '',
+    notes: customExamNotes || customStudentNotes || '',
     examStatus: effectiveExamStatus === 'unrecorded' ? 'postponed' : effectiveExamStatus,
     examScore: hasValidExamScore ? studentExam!.score : effectiveExamStatus === 'absent_unexcused' ? 0 : null
   });
 
-  // Sync quick edit form when student changes
+  // Sync quick edit form when student or exam result changes
   useEffect(() => {
     setQuickEditForm({
       targetPages: targetNewPages,
       actualPages: doneNewPages,
       revisionTargetPages: targetRevPages,
       revisionActualPages: doneRevPages,
-      notes: student?.notes || '',
+      notes: customExamNotes || customStudentNotes || '',
       examStatus: effectiveExamStatus === 'unrecorded' ? 'postponed' : effectiveExamStatus,
       examScore: hasValidExamScore ? studentExam!.score : effectiveExamStatus === 'absent_unexcused' ? 0 : null
     });
-  }, [selectedStudentId, activeStudentPlan, score, studentExam, effectiveExamStatus, hasValidExamScore]);
+  }, [selectedStudentId, activeStudentPlan, score, studentExam, effectiveExamStatus, hasValidExamScore, customExamNotes, customStudentNotes]);
 
   // Preset theme color swatches for quick selection
   const presetPalettes = [
@@ -344,10 +431,10 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         await updateStudent(student.id, { notes: quickEditForm.notes });
       }
 
-      // 4. Update exam status & score accurately (never injecting a fallback default score)
+      // 4. Update exam status, score & synced teacher notes accurately
       await saveExamResult({
         studentId: student.id,
-        examId: studentExam?.examId || monthlyExams[0]?.id || 'exam-1',
+        examId: studentExam?.examId || studentExamDef?.id || monthlyExams[0]?.id || 'exam-1',
         status: quickEditForm.examStatus,
         score:
           quickEditForm.examStatus === 'postponed' || quickEditForm.examStatus === 'exempt'
@@ -357,7 +444,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
               : (quickEditForm.examScore !== null && !Number.isNaN(Number(quickEditForm.examScore))
                   ? Number(quickEditForm.examScore)
                   : null),
-        notes: studentExam?.notes || 'رصد معتمد من ملف الإنجاز'
+        notes: quickEditForm.notes
       });
 
       setShowQuickEditModal(false);
@@ -778,7 +865,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     <div class="remarks-box" style="background: #FCFAF8; padding: 12px 16px; border-radius: 12px; border: 1px solid #EFE8E2; margin-bottom: 14px;">
       <div style="font-size: 11px; font-weight: bold; color: #78716c; margin-bottom: 4px;">توصيات وملاحظات المعلمة والمشرفة:</div>
       <div style="font-size: 12.5px; font-style: italic; color: #44403c; line-height: 1.5;">
-        "${student.notes || 'طالبة متميزة أظهرت التزاماً راسخاً في الحفظ والتجويد والمراجعة الثنائية. نبارك لها هذا الرسوخ والإنجاز المبارك.'}"
+        "${resolvedTeacherNotes}"
       </div>
     </div>
 
@@ -1352,10 +1439,17 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap">
               {hasValidExamScore ? (
-                <div className="text-sm font-extrabold text-[#2D5A43]">
-                  {studentExam!.score} من {examMaxScore} درجة
+                <div className="flex items-center gap-2">
+                  <div className="text-sm font-extrabold text-[#2D5A43]">
+                    {studentExam!.score} من {examMaxScore} درجة
+                  </div>
+                  {examPercentage !== null && (
+                    <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 text-[#2D5A43] border border-emerald-200 text-[11px] font-extrabold">
+                      {examPercentage}% • {examGradeBadge}
+                    </span>
+                  )}
                 </div>
               ) : effectiveExamStatus === 'absent_unexcused' ? (
                 <span className="px-3 py-1 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-extrabold">
@@ -1379,7 +1473,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
           <div>
             <span className="font-bold text-stone-700 block mb-1">توصيات وملاحظات المعلمة والمشرفة:</span>
             <p className="text-stone-600 italic bg-white p-3 rounded-xl border border-stone-200 leading-relaxed">
-              "{student.notes || 'طالبة مجتهدة ومثابرة، أظهرت إتقاناً متميزاً في الحفظ والتجويد والمراجعة مع رفيقتها. نوصي بالاستمرار على هذا النهج الراسخ.'}"
+              "{resolvedTeacherNotes}"
             </p>
           </div>
         </div>
@@ -1898,6 +1992,14 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                       </tr>
                     </tbody>
                   </table>
+                </div>
+
+                {/* Teacher Remarks Box in Preview */}
+                <div className="bg-[#FCFAF8] p-3.5 rounded-xl border border-[#EFE8E2] text-xs">
+                  <span className="font-bold text-stone-700 block mb-1">توصيات وملاحظات المعلمة والمشرفة:</span>
+                  <p className="text-stone-600 italic leading-relaxed">
+                    "{resolvedTeacherNotes}"
+                  </p>
                 </div>
 
                 {/* Footer with Signatures and Seal */}

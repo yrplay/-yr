@@ -4,7 +4,7 @@ import {
   DailyRecord, AttendanceRecord, AtqiniAssignment, StudentAtqiniSubmission,
   Challenge, StudentChallengeSubmission, MonthlyExam, StudentExamResult,
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
-  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack
+  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isExamHistoricalOrArchived
 } from '../types';
 import initialData from '../data/initialData';
 import {
@@ -6151,7 +6151,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const atqiniItem = gradingConfig?.items.find(i => i.category === 'atqini');
     const atqiniMax = atqiniItem?.maxScore ?? 10;
-    const atqiniCompletedCount = sAtqini.filter(
+    const assignmentById = new Map<string, AtqiniAssignment>();
+    const excludedByAssignmentId = new Map<string, Set<string>>();
+    atqiniAssignmentList.forEach(assignment => {
+      assignmentById.set(assignment.id, assignment);
+      if (Array.isArray(assignment.excludedSessionDates) && assignment.excludedSessionDates.length > 0) {
+        excludedByAssignmentId.set(assignment.id, new Set(assignment.excludedSessionDates));
+      }
+    });
+    const activeSAtqini = sAtqini.filter(sub => {
+      const excludedSet = excludedByAssignmentId.get(sub.assignmentId);
+      if (!excludedSet || excludedSet.size === 0) return true;
+      const ass = assignmentById.get(sub.assignmentId);
+      const subDayKey =
+        (sub.hijriDate && String(sub.hijriDate).trim()) ||
+        (sub.submittedAt && /^\d{4}-\d{2}-\d{2}/.test(sub.submittedAt) ? sub.submittedAt.slice(0, 10) : '') ||
+        ass?.publishedDate ||
+        '';
+      return !subDayKey || !excludedSet.has(subDayKey);
+    });
+    const atqiniCompletedCount = activeSAtqini.filter(
       a =>
         a.status === 'completed' ||
         a.isCompletedCorrectly ||
@@ -6160,13 +6179,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         (typeof a.score === 'number' && a.score > 0)
     ).length;
     const assignmentMaxById = new Map(atqiniAssignmentList.map(assignment => [assignment.id, assignment.maxScore ?? 10]));
-    const atqiniRatioSum = sAtqini.reduce((sum, submission) => {
+    const atqiniRatioSum = activeSAtqini.reduce((sum, submission) => {
       const maxScore = assignmentMaxById.get(submission.assignmentId) ?? 10;
       const score = Math.min(maxScore, Math.max(0, submission.score || 0));
       return sum + (maxScore > 0 ? score / maxScore : 0);
     }, 0);
-    const hasAtqiniData = sAtqini.length > 0;
-    const atqiniScore = hasAtqiniData ? (atqiniRatioSum / sAtqini.length) * atqiniMax : 0;
+    const hasAtqiniData = activeSAtqini.length > 0;
+    const atqiniScore = hasAtqiniData ? (atqiniRatioSum / activeSAtqini.length) * atqiniMax : 0;
 
     const challengeItem = gradingConfig?.items.find(i => i.category === 'thursday_challenge');
     const challengesMax = challengeItem?.maxScore ?? 10;
@@ -6419,10 +6438,31 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const gConfig = gradingByTrack.get(trackId) || fallbackGrading;
       const studentPlan = plansByStudent.get(st.id);
       const allResults = resultsByStudent.get(st.id) || [];
+      const trackResults = allResults.filter(result => {
+        const ex = examById.get(result.examId);
+        return !ex?.trackId || ex.trackId === trackId;
+      });
       const planResults = studentPlan?.status === 'active'
-        ? allResults.filter(result => examById.get(result.examId)?.monthlyPlanId === studentPlan.monthlyPlanId)
-        : allResults;
-      const latestResult = [...planResults].sort((a, b) => {
+        ? trackResults.filter(result => examById.get(result.examId)?.monthlyPlanId === studentPlan.monthlyPlanId)
+        : [];
+      const activeTrackResults = trackResults.filter(result => {
+        const ex = examById.get(result.examId);
+        return !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans);
+      });
+      const candidateResults = planResults.length > 0
+        ? planResults
+        : activeTrackResults.length > 0
+          ? activeTrackResults
+          : trackResults.length > 0
+            ? trackResults
+            : allResults;
+      const isGradedResult = (r: StudentExamResult) =>
+        (r.status === 'examined' || (!r.status && typeof r.score === 'number')) &&
+        typeof r.score === 'number' &&
+        Number.isFinite(r.score);
+      const latestResult = [...candidateResults].sort((a, b) => {
+        const gradedDiff = (isGradedResult(b) ? 1 : 0) - (isGradedResult(a) ? 1 : 0);
+        if (gradedDiff !== 0) return gradedDiff;
         const aTime = Date.parse(a.evaluatedAt || '') || 0;
         const bTime = Date.parse(b.evaluatedAt || '') || 0;
         return bTime - aTime;
@@ -6461,7 +6501,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     return scoresMap;
-  }, [students, circles, tracks, attendanceRecords, dailyRecords, studentPlans, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults, monthlyExams, atqiniAssignments, gradingConfigs, selectedDate]);
+  }, [students, circles, tracks, attendanceRecords, dailyRecords, studentPlans, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults, monthlyExams, monthlyPlans, atqiniAssignments, gradingConfigs, selectedDate]);
 
   const getStudentScoreSummary = (studentId: string): StudentScoreSummary => {
     return allStudentScores[studentId] || {
