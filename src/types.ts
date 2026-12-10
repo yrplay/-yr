@@ -274,6 +274,21 @@ export interface Circle {
   endTime: string;
   earlyPrepCutoffTime: string;
   isArchived: boolean;
+  archivedAt?: string;
+  archivedCycleLabel?: string;
+  archivedCascadeMeta?: {
+    hijriMonthName?: string;
+    hijriYear?: string;
+    cycleLabel?: string;
+    planIds?: string[];
+    examIds?: string[];
+    atqiniIds?: string[];
+    challengeIds?: string[];
+    dailyRecordIds?: string[];
+    attendanceRecordIds?: string[];
+    studentIds?: string[];
+    archivedAt?: string;
+  };
   createdAt: string;
   updatedAt?: string;
 }
@@ -332,6 +347,7 @@ export interface MonthlyPlan {
   id: string;
   title: string;
   trackId: string;
+  circleId?: string;
   hijriMonth: string;
   hijriYear: string;
   startDateHijri: string;
@@ -345,6 +361,10 @@ export interface MonthlyPlan {
   thursdayChallengeEnabled?: boolean;
   status: 'active' | 'archived';
   isArchived?: boolean;
+  archivedManually?: boolean;
+  archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -373,58 +393,19 @@ export const isStudentEffectivelyArchived = (
 
 export const isPlanHistoricalOrArchived = (
   plan: MonthlyPlan | null | undefined,
-  allPlans: MonthlyPlan[] = []
+  _allPlans: MonthlyPlan[] = []
 ): boolean => {
   if (!plan) return false;
-  if (plan.status === 'archived' || Boolean(plan.isArchived)) return true;
-  const sameTrackPlans = allPlans.filter(p => !plan.trackId || !p.trackId || p.trackId === plan.trackId);
-  if (sameTrackPlans.length <= 1) return false;
-  const thisText = `${plan.title || ''} ${plan.hijriMonth || ''}`;
-  const thisTime = Date.parse(plan.createdAt || '') || 0;
-  return sameTrackPlans.some(other => {
-    if (other.id === plan.id) return false;
-    if (other.status === 'archived' || Boolean(other.isArchived)) return false;
-    const otherText = `${other.title || ''} ${other.hijriMonth || ''}`;
-    if (
-      (thisText.includes('جمادى الأولى') || thisText.includes('ربيع الآخر')) &&
-      !thisText.includes('جمادى الآخرة') &&
-      (otherText.includes('جمادى الآخرة') || otherText.includes('رجب') || otherText.includes('شعبان') || otherText.includes('رمضان'))
-    ) {
-      return true;
-    }
-    const otherTime = Date.parse(other.createdAt || '') || 0;
-    return otherTime > thisTime && plan.id === 'mp-1';
-  });
+  return plan.status === 'archived' || Boolean(plan.isArchived);
 };
 
 export const isExamHistoricalOrArchived = (
   exam: MonthlyExam | null | undefined,
-  allExams: MonthlyExam[] = [],
-  allPlans: MonthlyPlan[] = []
+  _allExams: MonthlyExam[] = [],
+  _allPlans: MonthlyPlan[] = []
 ): boolean => {
   if (!exam) return false;
-  if (Boolean(exam.isArchived)) return true;
-  if (exam.monthlyPlanId && allPlans.length > 0) {
-    const linkedPlan = allPlans.find(p => p.id === exam.monthlyPlanId);
-    if (linkedPlan && isPlanHistoricalOrArchived(linkedPlan, allPlans)) {
-      return true;
-    }
-  }
-  const sameTrackExams = allExams.filter(e => !exam.trackId || !e.trackId || e.trackId === exam.trackId);
-  if (sameTrackExams.length <= 1) return false;
-  const thisText = `${exam.title || ''} ${exam.examDateHijri || ''}`;
-  return sameTrackExams.some(other => {
-    if (other.id === exam.id || Boolean(other.isArchived)) return false;
-    const otherText = `${other.title || ''} ${other.examDateHijri || ''}`;
-    if (
-      (thisText.includes('جمادى الأولى') || thisText.includes('ربيع الآخر')) &&
-      !thisText.includes('جمادى الآخرة') &&
-      (otherText.includes('جمادى الآخرة') || otherText.includes('رجب') || otherText.includes('شعبان') || otherText.includes('رمضان'))
-    ) {
-      return true;
-    }
-    return false;
-  });
+  return Boolean(exam.isArchived);
 };
 
 export const deduplicateStudentsByName = <T extends Pick<Student, 'id' | 'name' | 'createdAt' | 'updatedAt' | 'status' | 'archived'>>(
@@ -559,6 +540,11 @@ export interface DailyRecord {
   status: 'completed' | 'absent' | 'excused' | 'pending' | 'partial' | 'incomplete' | 'unrecorded';
   signatureUrl?: string; // التوقيع اليدوي للمعلمة
   notes?: string;
+  isArchived?: boolean;
+  isLocked?: boolean;
+  archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   recordedBy: string;
   recordedAt: string;
 }
@@ -575,6 +561,11 @@ export interface AttendanceRecord {
   isManuallyCleared?: boolean;
   weeklyStarOverride?: boolean;
   reason?: string;
+  isArchived?: boolean;
+  isLocked?: boolean;
+  archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   recordedBy: string;
   recordedAt: string;
 }
@@ -585,6 +576,7 @@ export type AtqiniRating = 'ممتاز' | 'جيد جداً' | 'جيد' | 'يحت
 export interface AtqiniAssignment {
   id: string;
   trackId: string;
+  circleId?: string;
   title: string;
   tajweedRule: string;
   description: string;
@@ -602,6 +594,8 @@ export interface AtqiniAssignment {
   archived?: boolean;
   isArchived?: boolean;
   archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -664,6 +658,8 @@ export interface Challenge {
   status: 'active' | 'completed' | 'archived';
   isArchived?: boolean;
   archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -700,6 +696,10 @@ export interface MonthlyExam {
   maxScore: number;
   notes?: string;
   isArchived?: boolean;
+  archivedManually?: boolean;
+  archivedAt?: string;
+  archivedByCircleId?: string;
+  archivedCycleLabel?: string;
   createdAt: string;
   updatedAt?: string;
 }

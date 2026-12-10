@@ -3,7 +3,7 @@ import {
   BookOpen, Calendar, Clock, CheckCircle2, AlertCircle, 
   Search, Award, Edit3, X, Check, Sparkles, Plus, Minus,
   RotateCcw, Bookmark, ChevronLeft, Layers, Trash2, FileText, User,
-  Zap, Trophy, ScrollText, XCircle, Unlock, Star, Settings, ClipboardCheck, AlertTriangle
+  Zap, Trophy, ScrollText, XCircle, Unlock, Lock, Star, Settings, ClipboardCheck, AlertTriangle
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { QURAN_SURAHS, SurahInfo } from '../data/quranData';
@@ -597,6 +597,10 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     const existing: any = customRecord || (dailyRecords || []).find(
       r => r.studentId === studentId && r.date === targetDate
     );
+    if (existing?.isLocked && existing?.isArchived) {
+      showToast?.('هذا السجل مؤرشف ومقفل ضمن إغلاق الشهر الهجري للحلقة — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
 
     const targetStudentObjForAtq = students.find(s => s.id === studentId);
     const { ass: targetAtqAss, maxScore: atqMaxScore } = getScheduledAtqiniInfo(targetStudentObjForAtq, targetDate);
@@ -1034,6 +1038,10 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     const existingAtt = (attendanceRecords || []).find(
       a => a.studentId === student.id && a.date === selectedDate
     );
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast?.('سجل هذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const nextEarly = !existingAtt?.earlyPrepCardSent;
 
     await saveAttendance({
@@ -1052,6 +1060,10 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     const existingAtt = (attendanceRecords || []).find(
       a => a.studentId === student.id && a.date === selectedDate
     );
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast?.('سجل هذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const nextCard = !existingAtt?.achievementCardSent;
 
     await saveAttendance({
@@ -1076,6 +1088,10 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     const existingAtt = (attendanceRecords || []).find(
       a => a.studentId === student.id && a.date === selectedDate
     );
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast?.('سجل هذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const isCurrentlyPresent = existingAtt?.status === 'present';
 
     await saveAttendance({
@@ -1116,6 +1132,10 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     const existingAtt = (attendanceRecords || []).find(
       a => a.studentId === student.id && a.date === selectedDate
     );
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast?.('سجل هذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const isCurrentlyMissed = existingAtt?.status === 'absent_unexcused' && !existingAtt?.isManuallyCleared;
 
     await saveAttendance({
@@ -1269,6 +1289,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
             const isMissedCard = attRecord?.status === 'absent_unexcused' && !attRecord?.isManuallyCleared;
             const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(st.id) : 0;
             const isPresent = attRecord?.status === 'present' || !!record;
+            const isRecordLocked = Boolean((record?.isLocked && record?.isArchived) || (attRecord?.isLocked && attRecord?.isArchived));
 
             return (
               <div 
@@ -1315,6 +1336,15 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                         <span className="px-2 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3 text-theme-primary" />
                           <span>فقدت بطاقتين بدون عذر ({missedCardsCount})</span>
+                        </span>
+                      )}
+                      {isRecordLocked && (
+                        <span
+                          title={record?.archivedCycleLabel || attRecord?.archivedCycleLabel || 'سجل شهر مؤرشف ومقفل'}
+                          className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Lock className="w-3 h-3 text-[#9A5643]" />
+                          <span>سجل مقفل (مؤرشف)</span>
                         </span>
                       )}
                     </div>
@@ -1511,7 +1541,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       );
                     })()}
 
-                    {(isSaqaaMode ? (isCircleWeeklyExamDay || !isSelectedDateFriday || !!record) : (!isSelectedDateThursday || !!record)) && (
+                    {!isRecordLocked && (isSaqaaMode ? (isCircleWeeklyExamDay || !isSelectedDateFriday || !!record) : (!isSelectedDateThursday || !!record)) && (
                       <button
                         type="button"
                         onClick={() => handleOpenModal(st.id)}
@@ -1539,7 +1569,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       </button>
                     )}
 
-                    {record && (
+                    {record && !isRecordLocked && (
                       <button
                         type="button"
                         onClick={() => setRecordToDelete(record)}

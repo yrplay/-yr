@@ -159,8 +159,24 @@ export const MonthlyPlansView: React.FC = () => {
     return monthlyPlans.filter(p => p.trackId === selectedTrackId);
   }, [monthlyPlans, selectedTrackId]);
 
-  const [selectedPlanId, setSelectedPlanId] = useState<string>(availablePlans[0]?.id || monthlyPlans[0]?.id || 'mp-1');
-  const currentPlan = availablePlans.find(p => p.id === selectedPlanId) || availablePlans[0] || null;
+  const activePlansList = useMemo(
+    () => availablePlans.filter(p => !isPlanHistoricalOrArchived(p, availablePlans)),
+    [availablePlans]
+  );
+  const archivedPlansList = useMemo(
+    () => availablePlans.filter(p => isPlanHistoricalOrArchived(p, availablePlans)),
+    [availablePlans]
+  );
+  const [planTab, setPlanTab] = useState<'active' | 'archived'>('active');
+  const displayedPlans = useMemo(
+    () => (planTab === 'archived' ? archivedPlansList : activePlansList),
+    [planTab, archivedPlansList, activePlansList]
+  );
+
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(
+    activePlansList[0]?.id || availablePlans[0]?.id || monthlyPlans[0]?.id || 'mp-1'
+  );
+  const currentPlan = displayedPlans.find(p => p.id === selectedPlanId) || displayedPlans[0] || null;
   const isCurrentPlanHistorical = useMemo(
     () => (currentPlan ? isPlanHistoricalOrArchived(currentPlan, availablePlans) : false),
     [currentPlan, availablePlans]
@@ -194,11 +210,10 @@ export const MonthlyPlansView: React.FC = () => {
   const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState(false);
 
   React.useEffect(() => {
-    if (availablePlans.length > 0 && !availablePlans.some(p => p.id === selectedPlanId)) {
-      const activePlan = availablePlans.find(p => !isPlanHistoricalOrArchived(p, availablePlans));
-      setSelectedPlanId((activePlan || availablePlans[0]).id);
+    if (displayedPlans.length > 0 && !displayedPlans.some(p => p.id === selectedPlanId)) {
+      setSelectedPlanId(displayedPlans[0].id);
     }
-  }, [availablePlans, selectedPlanId]);
+  }, [displayedPlans, selectedPlanId]);
 
   React.useEffect(() => {
     if (availableStudents.length > 0 && !availableStudents.some(s => s.id === selectedStudentId)) {
@@ -1376,6 +1391,51 @@ export const MonthlyPlansView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-nowrap self-start sm:self-auto shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white border border-stone-200 shadow-2xs shrink-0">
+            <button
+              type="button"
+              onClick={() => setPlanTab('active')}
+              title="الخطط النشطة"
+              aria-label="الخطط النشطة"
+              className={`h-9 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0 ${
+                planTab === 'active'
+                  ? 'bg-theme-primary text-white shadow-2xs'
+                  : 'bg-white text-stone-600 hover:bg-stone-50 hover:text-theme-primary'
+              }`}
+            >
+              <CheckCircle2 className={`w-4 h-4 shrink-0 ${planTab === 'active' ? 'text-white' : 'text-theme-primary'}`} />
+              <span className="hidden sm:inline">النشطة</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                planTab === 'active'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-stone-100 text-stone-600'
+              }`}>
+                {activePlansList.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlanTab('archived')}
+              title="المؤرشفة"
+              aria-label="المؤرشفة"
+              className={`h-9 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0 ${
+                planTab === 'archived'
+                  ? 'bg-theme-primary text-white shadow-2xs'
+                  : 'bg-white text-stone-600 hover:bg-stone-50 hover:text-theme-primary'
+              }`}
+            >
+              <Archive className={`w-4 h-4 shrink-0 ${planTab === 'archived' ? 'text-white' : 'text-theme-primary'}`} />
+              <span className="hidden sm:inline">المؤرشفة</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                planTab === 'archived'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-stone-100 text-stone-600'
+              }`}>
+                {archivedPlansList.length}
+              </span>
+            </button>
+          </div>
+
           <button
             type="button"
             disabled={!currentPlan}
@@ -1400,24 +1460,28 @@ export const MonthlyPlansView: React.FC = () => {
 
       {/* Monthly Plan Selection Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {availablePlans.length === 0 ? (
+        {displayedPlans.length === 0 ? (
           <div className="w-full bg-white p-6 rounded-3xl border border-dashed border-[#E2D5CC] text-center space-y-2">
             <p className="text-xs sm:text-sm font-bold text-stone-700">
-              {isSaqaaMode
-                ? 'لا توجد خطط مضافة حالياً لمسار «سقاء الغيم»'
-                : 'لا توجد خطط شهرية لهذا المسار بعد'}
+              {planTab === 'archived'
+                ? 'لا توجد خطط شهرية مؤرشفة في هذا المسار حالياً'
+                : isSaqaaMode
+                ? 'لا توجد خطط نشطة مضافة حالياً لمسار «سقاء الغيم»'
+                : 'لا توجد خطط شهرية نشطة لهذا المسار بعد'}
             </p>
-            <button
-              type="button"
-              onClick={() => handleOpenPlanModal()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white rounded-xl text-xs font-bold transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إنشاء خطة جديدة</span>
-            </button>
+            {planTab === 'active' && (
+              <button
+                type="button"
+                onClick={() => handleOpenPlanModal()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إنشاء خطة جديدة</span>
+              </button>
+            )}
           </div>
         ) : (
-          availablePlans.map(plan => (
+          displayedPlans.map(plan => (
             <button
               key={plan.id}
               type="button"
@@ -1428,7 +1492,11 @@ export const MonthlyPlansView: React.FC = () => {
                   : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
               }`}
             >
-              <CalendarRange className={`w-4 h-4 ${selectedPlanId === plan.id ? 'text-white' : 'text-[#9A5643]'}`} />
+              {isPlanHistoricalOrArchived(plan, availablePlans) ? (
+                <Archive className={`w-4 h-4 ${selectedPlanId === plan.id ? 'text-white' : 'text-[#9A5643]'}`} />
+              ) : (
+                <CalendarRange className={`w-4 h-4 ${selectedPlanId === plan.id ? 'text-white' : 'text-[#9A5643]'}`} />
+              )}
               <span>{plan.title}</span>
               <span className={`text-[10px] px-2 py-0.5 rounded-full ${
                 selectedPlanId === plan.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'

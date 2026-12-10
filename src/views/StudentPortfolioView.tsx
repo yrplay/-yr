@@ -864,7 +864,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
 
     <div class="remarks-box" style="background: #FCFAF8; padding: 12px 16px; border-radius: 12px; border: 1px solid #EFE8E2; margin-bottom: 14px;">
       <div style="font-size: 11px; font-weight: bold; color: #78716c; margin-bottom: 4px;">توصيات وملاحظات المعلمة والمشرفة:</div>
-      <div style="font-size: 12.5px; font-style: italic; color: #44403c; line-height: 1.5;">
+      <div style="font-size: 12.5px; font-style: normal; color: #44403c; line-height: 1.5;">
         "${resolvedTeacherNotes}"
       </div>
     </div>
@@ -1472,7 +1472,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
 
           <div>
             <span className="font-bold text-stone-700 block mb-1">توصيات وملاحظات المعلمة والمشرفة:</span>
-            <p className="text-stone-600 italic bg-white p-3 rounded-xl border border-stone-200 leading-relaxed">
+            <p className="text-stone-600 not-italic bg-white p-3 rounded-xl border border-stone-200 leading-relaxed">
               "{resolvedTeacherNotes}"
             </p>
           </div>
@@ -1997,7 +1997,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                 {/* Teacher Remarks Box in Preview */}
                 <div className="bg-[#FCFAF8] p-3.5 rounded-xl border border-[#EFE8E2] text-xs">
                   <span className="font-bold text-stone-700 block mb-1">توصيات وملاحظات المعلمة والمشرفة:</span>
-                  <p className="text-stone-600 italic leading-relaxed">
+                  <p className="text-stone-600 not-italic leading-relaxed">
                     "{resolvedTeacherNotes}"
                   </p>
                 </div>

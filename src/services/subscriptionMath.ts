@@ -168,7 +168,7 @@ export const resolveTrackSubscriptionFee = (
   };
 };
 
-const HIJRI_MONTH_VARIANTS: Array<{ index: number; canonical: string; patterns: string[] }> = [
+export const HIJRI_MONTH_VARIANTS: Array<{ index: number; canonical: string; patterns: string[] }> = [
   { index: 1, canonical: 'محرم', patterns: ['المحرم', 'محرم'] },
   { index: 2, canonical: 'صفر', patterns: ['صفر'] },
   { index: 3, canonical: 'ربيع الأول', patterns: ['ربيع الأول', 'ربيع الاول'] },

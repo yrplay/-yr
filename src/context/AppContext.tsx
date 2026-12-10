@@ -35,6 +35,10 @@ import {
   resolveTrackSubscriptionFee
 } from '../services/subscriptionMath';
 import {
+  CascadeArchiveCircleOptions,
+  computeCircleCascadeTargets
+} from '../services/circleCascadeArchive';
+import {
   resolveUserWelcomeConfig,
   writeLocalWelcomeMessages,
   readLocalWelcomeMessages,
@@ -171,6 +175,8 @@ interface AppContextType {
   updateCircle: (id: string, circle: Partial<Circle>) => Promise<void>;
   archiveCircle: (id: string) => Promise<void>;
   restoreCircle: (id: string) => Promise<void>;
+  cascadeArchiveCircle: (id: string, options: CascadeArchiveCircleOptions) => Promise<void>;
+  cascadeRestoreCircle: (id: string, options?: { restoreLinked?: boolean }) => Promise<void>;
   deleteCircle: (id: string) => Promise<void>;
   
   createStudent: (student: Partial<Student>) => Promise<Student>;
@@ -604,7 +610,80 @@ const ensureDefaultTrackIntegrity = (data: any) => {
     data.atqiniAssignments = atqList;
   }
   if (Array.isArray(data.monthlyExams)) {
-    data.monthlyExams = data.monthlyExams.map((e: any) => ({ ...e, trackId: e.trackId || 't-1' }));
+    const deletedExamIds = new Set<string>(
+      Array.isArray(data._deletedEntities?.monthlyExams) ? data._deletedEntities.monthlyExams.map(String) : []
+    );
+    const circlesById = new Map<string, any>();
+    if (Array.isArray(data.circles)) {
+      data.circles.forEach((c: any) => {
+        if (c && c.id) circlesById.set(String(c.id), c);
+      });
+    }
+    const normalizeExamArchiveFields = (e: any) => {
+      const base = { ...e, trackId: e.trackId || 't-1' };
+      if (!base.isArchived) {
+        delete base.archivedAt;
+        delete base.archivedByCircleId;
+        delete base.archivedCycleLabel;
+        return base;
+      }
+      const examText = `${base.title || ''} ${base.examDateHijri || ''}`;
+      const isJumadaAkhirah = /جماد[ىي]\s*[اآأ]?ل?[اآأ]خر[ةه]/.test(examText);
+      const linkedCircle = base.archivedByCircleId
+        ? circlesById.get(String(base.archivedByCircleId))
+        : base.circleId
+          ? circlesById.get(String(base.circleId))
+          : undefined;
+      const isLinkedCircleArchived = Boolean(linkedCircle && (linkedCircle.isArchived || linkedCircle.status === 'archived'));
+      const shouldAutoRestore =
+        !base.archivedManually &&
+        (
+          (Boolean(base.archivedByCircleId) && !isLinkedCircleArchived) ||
+          (!base.archivedByCircleId && isJumadaAkhirah)
+        );
+      if (shouldAutoRestore) {
+        const restored = { ...base, isArchived: false, archivedManually: false };
+        delete restored.archivedAt;
+        delete restored.archivedByCircleId;
+        delete restored.archivedCycleLabel;
+        return restored;
+      }
+      return base;
+    };
+    let examsList = data.monthlyExams
+      .filter((e: any) => e && !deletedExamIds.has(String(e.id)))
+      .map(normalizeExamArchiveFields);
+    try {
+      if (typeof window !== 'undefined') {
+        const localExRaw = localStorage.getItem('ghaith_monthly_exams_local_v1');
+        if (localExRaw) {
+          const localEx: any[] = JSON.parse(localExRaw);
+          if (Array.isArray(localEx) && localEx.length > 0) {
+            const byId = new Map<string, any>();
+            examsList.forEach((e: any) => {
+              if (e && e.id) byId.set(String(e.id), e);
+            });
+            localEx.forEach((loc: any) => {
+              if (!loc || !loc.id || deletedExamIds.has(String(loc.id))) return;
+              const existing = byId.get(String(loc.id));
+              if (!existing) {
+                byId.set(String(loc.id), normalizeExamArchiveFields(loc));
+              } else {
+                const locTime = Date.parse(loc.updatedAt || loc.createdAt || '') || 0;
+                const exTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+                if (locTime >= exTime) {
+                  byId.set(String(loc.id), normalizeExamArchiveFields({ ...existing, ...loc }));
+                }
+              }
+            });
+            examsList = Array.from(byId.values());
+          }
+        }
+      }
+    } catch {
+      // ignore storage read errors
+    }
+    data.monthlyExams = examsList;
   }
 
   // 6. Merge local attendance, daily records, and challenge submissions from localStorage and deduplicate by composite keys
@@ -1376,6 +1455,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     },
     auditLogs: sanitizeAndSortAuditLogs(initialCached?.auditLogs || initialData.auditLogs || [])
   });
+  const restoredLegacyExamsSyncedRef = useRef(false);
 
   const appendAuditEntry = (
     actionType: 'create' | 'update' | 'grade' | 'archive' | 'delete' | 'login',
@@ -1533,6 +1613,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const cleanLoc = stripUndef(loc);
         const cleanInc = stripUndef(inc);
         const base = locTime >= incTime ? { ...cleanInc, ...cleanLoc } : { ...cleanLoc, ...cleanInc };
+        if (base.isArchived === false) {
+          delete (base as any).archivedAt;
+          delete (base as any).archivedByCircleId;
+          delete (base as any).archivedCycleLabel;
+        }
         if (locTime >= incTime && Array.isArray((loc as any).tasks)) {
           (base as any).tasks = (loc as any).tasks;
         } else if (incTime > locTime && Array.isArray((inc as any).tasks)) {
@@ -2184,7 +2269,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // Re-apply local storage overrides and persist the unified state to STORAGE_KEY and entity caches
+    const rawCloudExamArchivedIds = new Set<string>(
+      Array.isArray(incomingData?.monthlyExams)
+        ? incomingData.monthlyExams.filter((e: any) => e && e.isArchived === true).map((e: any) => String(e.id))
+        : []
+    );
     masterStateRef.current = ensureDefaultTrackIntegrity(masterStateRef.current);
+    if (Array.isArray(masterStateRef.current.monthlyExams)) {
+      setMonthlyExams(masterStateRef.current.monthlyExams);
+    }
     try {
       if (typeof window !== 'undefined') {
         const safeCacheWrite = (k: string, v: any) => {
@@ -2196,6 +2289,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         safeCacheWrite('ghaith_circles_local_v1', masterStateRef.current.circles);
         safeCacheWrite('ghaith_tracks_local_v1', masterStateRef.current.tracks);
         safeCacheWrite('ghaith_challenges_local_v1', masterStateRef.current.challenges);
+        safeCacheWrite('ghaith_monthly_plans_local_v1', masterStateRef.current.monthlyPlans);
+        safeCacheWrite('ghaith_monthly_exams_local_v1', masterStateRef.current.monthlyExams);
         safeCacheWrite(STUDENTS_LOCAL_KEY, masterStateRef.current.students);
         safeCacheWrite('ghaith_attendance_local_v1', masterStateRef.current.attendanceRecords);
         safeCacheWrite('ghaith_daily_records_local_v1', masterStateRef.current.dailyRecords);
@@ -2212,6 +2307,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {}
       }
     } catch {}
+
+    // If cloud snapshot had an un-manually-archived exam (e.g. Jumada al-Akhirah) that was auto-restored, sync clean state back once
+    if (isFromCloud && !restoredLegacyExamsSyncedRef.current && Array.isArray(masterStateRef.current.monthlyExams)) {
+      const hasAutoRestoredCloudExam = masterStateRef.current.monthlyExams.some(
+        (ex: any) => ex && !ex.isArchived && rawCloudExamArchivedIds.has(String(ex.id))
+      );
+      if (hasAutoRestoredCloudExam) {
+        restoredLegacyExamsSyncedRef.current = true;
+        const nowIso = new Date().toISOString();
+        const touchedExams = masterStateRef.current.monthlyExams.map((ex: any) =>
+          ex && !ex.isArchived && rawCloudExamArchivedIds.has(String(ex.id))
+            ? { ...ex, updatedAt: nowIso }
+            : ex
+        );
+        masterStateRef.current.monthlyExams = touchedExams;
+        setMonthlyExams(touchedExams);
+        setTimeout(() => {
+          void persistState({ monthlyExams: touchedExams, _immediateSync: true });
+        }, 0);
+      }
+    }
 
     setLastSynced(new Date());
     if (isFromCloud && typeof window !== 'undefined') {
@@ -2393,6 +2509,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         safeSetItem('ghaith_tracks_local_v1', masterStateRef.current.tracks);
         safeSetItem('ghaith_staff_users', masterStateRef.current.users);
         safeSetItem('ghaith_challenges_local_v1', masterStateRef.current.challenges);
+        safeSetItem('ghaith_monthly_plans_local_v1', masterStateRef.current.monthlyPlans);
+        safeSetItem('ghaith_monthly_exams_local_v1', masterStateRef.current.monthlyExams);
         safeSetItem(STUDENTS_LOCAL_KEY, masterStateRef.current.students);
         safeSetItem('ghaith_attendance_local_v1', masterStateRef.current.attendanceRecords);
         safeSetItem('ghaith_daily_records_local_v1', masterStateRef.current.dailyRecords);
@@ -3202,41 +3320,486 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     showToast('تمت أرشفة الحلقة ونقل طالباتها تلقائياً إلى قسم الطالبات المؤرشفات');
   };
 
-  const restoreCircle = async (id: string) => {
+  const cascadeArchiveCircle = async (id: string, options: CascadeArchiveCircleOptions) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
     const nowIso = new Date().toISOString();
-    const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
-    const existingCircle = currentCircles.find((c: Circle) => c.id === id);
-    const next = currentCircles.map((c: Circle) => c.id === id ? { ...c, isArchived: false, updatedAt: nowIso } : c);
-    masterStateRef.current.circles = next;
-    setCircles(next);
+    const cascadeAll = options.cascadeAll !== false;
 
-    // Restore students belonging to this circle
-    const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
-    const nextStudents = currentStudents.map((s: Student) =>
-      s.circleId === id
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const existingCircle = currentCircles.find(c => c.id === id);
+    if (!existingCircle) return;
+
+    const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length ? masterStateRef.current.monthlyPlans : monthlyPlans;
+    const currentExams: MonthlyExam[] = masterStateRef.current.monthlyExams?.length ? masterStateRef.current.monthlyExams : monthlyExams;
+    const currentAtqini: AtqiniAssignment[] = masterStateRef.current.atqiniAssignments?.length ? masterStateRef.current.atqiniAssignments : atqiniAssignments;
+    const currentChallenges: Challenge[] = masterStateRef.current.challenges?.length ? masterStateRef.current.challenges : challenges;
+    const currentDaily: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
+      masterStateRef.current.dailyRecords || dailyRecords || []
+    );
+    const currentAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
+    );
+
+    const targets = computeCircleCascadeTargets(existingCircle, options, {
+      students: currentStudents,
+      monthlyPlans: currentPlans,
+      monthlyExams: currentExams,
+      atqiniAssignments: currentAtqini,
+      challenges: currentChallenges,
+      dailyRecords: currentDaily,
+      attendanceRecords: currentAtt
+    });
+
+    const studentIdsToArchive = new Set(targets.studentsToArchive.map(s => s.id));
+    const planIdsToArchive = new Set(cascadeAll ? targets.plansToArchive.map(p => p.id) : []);
+    const examIdsToArchive = new Set(cascadeAll ? targets.examsToArchive.map(e => e.id) : []);
+    const atqiniIdsToArchive = new Set(cascadeAll ? targets.atqiniToArchive.map(a => a.id) : []);
+    const challengeIdsToArchive = new Set(cascadeAll ? targets.challengesToArchive.map(ch => ch.id) : []);
+    const dailyIdsToLock = new Set(cascadeAll ? targets.dailyRecordsToLock.map(r => r.id) : []);
+    const attIdsToLock = new Set(cascadeAll ? targets.attendanceRecordsToLock.map(a => a.id) : []);
+
+    const nextCircles = currentCircles.map(c =>
+      c.id === id
+        ? {
+            ...c,
+            isArchived: true,
+            archivedAt: nowIso,
+            archivedCycleLabel: targets.cycleLabel,
+            archivedCascadeMeta: {
+              hijriMonthName: targets.canonicalMonthName,
+              hijriYear: String(targets.yearNum),
+              cycleLabel: targets.cycleLabel,
+              studentIds: Array.from(studentIdsToArchive),
+              planIds: Array.from(planIdsToArchive),
+              examIds: Array.from(examIdsToArchive),
+              atqiniIds: Array.from(atqiniIdsToArchive),
+              challengeIds: Array.from(challengeIdsToArchive),
+              dailyRecordIds: Array.from(dailyIdsToLock),
+              attendanceRecordIds: Array.from(attIdsToLock),
+              archivedAt: nowIso
+            },
+            updatedAt: nowIso
+          }
+        : c
+    );
+
+    const nextStudents = currentStudents.map(s =>
+      s.circleId === id && (studentIdsToArchive.has(s.id) || (s.status !== 'archived' && !s.archived))
         ? {
             ...s,
-            status: 'active' as const,
-            archived: false,
-            archivedAt: undefined,
-            archivedReason: undefined,
+            status: 'archived' as const,
+            archived: true,
+            archivedAt: s.archivedAt || nowIso,
+            archivedReason: s.archivedReason || `أرشفة حلقة (${existingCircle.name}) — ${targets.cycleLabel}`,
             updatedAt: nowIso
           }
         : s
     );
+
+    const nextPlans = cascadeAll
+      ? currentPlans.map(p =>
+          planIdsToArchive.has(p.id)
+            ? {
+                ...p,
+                status: 'archived' as const,
+                isArchived: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel,
+                updatedAt: nowIso
+              }
+            : p
+        )
+      : currentPlans;
+
+    const nextExams = cascadeAll
+      ? currentExams.map(ex =>
+          examIdsToArchive.has(ex.id)
+            ? {
+                ...ex,
+                isArchived: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel,
+                updatedAt: nowIso
+              }
+            : ex
+        )
+      : currentExams;
+
+    const nextAtqini = cascadeAll
+      ? currentAtqini.map(a =>
+          atqiniIdsToArchive.has(a.id)
+            ? {
+                ...a,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel,
+                updatedAt: nowIso
+              }
+            : a
+        )
+      : currentAtqini;
+
+    const nextChallenges = cascadeAll
+      ? currentChallenges.map(ch =>
+          challengeIdsToArchive.has(ch.id)
+            ? {
+                ...ch,
+                status: 'archived' as const,
+                isArchived: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel,
+                updatedAt: nowIso
+              }
+            : ch
+        )
+      : currentChallenges;
+
+    const nextDaily = cascadeAll
+      ? currentDaily.map(r =>
+          dailyIdsToLock.has(r.id)
+            ? {
+                ...r,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel
+              }
+            : r
+        )
+      : currentDaily;
+
+    const nextAtt = cascadeAll
+      ? currentAtt.map(a =>
+          attIdsToLock.has(a.id)
+            ? {
+                ...a,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: nowIso,
+                archivedByCircleId: id,
+                archivedCycleLabel: targets.cycleLabel
+              }
+            : a
+        )
+      : currentAtt;
+
+    masterStateRef.current.circles = nextCircles;
     masterStateRef.current.students = nextStudents;
+    setCircles(nextCircles);
     setStudents(nextStudents);
+
+    if (cascadeAll) {
+      masterStateRef.current.monthlyPlans = nextPlans;
+      masterStateRef.current.monthlyExams = nextExams;
+      masterStateRef.current.atqiniAssignments = nextAtqini;
+      masterStateRef.current.challenges = nextChallenges;
+      masterStateRef.current.dailyRecords = nextDaily;
+      masterStateRef.current.attendanceRecords = nextAtt;
+      setMonthlyPlans(nextPlans);
+      setMonthlyExams(nextExams);
+      setAtqiniAssignments(nextAtqini);
+      setChallenges(nextChallenges);
+      setDailyRecords(nextDaily);
+      setAttendanceRecords(nextAtt);
+    }
 
     try {
       if (typeof window !== 'undefined') {
-        localStorage.setItem('ghaith_circles_local_v1', JSON.stringify(next));
+        localStorage.setItem('ghaith_circles_local_v1', JSON.stringify(nextCircles));
         localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudents));
+        if (cascadeAll) {
+          localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(nextPlans));
+          localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+          localStorage.setItem('ghaith_atqini_assignments_local_v1', JSON.stringify(nextAtqini));
+          localStorage.setItem('ghaith_challenges_local_v1', JSON.stringify(nextChallenges));
+          localStorage.setItem('ghaith_daily_records_local_v1', JSON.stringify(nextDaily));
+          localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
+        }
       }
     } catch {}
 
-    const nextLogs = appendAuditEntry('update', 'circle', `استعادة الحلقة وطالباتها من الأرشيف: ${existingCircle?.name || id}`, id);
-    persistState({ circles: next, students: nextStudents, auditLogs: nextLogs, _immediateSync: true });
-    showToast('تمت استعادة الحلقة وطالباتها بنجاح');
+    const summaryParts = [
+      `طالبات: ${studentIdsToArchive.size}`,
+      ...(cascadeAll
+        ? [
+            `خطط: ${planIdsToArchive.size}`,
+            `اختبارات: ${examIdsToArchive.size}`,
+            `أتقني: ${atqiniIdsToArchive.size}`,
+            `تحديات: ${challengeIdsToArchive.size}`,
+            `سجلات مقفلة: ${dailyIdsToLock.size + attIdsToLock.size}`
+          ]
+        : [])
+    ].join(' • ');
+
+    const nextLogs = appendAuditEntry(
+      'archive',
+      'circle',
+      cascadeAll
+        ? `أرشفة شاملة للحلقة (${existingCircle.name}) وإغلاق دورة ${targets.cycleLabel} (${summaryParts})`
+        : `أرشفة الحلقة وطالباتها: ${existingCircle.name}`,
+      id
+    );
+
+    persistState({
+      circles: nextCircles,
+      students: nextStudents,
+      ...(cascadeAll
+        ? {
+            monthlyPlans: nextPlans,
+            monthlyExams: nextExams,
+            atqiniAssignments: nextAtqini,
+            challenges: nextChallenges,
+            dailyRecords: nextDaily,
+            attendanceRecords: nextAtt
+          }
+        : {}),
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
+
+    showToast(
+      cascadeAll
+        ? `تمت الأرشفة الشاملة لحلقة «${existingCircle.name}» وإغلاق ${targets.cycleLabel} مع حفظ كافة السجلات والدرجات`
+        : 'تمت أرشفة الحلقة ونقل طالباتها تلقائياً إلى قسم الطالبات المؤرشفات'
+    );
+  };
+
+  const cascadeRestoreCircle = async (id: string, options?: { restoreLinked?: boolean }) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
+    const restoreLinked = options?.restoreLinked !== false;
+
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const existingCircle = currentCircles.find(c => c.id === id);
+    if (!existingCircle) return;
+    const meta = existingCircle.archivedCascadeMeta;
+
+    const nextCircles = currentCircles.map(c =>
+      c.id === id
+        ? {
+            ...c,
+            isArchived: false,
+            archivedAt: undefined,
+            archivedCycleLabel: undefined,
+            archivedCascadeMeta: undefined,
+            updatedAt: nowIso
+          }
+        : c
+    );
+
+    const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const metaStudentIds = new Set(meta?.studentIds || []);
+    const shouldUseMetaStudents = metaStudentIds.size > 0;
+    const nextStudents = currentStudents.map(s => {
+      if (s.circleId !== id) return s;
+      const isCascadeArchivedStudent =
+        !shouldUseMetaStudents ||
+        metaStudentIds.has(s.id) ||
+        (s.archivedReason || '').includes('أرشفة حلقة') ||
+        (s.archivedReason || '').includes('أرشفة الحلقة');
+      if (!isCascadeArchivedStudent) return s;
+      return {
+        ...s,
+        status: 'active' as const,
+        archived: false,
+        archivedAt: undefined,
+        archivedReason: undefined,
+        updatedAt: nowIso
+      };
+    });
+
+    const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length ? masterStateRef.current.monthlyPlans : monthlyPlans;
+    const currentExams: MonthlyExam[] = masterStateRef.current.monthlyExams?.length ? masterStateRef.current.monthlyExams : monthlyExams;
+    const currentAtqini: AtqiniAssignment[] = masterStateRef.current.atqiniAssignments?.length ? masterStateRef.current.atqiniAssignments : atqiniAssignments;
+    const currentChallenges: Challenge[] = masterStateRef.current.challenges?.length ? masterStateRef.current.challenges : challenges;
+    const currentDaily: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
+      masterStateRef.current.dailyRecords || dailyRecords || []
+    );
+    const currentAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
+    );
+
+    const metaPlanIds = new Set(meta?.planIds || []);
+    const metaExamIds = new Set(meta?.examIds || []);
+    const metaAtqiniIds = new Set(meta?.atqiniIds || []);
+    const metaChallengeIds = new Set(meta?.challengeIds || []);
+    const metaDailyIds = new Set(meta?.dailyRecordIds || []);
+    const metaAttIds = new Set(meta?.attendanceRecordIds || []);
+
+    const nextPlans = restoreLinked
+      ? currentPlans.map(p =>
+          metaPlanIds.has(p.id) || p.archivedByCircleId === id
+            ? {
+                ...p,
+                status: 'active' as const,
+                isArchived: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined,
+                updatedAt: nowIso
+              }
+            : p
+        )
+      : currentPlans;
+
+    const nextExams = restoreLinked
+      ? currentExams.map(ex =>
+          metaExamIds.has(ex.id) || ex.archivedByCircleId === id
+            ? {
+                ...ex,
+                isArchived: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined,
+                updatedAt: nowIso
+              }
+            : ex
+        )
+      : currentExams;
+
+    const nextAtqini = restoreLinked
+      ? currentAtqini.map(a =>
+          metaAtqiniIds.has(a.id) || a.archivedByCircleId === id
+            ? {
+                ...a,
+                status: 'active' as const,
+                archived: false,
+                isArchived: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined,
+                updatedAt: nowIso
+              }
+            : a
+        )
+      : currentAtqini;
+
+    const nextChallenges = restoreLinked
+      ? currentChallenges.map(ch =>
+          metaChallengeIds.has(ch.id) || ch.archivedByCircleId === id
+            ? {
+                ...ch,
+                status: 'active' as const,
+                isArchived: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined,
+                updatedAt: nowIso
+              }
+            : ch
+        )
+      : currentChallenges;
+
+    const nextDaily = restoreLinked
+      ? currentDaily.map(r =>
+          metaDailyIds.has(r.id) || r.archivedByCircleId === id
+            ? {
+                ...r,
+                isArchived: false,
+                isLocked: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined
+              }
+            : r
+        )
+      : currentDaily;
+
+    const nextAtt = restoreLinked
+      ? currentAtt.map(a =>
+          metaAttIds.has(a.id) || a.archivedByCircleId === id
+            ? {
+                ...a,
+                isArchived: false,
+                isLocked: false,
+                archivedAt: undefined,
+                archivedByCircleId: undefined,
+                archivedCycleLabel: undefined
+              }
+            : a
+        )
+      : currentAtt;
+
+    masterStateRef.current.circles = nextCircles;
+    masterStateRef.current.students = nextStudents;
+    setCircles(nextCircles);
+    setStudents(nextStudents);
+
+    if (restoreLinked) {
+      masterStateRef.current.monthlyPlans = nextPlans;
+      masterStateRef.current.monthlyExams = nextExams;
+      masterStateRef.current.atqiniAssignments = nextAtqini;
+      masterStateRef.current.challenges = nextChallenges;
+      masterStateRef.current.dailyRecords = nextDaily;
+      masterStateRef.current.attendanceRecords = nextAtt;
+      setMonthlyPlans(nextPlans);
+      setMonthlyExams(nextExams);
+      setAtqiniAssignments(nextAtqini);
+      setChallenges(nextChallenges);
+      setDailyRecords(nextDaily);
+      setAttendanceRecords(nextAtt);
+    }
+
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_circles_local_v1', JSON.stringify(nextCircles));
+        localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudents));
+        if (restoreLinked) {
+          localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(nextPlans));
+          localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+          localStorage.setItem('ghaith_atqini_assignments_local_v1', JSON.stringify(nextAtqini));
+          localStorage.setItem('ghaith_challenges_local_v1', JSON.stringify(nextChallenges));
+          localStorage.setItem('ghaith_daily_records_local_v1', JSON.stringify(nextDaily));
+          localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
+        }
+      }
+    } catch {}
+
+    const nextLogs = appendAuditEntry(
+      'update',
+      'circle',
+      restoreLinked
+        ? `استعادة شاملة للحلقة وطالباتها وكافة سجلاتها وخططها: ${existingCircle.name}`
+        : `استعادة الحلقة وطالباتها من الأرشيف: ${existingCircle.name}`,
+      id
+    );
+
+    persistState({
+      circles: nextCircles,
+      students: nextStudents,
+      ...(restoreLinked
+        ? {
+            monthlyPlans: nextPlans,
+            monthlyExams: nextExams,
+            atqiniAssignments: nextAtqini,
+            challenges: nextChallenges,
+            dailyRecords: nextDaily,
+            attendanceRecords: nextAtt
+          }
+        : {}),
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
+
+    showToast(
+      restoreLinked
+        ? `تمت الاستعادة الشاملة لحلقة «${existingCircle.name}» وخططها واختباراتها وسجلاتها بنجاح`
+        : 'تمت استعادة الحلقة وطالباتها بنجاح'
+    );
+  };
+
+  const restoreCircle = async (id: string) => {
+    await cascadeRestoreCircle(id, { restoreLinked: false });
   };
 
   const deleteCircle = async (id: string) => {
@@ -3709,9 +4272,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateMonthlyPlan = async (id: string, plan: Partial<MonthlyPlan>) => {
     lastLocalMutationTimeRef.current = Date.now();
     hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
     const currentPlans = Array.isArray(masterStateRef.current.monthlyPlans) ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const existingPlan = currentPlans.find((p: MonthlyPlan) => p.id === id);
-    const next = currentPlans.map((p: MonthlyPlan) => p.id === id ? { ...p, ...plan, updatedAt: new Date().toISOString() } : p);
+    const isArchiveToggle = plan.isArchived !== undefined || plan.status !== undefined;
+    const nextArchived = plan.isArchived !== undefined
+      ? Boolean(plan.isArchived)
+      : plan.status !== undefined
+        ? plan.status === 'archived'
+        : Boolean(existingPlan?.isArchived || existingPlan?.status === 'archived');
+    const next = currentPlans.map((p: MonthlyPlan) => {
+      if (p.id !== id) return p;
+      const merged: MonthlyPlan = { ...p, ...plan, updatedAt: nowIso };
+      if (isArchiveToggle) {
+        if (nextArchived) {
+          merged.status = 'archived';
+          merged.isArchived = true;
+          merged.archivedAt = plan.archivedAt || p.archivedAt || nowIso;
+          merged.archivedManually = plan.archivedManually ?? (!merged.archivedByCircleId);
+        } else {
+          merged.status = 'active';
+          merged.isArchived = false;
+          merged.archivedManually = false;
+          delete merged.archivedAt;
+          delete merged.archivedByCircleId;
+          delete merged.archivedCycleLabel;
+        }
+      }
+      return merged;
+    });
     masterStateRef.current.monthlyPlans = next;
     setMonthlyPlans(next);
     try {
@@ -4038,6 +4627,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const currentRecords: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
       masterStateRef.current.dailyRecords || dailyRecords || []
     );
+    const existingRecord = currentRecords.find(
+      d => (d.studentId === newRecord.studentId && d.date === newRecord.date) || d.id === cleanId
+    );
+    if (existingRecord?.isLocked && existingRecord?.isArchived) {
+      showToast('هذا السجل مؤرشف ومقفل ضمن إغلاق الشهر الهجري للحلقة — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     // Strictly replace any record for this studentId + recDate regardless of ID
     const filtered = currentRecords.filter(
       d => !(d.studentId === newRecord.studentId && d.date === newRecord.date) && d.id !== cleanId
@@ -4082,6 +4678,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deleteDailyRecord = async (id: string) => {
     const currentRecords: DailyRecord[] = masterStateRef.current.dailyRecords || dailyRecords || [];
     const recToDelete = currentRecords.find(d => d.id === id);
+    if (recToDelete?.isLocked && recToDelete?.isArchived) {
+      showToast('هذا السجل مؤرشف ومقفل ضمن إغلاق الشهر الهجري — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const studentObj = currentStudents.find((s: Student) => s.id === recToDelete?.studentId);
     const next = currentRecords.filter(d => {
@@ -4126,6 +4726,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const existingAtt = currentAtt.find(
       (a: AttendanceRecord) => a.studentId === record.studentId && a.date === recDate
     );
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast('سجل الحضور لهذا اليوم مؤرشف ومقفل ضمن إغلاق الشهر الهجري — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
 
     const newRecord: AttendanceRecord = {
       ...(existingAtt || {}),
@@ -4238,6 +4842,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       masterStateRef.current.attendanceRecords || attendanceRecords || []
     );
     const existingAtt = currentAtt.find(a => a.studentId === studentId && a.date === targetDate);
+    if (existingAtt?.isLocked && existingAtt?.isArchived) {
+      showToast('سجل الحضور لهذا اليوم مؤرشف ومقفل ضمن إغلاق الشهر الهجري — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
 
     // Mark as unrecorded + isManuallyCleared: true so passive auto-sync does NOT re-populate this day
     const clearedRecord: AttendanceRecord = {
@@ -4409,9 +5017,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let next = deduplicateAttendanceRecords<AttendanceRecord>(
       masterStateRef.current.attendanceRecords || attendanceRecords || []
     );
+    let skippedLockedCount = 0;
     records.forEach(rec => {
       const recDate = rec.date || selectedDate || getTodayISO();
       const cleanId = rec.id || `att_${rec.studentId}_${recDate}`;
+      const existingAtt = next.find(
+        a => (a.studentId === rec.studentId && a.date === recDate) || a.id === cleanId
+      );
+      if (existingAtt?.isLocked && existingAtt?.isArchived) {
+        skippedLockedCount++;
+        return;
+      }
       const finalStatus = rec.status || 'present';
       const isAbsent = finalStatus === 'absent_unexcused' || finalStatus === 'absent_excused';
       const newRecord: AttendanceRecord = {
@@ -4432,6 +5048,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         newRecord
       ];
     });
+    if (skippedLockedCount > 0 && skippedLockedCount === records.length) {
+      showToast('جميع السجلات المحددة مؤرشفة ومقفلة ضمن إغلاق الشهر الهجري — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     next = deduplicateAttendanceRecords(next);
     masterStateRef.current.attendanceRecords = next;
     setAttendanceRecords(next);
@@ -5087,6 +5707,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       requiredPortion: exam.requiredPortion || '',
       maxScore: exam.maxScore || 100,
       notes: exam.notes || '',
+      isArchived: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       ...exam
@@ -5095,24 +5716,76 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const next = [...currentExams.filter((e: MonthlyExam) => e.id !== newExam.id), newExam];
     masterStateRef.current.monthlyExams = next;
     setMonthlyExams(next);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(next));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry('create', 'exam', `جدولة اختبار شهري جديد: ${newExam.title} (${newExam.examDateHijri})`, newExam.id);
-    persistState({ monthlyExams: next, auditLogs: nextLogs });
+    persistState({ monthlyExams: next, auditLogs: nextLogs, _immediateSync: true });
     showToast(`تمت جدولة الاختبار الشهري: ${newExam.title}`);
     return newExam;
   };
 
   const updateMonthlyExam = async (id: string, exam: Partial<MonthlyExam>) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
     const currentExams = masterStateRef.current.monthlyExams?.length ? masterStateRef.current.monthlyExams : monthlyExams;
     const existingExam = currentExams.find((e: MonthlyExam) => e.id === id);
-    const next = currentExams.map((e: MonthlyExam) => e.id === id ? { ...e, ...exam, updatedAt: new Date().toISOString() } : e);
+    const isArchiveToggle = exam.isArchived !== undefined;
+    const nextArchived = exam.isArchived !== undefined ? Boolean(exam.isArchived) : Boolean(existingExam?.isArchived);
+    const next = currentExams.map((e: MonthlyExam) => {
+      if (e.id !== id) return e;
+      const merged: MonthlyExam = {
+        ...e,
+        ...exam,
+        updatedAt: nowIso
+      };
+      if (isArchiveToggle) {
+        if (nextArchived) {
+          merged.isArchived = true;
+          merged.archivedAt = exam.archivedAt || e.archivedAt || nowIso;
+          merged.archivedManually = exam.archivedManually ?? (!merged.archivedByCircleId);
+        } else {
+          merged.isArchived = false;
+          merged.archivedManually = false;
+          delete merged.archivedAt;
+          delete merged.archivedByCircleId;
+          delete merged.archivedCycleLabel;
+        }
+      }
+      return merged;
+    });
     masterStateRef.current.monthlyExams = next;
     setMonthlyExams(next);
-    const nextLogs = appendAuditEntry('update', 'exam', `تعديل بيانات الاختبار الشهري: ${exam.title || existingExam?.title || id}`, id);
-    persistState({ monthlyExams: next, auditLogs: nextLogs });
-    showToast('تم تعديل بيانات الاختبار الشهري');
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(next));
+      }
+    } catch {}
+    const targetTitle = exam.title || existingExam?.title || id;
+    const nextLogs = appendAuditEntry(
+      isArchiveToggle ? 'archive' : 'update',
+      'exam',
+      isArchiveToggle
+        ? `${nextArchived ? 'أرشفة' : 'استعادة'} الاختبار الشهري: ${targetTitle}`
+        : `تعديل بيانات الاختبار الشهري: ${targetTitle}`,
+      id
+    );
+    persistState({ monthlyExams: next, auditLogs: nextLogs, _immediateSync: true });
+    showToast(
+      isArchiveToggle
+        ? (nextArchived
+            ? 'تمت أرشفة الاختبار الشهري ونقله إلى المؤرشفة'
+            : 'تمت استعادة الاختبار الشهري إلى القائمة النشطة')
+        : 'تم تعديل بيانات الاختبار الشهري'
+    );
   };
 
   const deleteMonthlyExam = async (id: string) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
     const currentExams = masterStateRef.current.monthlyExams?.length ? masterStateRef.current.monthlyExams : monthlyExams;
     const existingExam = currentExams.find((e: MonthlyExam) => e.id === id);
     const nextExams = currentExams.filter((e: MonthlyExam) => e.id !== id);
@@ -5123,6 +5796,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     masterStateRef.current.studentExamResults = nextResults;
     setMonthlyExams(nextExams);
     setStudentExamResults(nextResults);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+      }
+    } catch {}
     const nextLogs = appendAuditEntry('delete', 'exam', `حذف الاختبار الشهري: ${existingExam?.title || id}`, id);
     persistState({
       monthlyExams: nextExams,
@@ -5131,7 +5809,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       _deletedEntities: mergeDeletedEntityMaps(
         addDeletedEntity('monthlyExams', id),
         { studentExamResults: removedResults.map((result: StudentExamResult) => result.id) }
-      )
+      ),
+      _immediateSync: true
     });
     showToast('تم حذف الاختبار الشهري بنجاح 🗑️');
   };
@@ -6598,6 +7277,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateCircle,
         archiveCircle,
         restoreCircle,
+        cascadeArchiveCircle,
+        cascadeRestoreCircle,
         deleteCircle,
         createStudent,
         updateStudent,

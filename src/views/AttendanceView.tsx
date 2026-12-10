@@ -4,7 +4,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   CheckSquare, Calendar, Users, Clock, CheckCircle2, XCircle,
   AlertCircle, AlertTriangle, Star, Sparkles, Filter, Save, ChevronLeft, ChevronRight, Trash2,
-  Download, Award, X, Camera, Palette, Image as ImageIcon, Type, Plus, Minus, RotateCcw, Archive,
+  Download, Award, X, Camera, Palette, Image as ImageIcon, Type, Plus, Minus, RotateCcw, Archive, Lock,
   ClipboardCheck, Zap, Send, Grid3X3, Square, MinusSquare, Frame, ImagePlus, UserPlus, SlidersHorizontal, Trophy, ListOrdered
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
@@ -899,6 +899,10 @@ export const AttendanceView: React.FC = () => {
 
   const handleUpdateStatus = async (studentId: string, status: 'present' | 'absent_unexcused' | 'absent_excused') => {
     const rec = getRecord(studentId);
+    if (rec.isLocked && rec.isArchived) {
+      showToast?.('سجل الحضور لهذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     await saveAttendance({
       ...rec,
       studentId,
@@ -914,6 +918,10 @@ export const AttendanceView: React.FC = () => {
 
   const handleToggleDailyAchievementCard = async (studentId: string) => {
     const rec = getRecord(studentId);
+    if (rec.isLocked && rec.isArchived) {
+      showToast?.('سجل الحضور لهذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const nextCard = !rec.achievementCardSent;
     await saveAttendance({
       ...rec,
@@ -934,6 +942,10 @@ export const AttendanceView: React.FC = () => {
 
   const handleToggleEarlyPrep = async (studentId: string) => {
     const rec = getRecord(studentId);
+    if (rec.isLocked && rec.isArchived) {
+      showToast?.('سجل الحضور لهذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     const nextEarly = !rec.earlyPrepCardSent;
     const nextStatus = nextEarly
       ? 'present'
@@ -956,6 +968,11 @@ export const AttendanceView: React.FC = () => {
   };
 
   const handleClearStudentAttendance = async (studentId: string, studentName: string) => {
+    const rec = getRecord(studentId);
+    if (rec.isLocked && rec.isArchived) {
+      showToast?.('سجل الحضور لهذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
+      return;
+    }
     await clearStudentDayAttendance(studentId, selectedDate);
     setReasonInputs(prev => {
       const next = { ...prev };
@@ -2179,6 +2196,7 @@ export const AttendanceView: React.FC = () => {
           const weeklyAbsences = getStudentWeeklyAbsences(student.id);
           const hasWeeklyStar = weeklyAbsences === 0;
           const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
+          const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
           const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
           const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
 
@@ -2190,13 +2208,19 @@ export const AttendanceView: React.FC = () => {
               {/* Header: Student Name, Code & Early Prep Button */}
               <div className="flex items-start justify-between gap-2 border-b border-stone-100 pb-2.5">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-stone-100 text-stone-500 text-[10px] flex items-center justify-center font-bold">
                       {idx + 1}
                     </span>
                     <h3 className="font-bold text-stone-900 text-sm">
                       <span className="privacy-student-name">{student.name}</span>
                     </h3>
+                    {isRecordLocked && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-bold inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3 text-[#9A5643]" />
+                        <span>مقفل (مؤرشف)</span>
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-stone-400 font-mono mt-0.5 mr-7">
                     كود: <span className="privacy-phone">{student.code}</span> • حضور: <strong className="text-[#2D5A43]"><span className="privacy-score-digit">{score?.attendanceRate ?? 100}</span>%</strong> • مبكر: <strong className="text-amber-700 privacy-score-digit">{score?.earlyPrepCount ?? 0}</strong>
@@ -2291,13 +2315,13 @@ export const AttendanceView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleClearStudentAttendance(student.id, student.name)}
-                    disabled={!hasActiveLog}
+                    disabled={!hasActiveLog || isRecordLocked}
                     className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition border ${
-                      hasActiveLog
+                      hasActiveLog && !isRecordLocked
                         ? 'text-[#9A5643] hover:text-white bg-[#FDF6F2] hover:bg-[#9A5643] border-[#E5C3B3] cursor-pointer'
                         : 'text-stone-300 bg-stone-50 border-stone-200 cursor-not-allowed'
                     }`}
-                    title="مسح وإعادة ضبط حضور وتحضير الطالبة لهذا اليوم"
+                    title={isRecordLocked ? 'سجل مؤرشف ومقفل' : 'مسح وإعادة ضبط حضور وتحضير الطالبة لهذا اليوم'}
                   >
                     <Trash2 className="w-4 h-4 shrink-0" />
                   </button>
@@ -2423,6 +2447,7 @@ export const AttendanceView: React.FC = () => {
                 const weeklyAbsences = getStudentWeeklyAbsences(student.id);
                 const hasWeeklyStar = weeklyAbsences === 0;
                 const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
+                const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
                 const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
                 const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
 
@@ -2433,6 +2458,12 @@ export const AttendanceView: React.FC = () => {
                     <td className="p-3.5">
                       <div className="font-bold text-stone-900 text-sm flex flex-wrap items-center gap-1.5">
                         <span className="privacy-student-name">{student.name}</span>
+                        {isRecordLocked && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[10px] font-bold inline-flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-[#9A5643]" />
+                            <span>مقفل (مؤرشف)</span>
+                          </span>
+                        )}
                         {showAlertBadge && (
                           <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
@@ -2667,13 +2698,13 @@ export const AttendanceView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleClearStudentAttendance(student.id, student.name)}
-                          disabled={!hasActiveLog}
+                          disabled={!hasActiveLog || isRecordLocked}
                           className={`p-2 rounded-xl transition inline-flex items-center justify-center border ${
-                            hasActiveLog
+                            hasActiveLog && !isRecordLocked
                               ? 'text-[#9A5643] hover:text-white bg-[#FDF6F2] hover:bg-[#9A5643] border-[#E5C3B3] shadow-2xs cursor-pointer'
                               : 'text-stone-300 bg-stone-50 border-stone-100 cursor-not-allowed'
                           }`}
-                          title="حذف وإعادة ضبط حالة الحضور والتحضير المبكر لهذا اليوم"
+                          title={isRecordLocked ? 'سجل مؤرشف ومقفل' : 'حذف وإعادة ضبط حالة الحضور والتحضير المبكر لهذا اليوم'}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

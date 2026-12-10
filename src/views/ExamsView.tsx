@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import {
   FileText, Plus, Edit, CheckCircle2, Award, Calendar,
   AlertCircle, ChevronLeft, UserCheck, Shield, Trash2,
-  FileCheck2, Star, Clock, XCircle, X
+  FileCheck2, Star, Clock, XCircle, X, Archive, RotateCcw
 } from 'lucide-react';
 import {
   MonthlyExam,
@@ -22,9 +22,38 @@ export const ExamsView: React.FC = () => {
     quickModalAction, clearQuickModal, selectedTrackId, settings
   } = useApp();
 
-  const [selectedExamId, setSelectedExamId] = useState<string>(
-    monthlyExams[0]?.id || ''
+  const availableExams = React.useMemo(() => {
+    if (!selectedTrackId || selectedTrackId === 'all') return monthlyExams;
+    return monthlyExams.filter(ex => !ex.trackId || ex.trackId === selectedTrackId);
+  }, [monthlyExams, selectedTrackId]);
+
+  const activeExamsList = React.useMemo(
+    () => availableExams.filter(ex => !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)),
+    [availableExams, monthlyExams, monthlyPlans]
   );
+
+  const archivedExamsList = React.useMemo(
+    () => availableExams.filter(ex => isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)),
+    [availableExams, monthlyExams, monthlyPlans]
+  );
+
+  const [examTab, setExamTab] = useState<'active' | 'archived'>('active');
+  const displayedExams = React.useMemo(
+    () => (examTab === 'archived' ? archivedExamsList : activeExamsList),
+    [examTab, archivedExamsList, activeExamsList]
+  );
+
+  const [selectedExamId, setSelectedExamId] = useState<string>(
+    activeExamsList[0]?.id || availableExams[0]?.id || monthlyExams[0]?.id || ''
+  );
+
+  React.useEffect(() => {
+    if (displayedExams.length > 0 && !displayedExams.some(e => e.id === selectedExamId)) {
+      setSelectedExamId(displayedExams[0].id);
+    } else if (displayedExams.length === 0 && selectedExamId) {
+      setSelectedExamId('');
+    }
+  }, [displayedExams, selectedExamId]);
 
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<MonthlyExam | null>(null);
@@ -87,10 +116,10 @@ export const ExamsView: React.FC = () => {
   const [quickPortionStudent, setQuickPortionStudent] = useState<any>(null);
   const [quickPortionInput, setQuickPortionInput] = useState('');
 
-  const currentExam = monthlyExams.find(e => e.id === selectedExamId) || monthlyExams[0];
+  const currentExam = displayedExams.find(e => e.id === selectedExamId) || displayedExams[0] || null;
   const currentExamMaxScore = currentExam?.maxScore || 100;
   const isCurrentExamHistorical = React.useMemo(
-    () => isExamHistoricalOrArchived(currentExam, monthlyExams, monthlyPlans),
+    () => (currentExam ? isExamHistoricalOrArchived(currentExam, monthlyExams, monthlyPlans) : false),
     [currentExam, monthlyExams, monthlyPlans]
   );
 
@@ -162,7 +191,8 @@ export const ExamsView: React.FC = () => {
     if (editingExam) {
       await updateMonthlyExam(editingExam.id, examForm);
     } else {
-      const created = await createMonthlyExam(examForm);
+      const created = await createMonthlyExam({ ...examForm, isArchived: false });
+      setExamTab('active');
       setSelectedExamId(created.id);
     }
     setExamModalOpen(false);
@@ -364,36 +394,95 @@ export const ExamsView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => handleOpenExamModal()}
-          className="flex items-center gap-1.5 px-4 py-2.5 bg-[#8E5364] hover:bg-[#744251] text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>جدولة اختبار شهري جديد</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white border border-stone-200 shadow-2xs shrink-0">
+            <button
+              type="button"
+              onClick={() => setExamTab('active')}
+              title="الاختبارات النشطة"
+              aria-label="الاختبارات النشطة"
+              className={`h-9 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0 ${
+                examTab === 'active'
+                  ? 'bg-theme-primary text-white shadow-2xs'
+                  : 'bg-white text-stone-600 hover:bg-stone-50 hover:text-theme-primary'
+              }`}
+            >
+              <CheckCircle2 className={`w-4 h-4 shrink-0 ${examTab === 'active' ? 'text-white' : 'text-theme-primary'}`} />
+              <span>النشطة</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                examTab === 'active' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}>
+                {activeExamsList.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExamTab('archived')}
+              title="المؤرشفة"
+              aria-label="المؤرشفة"
+              className={`h-9 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0 ${
+                examTab === 'archived'
+                  ? 'bg-theme-primary text-white shadow-2xs'
+                  : 'bg-white text-stone-600 hover:bg-stone-50 hover:text-theme-primary'
+              }`}
+            >
+              <Archive className={`w-4 h-4 shrink-0 ${examTab === 'archived' ? 'text-white' : 'text-theme-primary'}`} />
+              <span>المؤرشفة</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none ${
+                examTab === 'archived' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}>
+                {archivedExamsList.length}
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleOpenExamModal()}
+            className="flex items-center gap-1.5 px-4 py-2.5 bg-[#8E5364] hover:bg-[#744251] text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>جدولة اختبار شهري جديد</span>
+          </button>
+        </div>
       </div>
 
       {/* Exam Selection Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {monthlyExams.map(ex => (
-          <button
-            key={ex.id}
-            onClick={() => setSelectedExamId(ex.id)}
-            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
-              selectedExamId === ex.id
-                ? 'bg-[#8E5364] text-white shadow-xs'
-                : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
-            }`}
-          >
-            <FileText className="w-4 h-4" />
-            <span>{ex.title}</span>
-            <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-              selectedExamId === ex.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
-            }`}>
-              {ex.examDateHijri}
-            </span>
-          </button>
-        ))}
+        {displayedExams.length === 0 ? (
+          <div className="w-full bg-white p-6 rounded-3xl border border-dashed border-[#E2D5CC] text-center space-y-2">
+            <p className="text-xs sm:text-sm font-bold text-stone-700">
+              {examTab === 'archived'
+                ? 'لا توجد اختبارات شهرية مؤرشفة حالياً'
+                : 'لا توجد اختبارات شهرية نشطة حالياً'}
+            </p>
+          </div>
+        ) : (
+          displayedExams.map(ex => (
+            <button
+              key={ex.id}
+              type="button"
+              onClick={() => setSelectedExamId(ex.id)}
+              className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                selectedExamId === ex.id
+                  ? 'bg-[#8E5364] text-white shadow-xs'
+                  : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
+              }`}
+            >
+              {isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans) ? (
+                <Archive className="w-4 h-4" />
+              ) : (
+                <FileText className="w-4 h-4" />
+              )}
+              <span>{ex.title}</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                selectedExamId === ex.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}>
+                {ex.examDateHijri}
+              </span>
+            </button>
+          ))
+        )}
       </div>
 
       {/* Active Exam Details Card */}
@@ -401,12 +490,18 @@ export const ExamsView: React.FC = () => {
         <div className="bg-white p-6 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-100 pb-3">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Star className="w-5 h-5 text-[#9A5643] fill-[#9A5643] shrink-0" />
                 <h3 className="text-base sm:text-lg font-bold text-stone-900">{currentExam.title}</h3>
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#EBF3EE] text-[#2D5A43] font-bold">
                   {currentExam.maxScore} درجة كاملة
                 </span>
+                {isCurrentExamHistorical && (
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] font-semibold inline-flex items-center gap-1">
+                    <Archive className="w-3 h-3 text-[#9A5643]" />
+                    <span>اختبار مؤرشف</span>
+                  </span>
+                )}
               </div>
               <p className="text-xs text-stone-500 mt-1">
                 تاريخ الاختبار (تقويم أم القرى): <strong className="text-[#8E5364]">{currentExam.examDateHijri || formatHijriShort(currentExam.examDateGregorian)}</strong>
@@ -414,6 +509,44 @@ export const ExamsView: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 self-start sm:self-auto">
+              {(() => {
+                const isExamArchived = Boolean(currentExam.isArchived) || isCurrentExamHistorical || examTab === 'archived';
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isExamArchived
+                        ? updateMonthlyExam(currentExam.id, {
+                            isArchived: false,
+                            archivedAt: undefined,
+                            archivedByCircleId: undefined,
+                            archivedCycleLabel: undefined,
+                            archivedManually: false
+                          })
+                        : updateMonthlyExam(currentExam.id, {
+                            isArchived: true,
+                            archivedAt: new Date().toISOString(),
+                            archivedManually: true
+                          })
+                    }
+                    title={isExamArchived ? 'استعادة للنشطة' : 'نقل الاختبار إلى المؤرشفة'}
+                    aria-label={isExamArchived ? 'استعادة للنشطة' : 'نقل الاختبار إلى المؤرشفة'}
+                    className="px-3 py-1.5 text-theme-primary bg-[#FAF6F2] hover:bg-[#F2ECE6] rounded-xl text-xs font-bold flex items-center gap-1.5 border border-[#E2D5CC] transition cursor-pointer"
+                  >
+                    {isExamArchived ? (
+                      <>
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>استعادة للنشطة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>أرشفة</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
               <button
                 onClick={() => handleOpenExamModal(currentExam)}
                 className="px-3 py-1.5 text-stone-600 hover:text-stone-900 rounded-xl hover:bg-stone-100 text-xs font-bold flex items-center gap-1.5 border border-stone-200 transition cursor-pointer"
@@ -442,6 +575,7 @@ export const ExamsView: React.FC = () => {
       )}
 
       {/* Exam Results Table */}
+      {currentExam && (
       <div className="bg-white rounded-3xl border border-[#E8DFD8] shadow-2xs overflow-hidden">
         <div className="p-4 border-b border-stone-100 flex items-center justify-between">
           <div>
@@ -606,6 +740,7 @@ export const ExamsView: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
       {/* Add / Edit Exam Modal */}
       {examModalOpen && (

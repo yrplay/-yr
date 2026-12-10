@@ -35,8 +35,14 @@ import {
   DEFAULT_TRACK_AUTO_PRICING,
   formatCohortCycleSpan,
   resolveTrackSubscriptionFee,
-  toArabicDigits
+  toArabicDigits,
+  toWesternDigits
 } from '../services/subscriptionMath';
+import {
+  computeCircleCascadeTargets,
+  resolveCanonicalHijriMonthName
+} from '../services/circleCascadeArchive';
+import { getHijriParts } from '../utils/hijriDate';
 
 const TRACK_EMOJIS = [
   '🪴', '🌱', '🌿', '🌴', '🌸', '📖', '🌟', '💎', '🕊️', '📜',
@@ -57,8 +63,9 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 }) => {
   const {
     tracks, circles, students, users, allStudentScores,
+    monthlyPlans, monthlyExams, atqiniAssignments, challenges, dailyRecords, attendanceRecords,
     createTrack, updateTrack, archiveTrack, restoreTrack, deleteTrack,
-    createCircle, updateCircle, archiveCircle, restoreCircle, deleteCircle,
+    createCircle, updateCircle, archiveCircle, restoreCircle, cascadeArchiveCircle, cascadeRestoreCircle, deleteCircle,
     createStudent, archiveStudent, restoreStudent,
     currentUser, quickModalAction, clearQuickModal, settings, showToast,
     selectedTrackId: globalSelectedTrackId, setSelectedTrackId: setGlobalSelectedTrackId
@@ -146,6 +153,15 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     name: string;
     studentsCount?: number;
   } | null>(null);
+
+  // Cascade Archive & Restore modals for circles
+  const [cascadeArchiveTarget, setCascadeArchiveTarget] = useState<Circle | null>(null);
+  const [cascadeArchiveMonth, setCascadeArchiveMonth] = useState<string>('جمادى الأولى');
+  const [cascadeArchiveYear, setCascadeArchiveYear] = useState<string>('1448');
+  const [cascadeArchivePlanId, setCascadeArchivePlanId] = useState<string>('');
+  const [cascadeArchiveAll, setCascadeArchiveAll] = useState<boolean>(true);
+  const [cascadeRestoreTarget, setCascadeRestoreTarget] = useState<Circle | null>(null);
+  const [isCascadeSubmitting, setIsCascadeSubmitting] = useState<boolean>(false);
 
   // Saqaa cohort filter tabs & selection (only visible when Saqaa track is active)
   const [cohortStatusTab, setCohortStatusTab] = useState<CohortStatus>('active');
@@ -703,14 +719,114 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     });
   };
 
-  const executeConfirmDelete = async () => {
-    if (!confirmDelete) return;
-    if (confirmDelete.type === 'circle') {
-      await archiveCircle(confirmDelete.id);
-      if (selectedCircleId === confirmDelete.id) {
+  const openCascadeArchiveModal = (circle: Circle, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const nowHijri = getHijriParts();
+    const activeTrackPlan = monthlyPlans.find(
+      p =>
+        p.trackId === circle.trackId &&
+        p.status !== 'archived' &&
+        !p.isArchived &&
+        (!p.circleId || p.circleId === circle.id)
+    );
+    const fallbackMonthIdx = nowHijri.day <= 10
+      ? (nowHijri.month === 1 ? 12 : nowHijri.month - 1)
+      : nowHijri.month;
+    const fallbackYear = nowHijri.day <= 10 && nowHijri.month === 1
+      ? nowHijri.year - 1
+      : nowHijri.year;
+
+    const defaultMonth = activeTrackPlan
+      ? resolveCanonicalHijriMonthName(activeTrackPlan.hijriMonth || activeTrackPlan.title, fallbackMonthIdx)
+      : CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, fallbackMonthIdx - 1))];
+    const defaultYear = activeTrackPlan?.hijriYear
+      ? (toWesternDigits(activeTrackPlan.hijriYear).replace(/[^\d]/g, '') || String(fallbackYear))
+      : String(fallbackYear);
+
+    setCascadeArchiveMonth(defaultMonth);
+    setCascadeArchiveYear(defaultYear);
+    setCascadeArchivePlanId(activeTrackPlan?.id || '');
+    setCascadeArchiveAll(true);
+    setCascadeArchiveTarget(circle);
+  };
+
+  const cascadeArchivePreview = React.useMemo(() => {
+    if (!cascadeArchiveTarget) return null;
+    return computeCircleCascadeTargets(
+      cascadeArchiveTarget,
+      {
+        hijriMonthName: cascadeArchiveMonth,
+        hijriYear: cascadeArchiveYear,
+        targetPlanId: cascadeArchivePlanId || undefined
+      },
+      {
+        students,
+        monthlyPlans,
+        monthlyExams,
+        atqiniAssignments,
+        challenges,
+        dailyRecords,
+        attendanceRecords
+      }
+    );
+  }, [
+    cascadeArchiveTarget,
+    cascadeArchiveMonth,
+    cascadeArchiveYear,
+    cascadeArchivePlanId,
+    students,
+    monthlyPlans,
+    monthlyExams,
+    atqiniAssignments,
+    challenges,
+    dailyRecords,
+    attendanceRecords
+  ]);
+
+  const handleConfirmCascadeArchive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cascadeArchiveTarget || isCascadeSubmitting) return;
+    setIsCascadeSubmitting(true);
+    try {
+      const targetId = cascadeArchiveTarget.id;
+      await cascadeArchiveCircle(targetId, {
+        hijriMonthName: cascadeArchiveMonth,
+        hijriYear: cascadeArchiveYear,
+        targetPlanId: cascadeArchivePlanId || undefined,
+        cascadeAll: cascadeArchiveAll
+      });
+      if (selectedCircleId === targetId) {
         setSelectedCircleId(null);
       }
       setCircleModalOpen(false);
+      setCascadeArchiveTarget(null);
+    } finally {
+      setIsCascadeSubmitting(false);
+    }
+  };
+
+  const handleConfirmCascadeRestore = async (restoreLinked: boolean) => {
+    if (!cascadeRestoreTarget || isCascadeSubmitting) return;
+    setIsCascadeSubmitting(true);
+    try {
+      await cascadeRestoreCircle(cascadeRestoreTarget.id, { restoreLinked });
+      setCascadeRestoreTarget(null);
+    } finally {
+      setIsCascadeSubmitting(false);
+    }
+  };
+
+  const executeConfirmDelete = async () => {
+    if (!confirmDelete) return;
+    if (confirmDelete.type === 'circle') {
+      const targetCircle = circles.find(c => c.id === confirmDelete.id);
+      setConfirmDelete(null);
+      if (targetCircle) {
+        openCascadeArchiveModal(targetCircle);
+      } else {
+        await archiveCircle(confirmDelete.id);
+      }
+      return;
     } else if (confirmDelete.type === 'track') {
       await archiveTrack(confirmDelete.id);
       const remainingTracks = activeTracks.filter(t => t.id !== confirmDelete.id);
@@ -1265,6 +1381,16 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
                       <button
                         type="button"
+                        onClick={(e) => openCascadeArchiveModal(circle, e)}
+                        className="w-8 h-8 rounded-xl bg-white hover:bg-stone-50 text-theme-primary border border-stone-200 flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                        title="أرشفة الحلقة وإغلاق الشهر الهجري"
+                        aria-label="أرشفة الحلقة وإغلاق الشهر الهجري"
+                      >
+                        <Archive className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={(e) => confirmDeleteCircle(circle, e)}
                         className="w-8 h-8 rounded-xl bg-white hover:bg-stone-50 text-theme-primary border border-stone-200 flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
                         title="حذف الحلقة"
@@ -1304,18 +1430,24 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {archivedTrackCircles.map(c => (
-                <div key={c.id} className="p-4 bg-white rounded-2xl border border-stone-200 flex items-center justify-between">
+                <div key={c.id} className="p-4 bg-white rounded-2xl border border-stone-200 flex items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <RenderEntityIcon icon={c.icon} className="text-base" sproutClassName="w-4 h-4 text-[#96503E]" />
                       <strong className="text-xs text-stone-800">{c.name}</strong>
                       <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">حلقة مؤرشفة</span>
+                      {c.archivedCycleLabel && (
+                        <span className="text-[10px] bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC] px-2 py-0.5 rounded-full font-bold">
+                          دورة: {c.archivedCycleLabel}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-stone-400 mt-1">المعلمة: {c.teacherName}</div>
                   </div>
                   <button
-                    onClick={() => restoreCircle(c.id)}
-                    className="flex items-center gap-1 px-3 py-1.5 bg-[#EBF3EE] hover:bg-[#DCEDDF] text-[#2D5A43] text-xs font-bold rounded-xl transition"
+                    type="button"
+                    onClick={() => setCascadeRestoreTarget(c)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#EBF3EE] hover:bg-[#DCEDDF] text-[#2D5A43] text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>استعادة الحلقة</span>
@@ -1384,6 +1516,15 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 aria-label="تعديل الحلقة"
               >
                 <Edit className="w-3.5 h-3.5 shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => openCascadeArchiveModal(activeCircle, e)}
+                className="w-8 h-8 rounded-xl bg-white hover:bg-stone-50 text-theme-primary border border-stone-200 flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                title="أرشفة الحلقة وإغلاق الشهر الهجري"
+                aria-label="أرشفة الحلقة وإغلاق الشهر الهجري"
+              >
+                <Archive className="w-3.5 h-3.5 shrink-0" />
               </button>
               <button
                 type="button"
@@ -3317,6 +3458,260 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Cascade Archive Modal for Circle + Hijri Month */}
+      {cascadeArchiveTarget && cascadeArchivePreview && (
+        <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#E8DFD8] space-y-4 text-right" dir="rtl">
+            <div className="flex items-start justify-between gap-3 border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-theme-primary text-white flex items-center justify-center shrink-0">
+                  <Archive className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-stone-900 text-base font-quran">
+                    أرشفة الحلقة وإغلاق الشهر الهجري
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    الحلقة: <strong className="text-theme-primary">{cascadeArchiveTarget.name}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCascadeArchiveTarget(null)}
+                className="text-stone-400 hover:text-stone-600 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCascadeArchive} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                    الشهر الهجري المُراد إغلاقه *
+                  </label>
+                  <select
+                    value={cascadeArchiveMonth}
+                    onChange={e => setCascadeArchiveMonth(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs font-bold bg-white text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                  >
+                    {CANONICAL_HIJRI_MONTHS.map(m => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                    السنة الهجرية *
+                  </label>
+                  <input
+                    type="text"
+                    value={cascadeArchiveYear}
+                    onChange={e => setCascadeArchiveYear(toWesternDigits(e.target.value))}
+                    placeholder="1448"
+                    className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs font-bold bg-white text-center font-mono focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                  />
+                </div>
+              </div>
+
+              {/* Optional specific plan selector if track has multiple active plans */}
+              {monthlyPlans.filter(p => p.trackId === cascadeArchiveTarget.trackId && p.status !== 'archived' && !p.isArchived).length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                    الخطة الشهرية المرتبطة (اختياري)
+                  </label>
+                  <select
+                    value={cascadeArchivePlanId}
+                    onChange={e => setCascadeArchivePlanId(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs bg-white text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                  >
+                    <option value="">تحديد تلقائي حسب الشهر الهجري ({cascadeArchivePreview.cycleLabel})</option>
+                    {monthlyPlans
+                      .filter(p => p.trackId === cascadeArchiveTarget.trackId && p.status !== 'archived' && !p.isArchived)
+                      .map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({p.hijriMonth} {p.hijriYear})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Toggle full cascade vs circle only */}
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cascadeArchiveAll}
+                  onChange={e => setCascadeArchiveAll(e.target.checked)}
+                  className="mt-0.5 rounded accent-[#8E5364]"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-stone-900">
+                    أرشفة شاملة لكل سجلات شهر {cascadeArchivePreview.cycleLabel}
+                  </div>
+                  <div className="text-[11px] text-stone-600 leading-relaxed">
+                    نقل الخطط والاختبارات والواجبات والتحديات إلى «المؤرشفة» وقفل سجلات التسميع والحضور لهذا الشهر دون حذف أي درجة أو ملف إنجاز.
+                  </div>
+                </div>
+              </label>
+
+              {/* Live preview counts */}
+              <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2] space-y-2">
+                <div className="text-[11px] font-bold text-stone-700">
+                  ملخص ما سيتم أرشفته وحفظه بأمان ({cascadeArchivePreview.cycleLabel}):
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                    <span className="text-stone-600">الطالبات</span>
+                    <strong className="text-theme-primary">{cascadeArchivePreview.studentsToArchive.length}</strong>
+                  </div>
+                  {cascadeArchiveAll && (
+                    <>
+                      <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                        <span className="text-stone-600">الخطط الشهرية</span>
+                        <strong className="text-theme-primary">{cascadeArchivePreview.plansToArchive.length}</strong>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                        <span className="text-stone-600">الاختبارات</span>
+                        <strong className="text-theme-primary">{cascadeArchivePreview.examsToArchive.length}</strong>
+                      </div>
+                      {!isSaqaaTrack(tracks.find(t => t.id === cascadeArchiveTarget.trackId)) && (
+                        <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                          <span className="text-stone-600">واجبات أتقني</span>
+                          <strong className="text-theme-primary">{cascadeArchivePreview.atqiniToArchive.length}</strong>
+                        </div>
+                      )}
+                      <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                        <span className="text-stone-600">التحديات</span>
+                        <strong className="text-theme-primary">{cascadeArchivePreview.challengesToArchive.length}</strong>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between">
+                        <span className="text-stone-600">سجلات مقفلة</span>
+                        <strong className="text-theme-primary">
+                          {cascadeArchivePreview.dailyRecordsToLock.length + cascadeArchivePreview.attendanceRecordsToLock.length}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  onClick={() => setCascadeArchiveTarget(null)}
+                  className="px-4 py-2 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCascadeSubmitting}
+                  className="px-5 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>{cascadeArchiveAll ? 'تأكيد الأرشفة الشاملة' : 'أرشفة الحلقة وطالباتها'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* One-Click Cascade Restore Modal for Archived Circle */}
+      {cascadeRestoreTarget && (() => {
+        const meta = cascadeRestoreTarget.archivedCascadeMeta;
+        const linkedPlansCount = meta?.planIds?.length ?? monthlyPlans.filter(p => p.archivedByCircleId === cascadeRestoreTarget.id).length;
+        const linkedExamsCount = meta?.examIds?.length ?? monthlyExams.filter(e => e.archivedByCircleId === cascadeRestoreTarget.id).length;
+        const linkedAtqiniCount = meta?.atqiniIds?.length ?? atqiniAssignments.filter(a => a.archivedByCircleId === cascadeRestoreTarget.id).length;
+        const linkedChallengesCount = meta?.challengeIds?.length ?? challenges.filter(ch => ch.archivedByCircleId === cascadeRestoreTarget.id).length;
+        const linkedLogsCount =
+          (meta?.dailyRecordIds?.length ?? dailyRecords.filter(r => r.archivedByCircleId === cascadeRestoreTarget.id).length) +
+          (meta?.attendanceRecordIds?.length ?? attendanceRecords.filter(a => a.archivedByCircleId === cascadeRestoreTarget.id).length);
+        const hasLinkedItems =
+          linkedPlansCount + linkedExamsCount + linkedAtqiniCount + linkedChallengesCount + linkedLogsCount > 0;
+
+        return (
+          <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in">
+            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#E8DFD8] space-y-4 text-right" dir="rtl">
+              <div className="flex items-start justify-between gap-3 border-b border-stone-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-[#EBF3EE] text-[#2D5A43] flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-stone-900 text-base font-quran">
+                      استعادة الحلقة من الأرشيف
+                    </h3>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      {cascadeRestoreTarget.name}
+                      {cascadeRestoreTarget.archivedCycleLabel ? ` • دورة ${cascadeRestoreTarget.archivedCycleLabel}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCascadeRestoreTarget(null)}
+                  className="text-stone-400 hover:text-stone-600 cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {hasLinkedItems ? (
+                <div className="p-3.5 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] text-xs text-stone-700 space-y-1.5">
+                  <p className="font-bold text-stone-900">
+                    توجد سجلات شهرية مرتبطة بأرشفة هذه الحلقة:
+                  </p>
+                  <p className="text-[11px] text-stone-600 leading-relaxed">
+                    خطط: <strong>{linkedPlansCount}</strong> • اختبارات: <strong>{linkedExamsCount}</strong> • أتقني: <strong>{linkedAtqiniCount}</strong> • تحديات: <strong>{linkedChallengesCount}</strong> • سجلات يومية وحضور مقفلة: <strong>{linkedLogsCount}</strong>
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-stone-600 leading-relaxed">
+                  سيتم استعادة الحلقة وطالباتها إلى القائمة النشطة فوراً.
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  onClick={() => setCascadeRestoreTarget(null)}
+                  className="px-4 py-2 text-stone-600 text-xs font-bold rounded-xl hover:bg-stone-100 transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                {hasLinkedItems && (
+                  <button
+                    type="button"
+                    disabled={isCascadeSubmitting}
+                    onClick={() => handleConfirmCascadeRestore(false)}
+                    className="px-3.5 py-2 bg-[#FAF6F2] hover:bg-[#EFEAE5] text-stone-700 border border-[#E2D5CC] text-xs font-bold rounded-xl transition cursor-pointer"
+                  >
+                    استعادة الحلقة فقط
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isCascadeSubmitting}
+                  onClick={() => handleConfirmCascadeRestore(hasLinkedItems)}
+                  className="px-5 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{hasLinkedItems ? 'استعادة شاملة' : 'تأكيد الاستعادة'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
