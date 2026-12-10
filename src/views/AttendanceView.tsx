@@ -841,22 +841,42 @@ export const AttendanceView: React.FC = () => {
       r => r.studentId === studentId && r.date === selectedDate && (r.status === 'completed' || (r.recitationScore ?? 0) > 0)
     );
     const hasChallengeActivity = studentChallengeSubmissions.some(
-      sub => sub.studentId === studentId && (
-        (sub.evaluatedAt || sub.updatedAt || '').startsWith(selectedDate) ||
-        (isSelectedDateThursday && ((sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted || !!sub.peerReviewEvaluation?.jointRevisionCompleted))
-      )
+      sub =>
+        sub.studentId === studentId &&
+        sub.status !== 'not_completed' &&
+        (
+          (sub.totalPointsEarned ?? 0) > 0 ||
+          (sub.earlyPrepPointsEarned ?? 0) > 0 ||
+          !!sub.earlyAchievementCompleted ||
+          !!sub.peerReviewEvaluation?.jointRevisionCompleted
+        ) &&
+        (
+          sub.hijriDate === selectedDate ||
+          (sub.evaluatedAt || sub.updatedAt || '').startsWith(selectedDate) ||
+          isSelectedDateThursday
+        )
     );
     const hasChallengeEarlyBonus = studentChallengeSubmissions.some(
-      sub => sub.studentId === studentId && (
-        (sub.evaluatedAt || sub.updatedAt || '').startsWith(selectedDate) || isSelectedDateThursday
-      ) && ((sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted)
+      sub =>
+        sub.studentId === studentId &&
+        sub.status !== 'not_completed' &&
+        (
+          sub.hijriDate === selectedDate ||
+          (sub.evaluatedAt || sub.updatedAt || '').startsWith(selectedDate) ||
+          isSelectedDateThursday
+        ) &&
+        ((sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted)
     );
 
     let syncSource = (existing?.recordedBy || '')
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
       .replace('تلقائي • سجل التسميع', 'تلقائي - سجل التسميع')
       .trim();
-    if (isSelectedDateThursday && hasChallengeActivity) {
+    if (existing?.status === 'absent_unexcused' || existing?.status === 'absent_excused') {
+      if (existing.autoMarkedByChallenge) {
+        syncSource = 'تلقائي - عدم إنجاز التحدي';
+      }
+    } else if (isSelectedDateThursday && hasChallengeActivity) {
       syncSource = 'تلقائي - تحديات الخميس';
     } else if (hasDailyRecitation) {
       syncSource = 'تلقائي - سجل التسميع';
@@ -912,6 +932,7 @@ export const AttendanceView: React.FC = () => {
       earlyPrepCardSent: status === 'present' ? !!rec.earlyPrepCardSent : false,
       achievementCardSent: status === 'present' ? !!rec.achievementCardSent : false,
       isManuallyCleared: false,
+      autoMarkedByChallenge: false,
       reason: status === 'absent_excused' ? (reasonInputs[studentId] || rec.reason || '') : undefined
     });
   };

@@ -4,10 +4,10 @@ import {
   Trophy, Plus, Edit, Pencil, Trash2, HeartHandshake, CheckCircle2,
   Calendar, Clock, Star, Users, Award, Shield, FileText, ChevronLeft,
   Printer, X, AlertCircle, UsersRound, ClipboardCheck, ScrollText, ArrowLeftRight,
-  Archive, RotateCcw, Flame, Sparkles
+  Archive, RotateCcw, Flame, Sparkles, XCircle
 } from 'lucide-react';
 import { Challenge, ChallengeType, hasFullAccess, StudentChallengeSubmission, isStudentEffectivelyArchived } from '../types';
-import { formatHijriShort, formatHijriDateTime, getTodayISO } from '../utils/hijriDate';
+import { formatHijriDate, formatHijriShort, formatHijriDateTime, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
 
 export const ChallengesView: React.FC = () => {
   const {
@@ -15,8 +15,36 @@ export const ChallengesView: React.FC = () => {
     createChallenge, updateChallenge, archiveChallenge, restoreChallenge, deleteChallenge,
     saveChallengeSubmission, toggleChallengeEarlyAchievement, toggleChallengeWeeklyStar,
     currentUser, quickModalAction, clearQuickModal, settings,
-    attendanceRecords, allStudentScores, selectedTrackId, selectedDate
+    attendanceRecords, allStudentScores, selectedTrackId, selectedDate, setSelectedDate
   } = useApp();
+
+  const resolveChallengeThursdayISO = React.useCallback((baseIso?: string): string => {
+    const fallback = baseIso || getTodayISO();
+    const parsed = parseDateInput(fallback);
+    if (!parsed) return fallback;
+    if (parsed.getDay() === 4) return fallback;
+    const diffToThursday = 4 - parsed.getDay();
+    parsed.setDate(parsed.getDate() + diffToThursday);
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
+  const [challengeDate, setChallengeDate] = useState<string>(() =>
+    resolveChallengeThursdayISO(selectedDate || getTodayISO())
+  );
+
+  React.useEffect(() => {
+    if (selectedDate) {
+      setChallengeDate(resolveChallengeThursdayISO(selectedDate));
+    }
+  }, [selectedDate, resolveChallengeThursdayISO]);
+
+  const handleChallengeDateChange = (newDate: string) => {
+    setChallengeDate(newDate);
+    setSelectedDate(newDate);
+  };
 
   const availableChallenges = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return challenges;
@@ -107,6 +135,7 @@ export const ChallengesView: React.FC = () => {
 
   // Submission Evaluation Form State (including Peer Review rubric)
   const [subForm, setSubForm] = useState({
+    completionStatus: 'completed' as 'completed' | 'not_completed',
     earlyPrepPointsEarned: 2,
     weeklyStarAwarded: true,
     tasksCompleted: [] as { taskId: string, completed: boolean, earnedPoints: number }[],
@@ -309,30 +338,32 @@ export const ChallengesView: React.FC = () => {
     const autoQualifiedWeeklyStar = allStudentScores[student.id]?.hasWeeklyStar ?? true;
 
     if (existing) {
+      const existingIsNotCompleted = existing.status === 'not_completed';
       const normalizedTasks = challengeTasks.map((t: any) => {
         const found = (existing.tasksCompleted || []).find((et: any) => et.taskId === t.id);
         const maxPts = Number(t.maxPoints ?? t.points ?? 2);
         return {
           taskId: t.id,
-          completed: found ? !!found.completed : true,
+          completed: existingIsNotCompleted ? false : (found ? !!found.completed : true),
           earnedPoints: maxPts
         };
       });
       setSubForm({
-        earlyPrepPointsEarned: existing.earlyPrepPointsEarned || 0,
+        completionStatus: existingIsNotCompleted ? 'not_completed' : 'completed',
+        earlyPrepPointsEarned: existingIsNotCompleted ? 0 : (existing.earlyPrepPointsEarned || 0),
         weeklyStarAwarded: existing.weeklyStarAwarded !== undefined ? existing.weeklyStarAwarded : autoQualifiedWeeklyStar,
         tasksCompleted: normalizedTasks,
         peerReviewEvaluation: existing.peerReviewEvaluation || {
-          jointRevisionCompleted: true,
-          commitmentScore: 2,
-          detectedErrorsScore: 2,
-          correctionScore: 1,
-          collaborationScore: 1,
-          onTimeScore: 2,
-          totalEarned: 8,
+          jointRevisionCompleted: !existingIsNotCompleted,
+          commitmentScore: existingIsNotCompleted ? 0 : 2,
+          detectedErrorsScore: existingIsNotCompleted ? 0 : 2,
+          correctionScore: existingIsNotCompleted ? 0 : 1,
+          collaborationScore: existingIsNotCompleted ? 0 : 1,
+          onTimeScore: existingIsNotCompleted ? 0 : 2,
+          totalEarned: existingIsNotCompleted ? 0 : 8,
           notes: ''
         },
-        totalPointsEarned: existing.totalPointsEarned,
+        totalPointsEarned: existingIsNotCompleted ? 0 : existing.totalPointsEarned,
         teacherNotes: existing.teacherNotes || ''
       });
     } else {
@@ -342,6 +373,7 @@ export const ChallengesView: React.FC = () => {
         earnedPoints: Number(t.maxPoints ?? t.points ?? 2)
       }));
       setSubForm({
+        completionStatus: 'completed',
         earlyPrepPointsEarned: currentChallenge?.earlyPrepPoints || 2,
         weeklyStarAwarded: autoQualifiedWeeklyStar,
         tasksCompleted: initialTasks,
@@ -366,14 +398,19 @@ export const ChallengesView: React.FC = () => {
     e.preventDefault();
     if (!evalStudent || !currentChallenge) return;
 
+    const studentCircle = circles.find(c => c.id === evalStudent.circleId);
+    const resolvedTrackId = evalStudent.trackId || studentCircle?.trackId || currentChallenge.trackId;
+    const challengeHijriLabel = formatHijriDate(challengeDate, { includeWeekday: true });
+    const isNotCompleted = subForm.completionStatus === 'not_completed';
+
     const challengeTasks = currentChallenge.tasks || [];
     let tasksSum = 0;
     let earlyPointsFromTask = 0;
-    let peerRevisionDone = true;
+    let peerRevisionDone = !isNotCompleted;
 
     const evaluatedTasks = challengeTasks.map((t: any) => {
       const found = subForm.tasksCompleted.find(st => st.taskId === t.id);
-      const isCompleted = found ? !!found.completed : true;
+      const isCompleted = isNotCompleted ? false : (found ? !!found.completed : true);
       const pts = Number(t.maxPoints ?? t.points ?? 2);
       if (isCompleted) {
         tasksSum += pts;
@@ -392,21 +429,30 @@ export const ChallengesView: React.FC = () => {
       };
     });
 
-    const finalTotal = Math.min(currentChallenge.maxTotalPoints || 10, tasksSum);
+    const finalTotal = isNotCompleted ? 0 : Math.min(currentChallenge.maxTotalPoints || 10, tasksSum);
 
     await saveChallengeSubmission({
       challengeId: currentChallenge.id,
       studentId: evalStudent.id,
+      trackId: resolvedTrackId,
+      status: isNotCompleted ? 'not_completed' : 'completed',
+      hijriDate: challengeDate,
+      hijriDateLabel: challengeHijriLabel,
       partnerStudentId: evalStudent.partnerStudentId,
       partnerStudentName: evalStudent.partnerStudentName,
       tasksCompleted: evaluatedTasks,
-      earlyPrepPointsEarned: earlyPointsFromTask,
-      earlyAchievementCompleted: earlyPointsFromTask > 0,
+      earlyPrepPointsEarned: isNotCompleted ? 0 : earlyPointsFromTask,
+      earlyAchievementCompleted: !isNotCompleted && earlyPointsFromTask > 0,
       weeklyStarAwarded: subForm.weeklyStarAwarded,
       peerReviewEvaluation: {
         ...subForm.peerReviewEvaluation,
-        jointRevisionCompleted: peerRevisionDone,
-        totalEarned: Number(finalTotal.toFixed(1))
+        jointRevisionCompleted: isNotCompleted ? false : peerRevisionDone,
+        commitmentScore: isNotCompleted ? 0 : subForm.peerReviewEvaluation.commitmentScore,
+        detectedErrorsScore: isNotCompleted ? 0 : subForm.peerReviewEvaluation.detectedErrorsScore,
+        correctionScore: isNotCompleted ? 0 : subForm.peerReviewEvaluation.correctionScore,
+        collaborationScore: isNotCompleted ? 0 : subForm.peerReviewEvaluation.collaborationScore,
+        onTimeScore: isNotCompleted ? 0 : subForm.peerReviewEvaluation.onTimeScore,
+        totalEarned: isNotCompleted ? 0 : Number(finalTotal.toFixed(1))
       },
       totalPointsEarned: Number(finalTotal.toFixed(1)),
       teacherNotes: subForm.teacherNotes
@@ -801,67 +847,83 @@ export const ChallengesView: React.FC = () => {
           </div>
 
           {/* Integrated Filter Bar Connected Directly to the Table */}
-          <div className="px-4 sm:px-5 py-3 bg-[#FCFAF8] border-b border-stone-100 flex flex-wrap items-center gap-2.5 text-xs">
-            {/* Filter by Circle (Halaqah) */}
-            <select
-              value={effectiveCircleFilter}
-              onChange={e => setEarlyCircleFilter(e.target.value)}
-              className="px-3 py-1.5 border border-stone-200 rounded-xl bg-white text-stone-700 font-medium cursor-pointer focus:outline-none focus:border-[#8E5364]"
-            >
-              <option value="all">جميع الحلقات ({activeStudents.length})</option>
-              {trackCircles.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({activeStudents.filter(s => s.circleId === c.id).length})
-                </option>
-              ))}
-            </select>
-
-            {/* Filter Tabs by Early Achievement Status */}
-            <div className="flex items-center rounded-xl bg-stone-100 p-0.5 border border-stone-200">
-              <button
-                type="button"
-                onClick={() => setEarlyStatusFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
-                  earlyStatusFilter === 'all'
-                    ? 'bg-white text-stone-900 shadow-2xs'
-                    : 'text-stone-500 hover:text-stone-800'
-                }`}
-              >
-                الكل ({circleScopedStudents.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setEarlyStatusFilter('awarded')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
-                  earlyStatusFilter === 'awarded'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-stone-500 hover:text-stone-800'
-                }`}
-              >
-                الممنوحة ⭐ ({circleAwardedCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setEarlyStatusFilter('pending')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
-                  earlyStatusFilter === 'pending'
-                    ? 'bg-amber-600 text-white shadow-2xs'
-                    : 'text-stone-500 hover:text-stone-800'
-                }`}
-              >
-                غير ممنوحة ({circlePendingCount})
-              </button>
+          <div className="px-4 sm:px-5 py-3 bg-[#FCFAF8] border-b border-stone-100 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#8E5364]">
+                <Calendar className="w-4 h-4 text-[#9A5643] shrink-0" />
+                <span>تاريخ التحدي الهجري المعتمد للرصد ومزامنة الحضور:</span>
+              </div>
+              <div className="w-full sm:w-auto sm:min-w-[300px]">
+                <HijriDateNavigationBar
+                  selectedDate={challengeDate}
+                  onChangeDate={handleChallengeDateChange}
+                  compact
+                />
+              </div>
             </div>
 
-            {/* Search Input */}
-            <div className="mr-auto w-full sm:w-auto">
-              <input
-                type="text"
-                placeholder="بحث باسم الطالبة أو الكود أو الرفيقة..."
-                value={earlySearchQuery}
-                onChange={e => setEarlySearchQuery(e.target.value)}
-                className="w-full sm:w-60 px-3 py-1.5 border border-stone-200 rounded-xl text-xs bg-white focus:outline-none focus:border-[#8E5364]"
-              />
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Filter by Circle (Halaqah) */}
+              <select
+                value={effectiveCircleFilter}
+                onChange={e => setEarlyCircleFilter(e.target.value)}
+                className="px-3 py-1.5 border border-stone-200 rounded-xl bg-white text-stone-700 font-medium cursor-pointer focus:outline-none focus:border-[#8E5364]"
+              >
+                <option value="all">جميع الحلقات ({activeStudents.length})</option>
+                {trackCircles.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({activeStudents.filter(s => s.circleId === c.id).length})
+                  </option>
+                ))}
+              </select>
+
+              {/* Filter Tabs by Early Achievement Status */}
+              <div className="flex items-center rounded-xl bg-stone-100 p-0.5 border border-stone-200">
+                <button
+                  type="button"
+                  onClick={() => setEarlyStatusFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                    earlyStatusFilter === 'all'
+                      ? 'bg-white text-stone-900 shadow-2xs'
+                      : 'text-stone-500 hover:text-stone-800'
+                  }`}
+                >
+                  الكل ({circleScopedStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEarlyStatusFilter('awarded')}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                    earlyStatusFilter === 'awarded'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-stone-500 hover:text-stone-800'
+                  }`}
+                >
+                  الممنوحة ⭐ ({circleAwardedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEarlyStatusFilter('pending')}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                    earlyStatusFilter === 'pending'
+                      ? 'bg-amber-600 text-white shadow-2xs'
+                      : 'text-stone-500 hover:text-stone-800'
+                  }`}
+                >
+                  غير ممنوحة ({circlePendingCount})
+                </button>
+              </div>
+
+              {/* Search Input */}
+              <div className="mr-auto w-full sm:w-auto">
+                <input
+                  type="text"
+                  placeholder="بحث باسم الطالبة أو الكود أو الرفيقة..."
+                  value={earlySearchQuery}
+                  onChange={e => setEarlySearchQuery(e.target.value)}
+                  className="w-full sm:w-60 px-3 py-1.5 border border-stone-200 rounded-xl text-xs bg-white focus:outline-none focus:border-[#8E5364]"
+                />
+              </div>
             </div>
           </div>
 
@@ -896,13 +958,28 @@ export const ChallengesView: React.FC = () => {
                     const weeklyAbsenceCount = studentScore?.weeklyAbsenceCount ?? 0;
                     const hasWeeklyStar = isWeeklyStarForStudent(student.id);
 
-                    const todayIso = getTodayISO();
+                    const attOnChallengeDate = (attendanceRecords || []).find(
+                      a => a.studentId === student.id && a.date === challengeDate
+                    );
+                    const isChallengeNotCompleted = sub?.status === 'not_completed';
+                    const isChallengeCompleted =
+                      !!sub &&
+                      !isChallengeNotCompleted &&
+                      (!!sub.peerReviewEvaluation?.jointRevisionCompleted ||
+                        (sub.totalPointsEarned ?? 0) > 0 ||
+                        (sub.earlyPrepPointsEarned ?? 0) > 0);
+                    const isSyncedAbsent =
+                      isChallengeNotCompleted ||
+                      attOnChallengeDate?.status === 'absent_unexcused' ||
+                      attOnChallengeDate?.status === 'absent_excused';
                     const isSyncedPresent =
-                      !!sub ||
-                      isAwarded ||
-                      (attendanceRecords || []).some(
-                        a => a.studentId === student.id && (a.date === todayIso || a.date === selectedDate) && a.status === 'present'
-                      );
+                      !isSyncedAbsent &&
+                      (isChallengeCompleted ||
+                        isAwarded ||
+                        attOnChallengeDate?.status === 'present');
+
+                    const resolvedTrackId = student.trackId || studentCircle?.trackId || currentChallenge?.trackId;
+                    const challengeHijriLabel = formatHijriDate(challengeDate, { includeWeekday: true });
 
                     return (
                       <tr
@@ -914,7 +991,15 @@ export const ChallengesView: React.FC = () => {
                           <div className="flex flex-col gap-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="privacy-student-name">{student.name}</span>
-                              {isSyncedPresent && (
+                              {isSyncedAbsent ? (
+                                <span
+                                  className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200/80 text-[10px] font-bold inline-flex items-center gap-1"
+                                  title="تم تسجيل الطالبة غائبة تلقائياً في سجل الحضور لعدم إنجاز التحدي"
+                                >
+                                  <span>{attOnChallengeDate?.status === 'absent_excused' ? 'غائبة بعذر' : 'غائبة'}</span>
+                                  <XCircle className="w-3 h-3 text-rose-600" />
+                                </span>
+                              ) : isSyncedPresent && (
                                 <span
                                   className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-bold inline-flex items-center gap-1"
                                   title="تم تسجيل حضور الطالبة تلقائياً في سجل الحضور"
@@ -993,64 +1078,129 @@ export const ChallengesView: React.FC = () => {
                         </td>
 
                         <td className="p-3.5 text-center">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!currentChallenge) return;
-                              const nextCompleted = !sub?.peerReviewEvaluation?.jointRevisionCompleted;
-                              const challengeTasks = currentChallenge.tasks || [];
-                              const defaultTasks = challengeTasks.map((t: any) => ({
-                                taskId: t.id,
-                                completed: nextCompleted,
-                                earnedPoints: Number(t.maxPoints ?? t.points ?? 2)
-                              }));
-                              const tasksPoints = nextCompleted
-                                ? defaultTasks.reduce((acc, t) => acc + t.earnedPoints, 0)
-                                : 0;
-                              const earlyPts = sub?.earlyPrepPointsEarned ?? 0;
-                              await saveChallengeSubmission({
-                                ...(sub || {}),
-                                challengeId: currentChallenge.id,
-                                studentId: student.id,
-                                partnerStudentId: student.partnerStudentId,
-                                earlyPrepPointsEarned: earlyPts,
-                                earlyAchievementCompleted: earlyPts > 0 || !!sub?.earlyAchievementCompleted,
-                                tasksCompleted: sub?.tasksCompleted?.length ? sub.tasksCompleted : defaultTasks,
-                                peerReviewEvaluation: {
-                                  jointRevisionCompleted: nextCompleted,
-                                  commitmentScore: sub?.peerReviewEvaluation?.commitmentScore ?? (nextCompleted ? 2 : 0),
-                                  detectedErrorsScore: sub?.peerReviewEvaluation?.detectedErrorsScore ?? (nextCompleted ? 2 : 0),
-                                  correctionScore: sub?.peerReviewEvaluation?.correctionScore ?? (nextCompleted ? 1 : 0),
-                                  collaborationScore: sub?.peerReviewEvaluation?.collaborationScore ?? (nextCompleted ? 1 : 0),
-                                  onTimeScore: sub?.peerReviewEvaluation?.onTimeScore ?? (nextCompleted ? 2 : 0),
-                                  totalEarned: sub?.peerReviewEvaluation?.totalEarned ?? (nextCompleted ? 8 : 0),
-                                  notes: sub?.peerReviewEvaluation?.notes || ''
-                                },
-                                totalPointsEarned: sub?.totalPointsEarned
-                                  ? (nextCompleted ? Math.max(sub.totalPointsEarned, earlyPts + 6) : earlyPts)
-                                  : Math.min(currentChallenge.maxTotalPoints || 10, earlyPts + tasksPoints)
-                              });
-                            }}
-                            title={
-                              sub?.peerReviewEvaluation?.jointRevisionCompleted
-                                ? 'انقري لإلغاء اعتماد المراجعة المشتركة'
-                                : 'انقري لاعتماد إتمام المراجعة المشتركة وتسجيل حضور الخميس تلقائياً'
-                            }
-                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer select-none ${
-                              sub?.peerReviewEvaluation?.jointRevisionCompleted
-                                ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 shadow-2xs'
-                                : 'text-stone-500 hover:text-[#8E5364] bg-white hover:bg-[#FCF5F7] border border-dashed border-stone-300 hover:border-[#8E5364]/40'
-                            }`}
-                          >
-                            {sub?.peerReviewEvaluation?.jointRevisionCompleted ? (
-                              <>
+                          <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!currentChallenge) return;
+                                const nextCompleted = isChallengeNotCompleted
+                                  ? true
+                                  : !sub?.peerReviewEvaluation?.jointRevisionCompleted;
+                                const challengeTasks = currentChallenge.tasks || [];
+                                const defaultTasks = challengeTasks.map((t: any) => ({
+                                  taskId: t.id,
+                                  completed: nextCompleted,
+                                  earnedPoints: nextCompleted ? Number(t.maxPoints ?? t.points ?? 2) : 0
+                                }));
+                                const tasksPoints = nextCompleted
+                                  ? defaultTasks.reduce((acc, t) => acc + t.earnedPoints, 0)
+                                  : 0;
+                                const earlyPts = isChallengeNotCompleted ? 0 : (sub?.earlyPrepPointsEarned ?? 0);
+                                const nextTasksCompleted = isChallengeNotCompleted
+                                  ? defaultTasks
+                                  : (sub?.tasksCompleted?.length ? sub.tasksCompleted : defaultTasks);
+                                const prevEval = sub?.peerReviewEvaluation;
+                                await saveChallengeSubmission({
+                                  ...(sub || {}),
+                                  challengeId: currentChallenge.id,
+                                  studentId: student.id,
+                                  trackId: resolvedTrackId,
+                                  status: 'completed',
+                                  hijriDate: challengeDate,
+                                  hijriDateLabel: challengeHijriLabel,
+                                  partnerStudentId: student.partnerStudentId,
+                                  partnerStudentName: student.partnerStudentName,
+                                  earlyPrepPointsEarned: earlyPts,
+                                  earlyAchievementCompleted: earlyPts > 0 || (!isChallengeNotCompleted && !!sub?.earlyAchievementCompleted),
+                                  tasksCompleted: nextTasksCompleted,
+                                  peerReviewEvaluation: {
+                                    jointRevisionCompleted: nextCompleted,
+                                    commitmentScore: nextCompleted ? ((prevEval?.commitmentScore || 0) > 0 ? prevEval!.commitmentScore : 2) : 0,
+                                    detectedErrorsScore: nextCompleted ? ((prevEval?.detectedErrorsScore || 0) > 0 ? prevEval!.detectedErrorsScore : 2) : 0,
+                                    correctionScore: nextCompleted ? ((prevEval?.correctionScore || 0) > 0 ? prevEval!.correctionScore : 1) : 0,
+                                    collaborationScore: nextCompleted ? ((prevEval?.collaborationScore || 0) > 0 ? prevEval!.collaborationScore : 1) : 0,
+                                    onTimeScore: nextCompleted ? ((prevEval?.onTimeScore || 0) > 0 ? prevEval!.onTimeScore : 2) : 0,
+                                    totalEarned: nextCompleted ? ((prevEval?.totalEarned || 0) > 0 ? prevEval!.totalEarned : 8) : 0,
+                                    notes: prevEval?.notes || ''
+                                  },
+                                  totalPointsEarned: isChallengeNotCompleted
+                                    ? Math.min(currentChallenge.maxTotalPoints || 10, tasksPoints)
+                                    : (sub?.totalPointsEarned
+                                        ? (nextCompleted ? Math.max(sub.totalPointsEarned, earlyPts + 6) : earlyPts)
+                                        : Math.min(currentChallenge.maxTotalPoints || 10, earlyPts + tasksPoints))
+                                });
+                              }}
+                              title={
+                                isChallengeNotCompleted
+                                  ? 'انقري لاعتماد «تمت بنجاح» واستعادة حضور الطالبة تلقائياً'
+                                  : sub?.peerReviewEvaluation?.jointRevisionCompleted
+                                    ? 'انقري لإلغاء اعتماد المراجعة المشتركة'
+                                    : 'انقري لاعتماد إتمام المراجعة المشتركة وتسجيل حضور الخميس تلقائياً'
+                              }
+                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer select-none ${
+                                !isChallengeNotCompleted && sub?.peerReviewEvaluation?.jointRevisionCompleted
+                                  ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 shadow-2xs'
+                                  : 'text-stone-600 hover:text-[#8E5364] bg-white hover:bg-[#FCF5F7] border border-dashed border-stone-300 hover:border-[#8E5364]/40'
+                              }`}
+                            >
+                              {!isChallengeNotCompleted && sub?.peerReviewEvaluation?.jointRevisionCompleted ? (
+                                <>
+                                  <span>تمت بنجاح</span>
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                </>
+                              ) : (
                                 <span>تمت بنجاح</span>
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                              </>
-                            ) : (
-                              <span>اعتماد المراجعة +</span>
-                            )}
-                          </button>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!currentChallenge) return;
+                                const challengeTasks = currentChallenge.tasks || [];
+                                const zeroTasks = challengeTasks.map((t: any) => ({
+                                  taskId: t.id,
+                                  completed: false,
+                                  earnedPoints: 0
+                                }));
+                                await saveChallengeSubmission({
+                                  ...(sub || {}),
+                                  challengeId: currentChallenge.id,
+                                  studentId: student.id,
+                                  trackId: resolvedTrackId,
+                                  status: 'not_completed',
+                                  hijriDate: challengeDate,
+                                  hijriDateLabel: challengeHijriLabel,
+                                  partnerStudentId: student.partnerStudentId,
+                                  partnerStudentName: student.partnerStudentName,
+                                  earlyPrepPointsEarned: 0,
+                                  earlyAchievementCompleted: false,
+                                  tasksCompleted: zeroTasks,
+                                  peerReviewEvaluation: {
+                                    ...(sub?.peerReviewEvaluation || {}),
+                                    jointRevisionCompleted: false,
+                                    commitmentScore: 0,
+                                    detectedErrorsScore: 0,
+                                    correctionScore: 0,
+                                    collaborationScore: 0,
+                                    onTimeScore: 0,
+                                    totalEarned: 0,
+                                    notes: sub?.peerReviewEvaluation?.notes || ''
+                                  },
+                                  totalPointsEarned: 0
+                                });
+                              }}
+                              title={`رصد عدم الإنجاز بتاريخ ${challengeHijriLabel} وتسجيل الطالبة غائبة تلقائياً`}
+                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer select-none ${
+                                isChallengeNotCompleted
+                                  ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-300 shadow-2xs ring-1 ring-rose-200/70'
+                                  : 'text-stone-500 hover:text-rose-700 bg-white hover:bg-rose-50 border border-dashed border-stone-300 hover:border-rose-300'
+                              }`}
+                            >
+                              <span>لم تنجز</span>
+                              {isChallengeNotCompleted && <XCircle className="w-3.5 h-3.5 text-rose-600" />}
+                            </button>
+                          </div>
                         </td>
 
                         <td className="p-3.5">
@@ -1174,8 +1324,12 @@ export const ChallengesView: React.FC = () => {
                   <div className="space-y-1.5 text-[11px] text-stone-600 pt-1">
                     <div className="flex justify-between">
                       <span>إتمام المراجعة المشتركة:</span>
-                      <span className="font-bold text-emerald-700">
-                        {sub?.peerReviewEvaluation?.jointRevisionCompleted ? 'نعم ✅' : 'قيد الإجراء'}
+                      <span className={`font-bold ${sub?.status === 'not_completed' ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        {sub?.status === 'not_completed'
+                          ? 'لم تنجز'
+                          : sub?.peerReviewEvaluation?.jointRevisionCompleted
+                            ? 'نعم ✅'
+                            : 'قيد الإجراء'}
                       </span>
                     </div>
                     <div className="flex justify-between">
@@ -1285,6 +1439,66 @@ export const ChallengesView: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveSubmission} className="space-y-4">
+
+              {/* حالة إنجاز التحدي (تمت بنجاح / لم تنجز) مع المزامنة التلقائية للحضور */}
+              <div className="p-3.5 rounded-2xl bg-[#FAF6F2] border border-[#EFE8E2] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-stone-800">حالة إنجاز التحدي ({formatHijriDate(challengeDate, { includeWeekday: true })}):</div>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    اختيار «لم تنجز» يرصد 0 نقاط ويسجل الطالبة غائبة تلقائياً، والتبديل إلى «تمت بنجاح» يستعيد حضورها
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const challengeTasks = currentChallenge?.tasks || [];
+                      const restoredTasks = challengeTasks.map((t: any) => {
+                        const existingItem = subForm.tasksCompleted.find(st => st.taskId === t.id);
+                        const hadAnyChecked = subForm.tasksCompleted.some(st => st.completed);
+                        return {
+                          taskId: t.id,
+                          completed: hadAnyChecked ? !!existingItem?.completed : true,
+                          earnedPoints: Number(t.maxPoints ?? t.points ?? 2)
+                        };
+                      });
+                      setSubForm(prev => ({
+                        ...prev,
+                        completionStatus: 'completed',
+                        tasksCompleted: restoredTasks
+                      }));
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                      subForm.completionStatus === 'completed'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-white text-stone-600 border-stone-200 hover:bg-emerald-50 hover:text-emerald-700'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>تمت بنجاح</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubForm(prev => ({
+                        ...prev,
+                        completionStatus: 'not_completed',
+                        earlyPrepPointsEarned: 0,
+                        tasksCompleted: prev.tasksCompleted.map(t => ({ ...t, completed: false, earnedPoints: 0 })),
+                        totalPointsEarned: 0
+                      }));
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                      subForm.completionStatus === 'not_completed'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                        : 'bg-white text-stone-600 border-stone-200 hover:bg-rose-50 hover:text-rose-700'
+                    }`}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>لم تنجز</span>
+                  </button>
+                </div>
+              </div>
               
               {/* Tasks Checklist with Edit / Add / Delete Capability */}
               <div className="bg-[#FAF6F2] p-4 rounded-2xl border border-[#EFE8E2] space-y-2.5">
@@ -1333,11 +1547,19 @@ export const ChallengesView: React.FC = () => {
                                 const newTasks = [...subForm.tasksCompleted];
                                 const tIdx = newTasks.findIndex(t => t.taskId === task.id);
                                 if (tIdx >= 0) {
-                                  newTasks[tIdx].completed = e.target.checked;
+                                  newTasks[tIdx] = {
+                                    ...newTasks[tIdx],
+                                    completed: e.target.checked,
+                                    earnedPoints: e.target.checked ? Number(task.maxPoints ?? task.points ?? 2) : 0
+                                  };
                                 } else {
-                                  newTasks.push({ taskId: task.id, completed: e.target.checked, earnedPoints: task.maxPoints ?? task.points ?? 2 });
+                                  newTasks.push({ taskId: task.id, completed: e.target.checked, earnedPoints: e.target.checked ? Number(task.maxPoints ?? task.points ?? 2) : 0 });
                                 }
-                                setSubForm({ ...subForm, tasksCompleted: newTasks });
+                                setSubForm({
+                                  ...subForm,
+                                  completionStatus: e.target.checked ? 'completed' : subForm.completionStatus,
+                                  tasksCompleted: newTasks
+                                });
                               }}
                               className="rounded text-[#8E5364]"
                             />
@@ -1468,14 +1690,16 @@ export const ChallengesView: React.FC = () => {
                   <div className="pt-2.5 border-t border-[#EFE8E2] flex items-center justify-between text-xs">
                     <span className="font-bold text-stone-700">مجموع نقاط التحدي المحتسبة من المهام المنجزة:</span>
                     <span className="font-extrabold text-sm text-[#8E5364] bg-white px-3 py-1 rounded-xl border border-[#E8DFD8]">
-                      {Math.min(
-                        currentChallenge?.maxTotalPoints || 10,
-                        (currentChallenge?.tasks || []).reduce((sum: number, t: any) => {
-                          const found = subForm.tasksCompleted.find(st => st.taskId === t.id);
-                          const isChecked = found ? found.completed : true;
-                          return sum + (isChecked ? Number(t.maxPoints ?? t.points ?? 2) : 0);
-                        }, 0)
-                      )} <span className="text-[11px] text-stone-400 font-normal">/ {currentChallenge?.maxTotalPoints || 10} نقاط</span>
+                      {subForm.completionStatus === 'not_completed'
+                        ? 0
+                        : Math.min(
+                            currentChallenge?.maxTotalPoints || 10,
+                            (currentChallenge?.tasks || []).reduce((sum: number, t: any) => {
+                              const found = subForm.tasksCompleted.find(st => st.taskId === t.id);
+                              const isChecked = found ? found.completed : true;
+                              return sum + (isChecked ? Number(t.maxPoints ?? t.points ?? 2) : 0);
+                            }, 0)
+                          )} <span className="text-[11px] text-stone-400 font-normal">/ {currentChallenge?.maxTotalPoints || 10} نقاط</span>
                     </span>
                   </div>
                 )}

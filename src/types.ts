@@ -587,6 +587,7 @@ export interface DailyRecord {
 export interface AttendanceRecord {
   id: string;
   studentId: string;
+  trackId?: string;
   circleId: string;
   date: string;
   status: 'present' | 'absent_unexcused' | 'absent_excused' | 'late' | 'unrecorded';
@@ -594,6 +595,8 @@ export interface AttendanceRecord {
   achievementCardSent?: boolean;
   isManuallyCleared?: boolean;
   weeklyStarOverride?: boolean;
+  autoMarkedByChallenge?: boolean;
+  challengeId?: string;
   reason?: string;
   isArchived?: boolean;
   isLocked?: boolean;
@@ -702,6 +705,10 @@ export interface StudentChallengeSubmission {
   id: string;
   challengeId: string;
   studentId: string;
+  trackId?: string;
+  status?: 'completed' | 'not_completed';
+  hijriDate?: string;
+  hijriDateLabel?: string;
   partnerStudentId?: string;
   partnerStudentName?: string;
   tasksCompleted: string[] | any;

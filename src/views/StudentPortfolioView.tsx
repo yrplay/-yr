@@ -10,6 +10,15 @@ import {
 import { OfficialSeal } from '../components/OfficialSeal';
 import { isStudentDefaultNoorania } from './MonthlyPlansView';
 import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName, hasStudentAbsenceWarningHistory, isSaqaaTrack } from '../types';
+import { getHijriParts } from '../utils/hijriDate';
+import {
+  buildScopeFromCycleFilter,
+  buildScopeFromMonthlyPlan,
+  collectHistoricalHijriCycles,
+  findBestCycleOrPlanScopeForStudent,
+  isArchivedStudentInMonthOrCycle,
+  resolveActiveCycleLabel
+} from '../services/monthScopedArchivedFilter';
 
 interface StudentPortfolioViewProps {
   initialStudentId?: string;
@@ -25,18 +34,75 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     students, circles, tracks, users, monthlyPlans, studentPlans,
     dailyRecords, attendanceRecords, studentAtqiniSubmissions,
     studentChallengeSubmissions, studentExamResults, monthlyExams,
+    studentSubscriptions, challenges,
     allStudentScores, settings, showToast, updateSettings,
     saveStudentPlan, updateStudent, saveDailyRecord, saveExamResult,
     selectedTrackId
   } = useApp();
+
+  const activeHijriYear = React.useMemo(() => {
+    const p = getHijriParts();
+    return p.year >= 1448 ? p.year : 1448;
+  }, []);
+
+  const activeCurrentCycleLabel = React.useMemo(
+    () => resolveActiveCycleLabel(tracks, selectedTrackId, settings?.currentHijriMonth),
+    [tracks, selectedTrackId, settings?.currentHijriMonth]
+  );
+
+  const archiveScopeCollections = React.useMemo(
+    () => ({
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions,
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    }),
+    [
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions,
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    ]
+  );
 
   const initialTargetStudent = initialStudentId ? students.find(s => s.id === initialStudentId) : undefined;
   const isInitialStudentArchived = initialTargetStudent
     ? isStudentEffectivelyArchived(initialTargetStudent, circles, tracks)
     : false;
 
-  const [selectedPortfolioScope, setSelectedPortfolioScope] = useState<string>(
-    isInitialStudentArchived ? 'archived_previous' : 'active_current'
+  const resolveScopeForTargetStudent = React.useCallback(
+    (target: typeof initialTargetStudent): string => {
+      if (!target) return 'active_current';
+      const activeScope = buildScopeFromCycleFilter(activeCurrentCycleLabel, tracks, activeHijriYear);
+      if (isArchivedStudentInMonthOrCycle(target, activeScope, archiveScopeCollections)) {
+        return 'active_current';
+      }
+      const best = findBestCycleOrPlanScopeForStudent(target, archiveScopeCollections);
+      if (best?.type === 'plan') return best.id;
+      if (best?.type === 'cycle') return `cycle:${best.label}`;
+      return 'active_current';
+    },
+    [activeCurrentCycleLabel, tracks, activeHijriYear, archiveScopeCollections]
+  );
+
+  const [selectedPortfolioScope, setSelectedPortfolioScope] = useState<string>(() =>
+    isInitialStudentArchived ? resolveScopeForTargetStudent(initialTargetStudent) : 'active_current'
   );
   const [studentFilterMode, setStudentFilterMode] = useState<'all' | 'active' | 'archived'>(
     isInitialStudentArchived ? 'archived' : 'all'
@@ -47,19 +113,12 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       const target = students.find(s => s.id === initialStudentId);
       if (target) {
         const archived = isStudentEffectivelyArchived(target, circles, tracks);
-        setSelectedPortfolioScope(archived ? 'archived_previous' : 'active_current');
+        setSelectedPortfolioScope(archived ? resolveScopeForTargetStudent(target) : 'active_current');
         setStudentFilterMode(archived ? 'archived' : 'all');
         setSelectedStudentId(target.id);
       }
     }
-  }, [initialStudentId, students, circles, tracks]);
-
-  const isHistoricalPortfolioMode = React.useMemo(() => {
-    if (selectedPortfolioScope === 'active_current') return false;
-    if (selectedPortfolioScope === 'archived_previous') return true;
-    const plan = monthlyPlans.find(p => p.id === selectedPortfolioScope);
-    return plan ? isPlanHistoricalOrArchived(plan, monthlyPlans) : false;
-  }, [selectedPortfolioScope, monthlyPlans]);
+  }, [initialStudentId, students, circles, tracks, resolveScopeForTargetStudent]);
 
   const trackScopedStudents = React.useMemo(() => {
     return deduplicateStudentsByName(
@@ -72,29 +131,68 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     );
   }, [students, circles, selectedTrackId]);
 
-  const activeStudentsCount = React.useMemo(
-    () => trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks)).length,
+  const historicalCycleOptions = React.useMemo(
+    () =>
+      collectHistoricalHijriCycles(trackScopedStudents, archiveScopeCollections, selectedTrackId).filter(
+        label => label !== activeCurrentCycleLabel
+      ),
+    [trackScopedStudents, archiveScopeCollections, selectedTrackId, activeCurrentCycleLabel]
+  );
+
+  const trackScopedPlans = React.useMemo(() => {
+    if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
+    return monthlyPlans.filter(p => !p.trackId || p.trackId === selectedTrackId);
+  }, [monthlyPlans, selectedTrackId]);
+
+  const selectedPortfolioMonthScope = React.useMemo(() => {
+    if (selectedPortfolioScope === 'active_current') {
+      return buildScopeFromCycleFilter(activeCurrentCycleLabel, tracks, activeHijriYear);
+    }
+    if (selectedPortfolioScope.startsWith('cycle:')) {
+      return buildScopeFromCycleFilter(selectedPortfolioScope.slice(6), tracks, activeHijriYear);
+    }
+    const plan = monthlyPlans.find(p => p.id === selectedPortfolioScope);
+    if (plan) {
+      return buildScopeFromMonthlyPlan(plan, tracks, activeHijriYear);
+    }
+    return buildScopeFromCycleFilter(activeCurrentCycleLabel, tracks, activeHijriYear);
+  }, [selectedPortfolioScope, activeCurrentCycleLabel, tracks, activeHijriYear, monthlyPlans]);
+
+  const activeScopeDisplayLabel = React.useMemo(() => {
+    if (selectedPortfolioScope === 'active_current') return activeCurrentCycleLabel;
+    if (selectedPortfolioScope.startsWith('cycle:')) return selectedPortfolioScope.slice(6);
+    const plan = monthlyPlans.find(p => p.id === selectedPortfolioScope);
+    return plan ? `${plan.title} (${plan.hijriMonth})` : activeCurrentCycleLabel;
+  }, [selectedPortfolioScope, activeCurrentCycleLabel, monthlyPlans]);
+
+  const activeList = React.useMemo(
+    () => trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks)),
     [trackScopedStudents, circles, tracks]
   );
 
-  const archivedStudentsCount = React.useMemo(
-    () => trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks)).length,
-    [trackScopedStudents, circles, tracks]
+  const monthScopedArchivedList = React.useMemo(
+    () =>
+      trackScopedStudents.filter(
+        s =>
+          isStudentEffectivelyArchived(s, circles, tracks) &&
+          isArchivedStudentInMonthOrCycle(s, selectedPortfolioMonthScope, archiveScopeCollections)
+      ),
+    [trackScopedStudents, circles, tracks, selectedPortfolioMonthScope, archiveScopeCollections]
   );
+
+  const activeStudentsCount = activeList.length;
+  const archivedStudentsCount = monthScopedArchivedList.length;
 
   const availableStudents = React.useMemo(() => {
-    const activeList = trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
-    const archivedList = trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
-
-    if (selectedPortfolioScope === 'archived_previous' || studentFilterMode === 'archived') {
-      return archivedList.length > 0 ? archivedList : trackScopedStudents;
+    if (studentFilterMode === 'archived') {
+      return monthScopedArchivedList;
     }
     if (studentFilterMode === 'active') {
       return activeList;
     }
-    // Combined active + archived list so archived students can always be selected for portfolios & certificates without unarchiving
-    return [...activeList, ...archivedList];
-  }, [trackScopedStudents, circles, tracks, selectedPortfolioScope, studentFilterMode]);
+    // في العرض المدمج: الطالبات النشطات + المؤرشفات اللاتي ينتمين للشهر الهجري / الدورة المحددة فقط
+    return [...activeList, ...monthScopedArchivedList];
+  }, [activeList, monthScopedArchivedList, studentFilterMode]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || availableStudents[0]?.id || students[0]?.id || ''
@@ -106,10 +204,10 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     }
   }, [availableStudents, selectedStudentId]);
 
-  const student = availableStudents.find(s => s.id === selectedStudentId) || availableStudents[0] || students[0];
+  const student = availableStudents.find(s => s.id === selectedStudentId) || availableStudents[0] || null;
   const circle = circles.find(c => c.id === student?.circleId);
   const track = tracks.find(t => t.id === student?.trackId) || tracks[0];
-  const score = allStudentScores[student?.id];
+  const score = student ? allStudentScores[student.id] : undefined;
   const isSelectedStudentArchived = student ? isStudentEffectivelyArchived(student, circles, tracks) : false;
   const hasSelectedStudentAbsenceWarning = student
     ? hasStudentAbsenceWarningHistory(
@@ -135,7 +233,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const studentExams = studentExamResults.filter(e => e.studentId === student?.id);
   const studentTrackId = student?.trackId || circle?.trackId;
   const scopePlan =
-    selectedPortfolioScope !== 'active_current' && selectedPortfolioScope !== 'archived_previous'
+    selectedPortfolioScope !== 'active_current' && !selectedPortfolioScope.startsWith('cycle:')
       ? monthlyPlans.find(p => p.id === selectedPortfolioScope)
       : undefined;
   const effectiveScopePlan = scopePlan || currentPlan;
@@ -977,10 +1075,6 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     }
   };
 
-  if (!student) {
-    return <div className="p-8 text-center text-stone-500">لا توجد طالبة محددة</div>;
-  }
-
   return (
     <div className="space-y-6">
 
@@ -990,30 +1084,24 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
           <ScrollText className="w-6 h-6 text-[#9A5643] shrink-0" />
           <div>
             <label className="block text-[11px] font-bold text-stone-600 mb-0.5">
-              الفترة / الخطة الشهرية:
+              الشهر الهجري / الدورة أو الخطة:
             </label>
             <select
               value={selectedPortfolioScope}
-              onChange={e => {
-                const nextScope = e.target.value;
-                setSelectedPortfolioScope(nextScope);
-                if (nextScope === 'archived_previous') {
-                  setStudentFilterMode('archived');
-                } else if (studentFilterMode === 'archived') {
-                  setStudentFilterMode('all');
-                }
-              }}
+              onChange={e => setSelectedPortfolioScope(e.target.value)}
               className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-[#FAF6F2] text-[#7B3F30] focus:ring-2 focus:ring-[#8E5364]"
             >
-              <option value="active_current">الشهر الحالي النشط (النشطات والمؤرشفات)</option>
-              {monthlyPlans
-                .filter(p => isPlanHistoricalOrArchived(p, monthlyPlans))
-                .map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} ({p.hijriMonth} - مؤرشف)
-                  </option>
-                ))}
-              <option value="archived_previous">أرشيف الشهور والحلقات السابقة (الطالبات المؤرشفات فقط)</option>
+              <option value="active_current">الشهر / الدورة النشطة ({activeCurrentCycleLabel})</option>
+              {trackScopedPlans.map(p => (
+                <option key={p.id} value={p.id}>
+                  {p.title} ({p.hijriMonth}{isPlanHistoricalOrArchived(p, monthlyPlans) ? ' - مؤرشف' : ''})
+                </option>
+              ))}
+              {historicalCycleOptions.map(cycleLabel => (
+                <option key={`cycle:${cycleLabel}`} value={`cycle:${cycleLabel}`}>
+                  دورة / شهر: {cycleLabel}
+                </option>
+              ))}
             </select>
           </div>
           <div>
@@ -1022,30 +1110,32 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <select
-                value={selectedStudentId}
+                value={student?.id || ''}
+                disabled={availableStudents.length === 0}
                 onChange={e => setSelectedStudentId(e.target.value)}
-                className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-[#8E5364]"
+                className="px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-[#8E5364] disabled:opacity-60"
               >
-                {availableStudents.map(s => {
-                  const c = circles.find(ci => ci.id === s.circleId);
-                  const isStArchived = isStudentEffectivelyArchived(s, circles, tracks);
-                  return (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.code}) - {c?.name || 'غير محدد'}{isStArchived ? ' [مؤرشفة]' : ''}
-                    </option>
-                  );
-                })}
+                {availableStudents.length === 0 ? (
+                  <option value="">لا توجد طالبات ضمن هذا التصفية</option>
+                ) : (
+                  availableStudents.map(s => {
+                    const c = circles.find(ci => ci.id === s.circleId);
+                    const isStArchived = isStudentEffectivelyArchived(s, circles, tracks);
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code}) - {c?.name || 'غير محدد'}{isStArchived ? ' [مؤرشفة]' : ''}
+                      </option>
+                    );
+                  })
+                )}
               </select>
 
               <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-[#FAF6F2] border border-[#E8DFD8]">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (selectedPortfolioScope === 'archived_previous') setSelectedPortfolioScope('active_current');
-                    setStudentFilterMode('all');
-                  }}
+                  onClick={() => setStudentFilterMode('all')}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                    studentFilterMode === 'all' && selectedPortfolioScope !== 'archived_previous'
+                    studentFilterMode === 'all'
                       ? 'bg-theme-primary text-white shadow-2xs'
                       : 'text-stone-600 hover:text-theme-primary'
                   }`}
@@ -1054,10 +1144,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (selectedPortfolioScope === 'archived_previous') setSelectedPortfolioScope('active_current');
-                    setStudentFilterMode('active');
-                  }}
+                  onClick={() => setStudentFilterMode('active')}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                     studentFilterMode === 'active'
                       ? 'bg-theme-primary text-white shadow-2xs'
@@ -1070,7 +1157,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                   type="button"
                   onClick={() => setStudentFilterMode('archived')}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 ${
-                    studentFilterMode === 'archived' || selectedPortfolioScope === 'archived_previous'
+                    studentFilterMode === 'archived'
                       ? 'bg-theme-primary text-white shadow-2xs'
                       : 'text-stone-600 hover:text-theme-primary'
                   }`}
@@ -1081,7 +1168,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
               </div>
             </div>
           </div>
-          {(isSelectedStudentArchived || hasSelectedStudentAbsenceWarning) && (
+          {student && (isSelectedStudentArchived || hasSelectedStudentAbsenceWarning) && (
             <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
               {isSelectedStudentArchived && (
                 <span className="px-2.5 py-1 rounded-full bg-[#F6EFEA] text-[#7B3F30] border border-[#DFCEBF] text-[11px] font-bold inline-flex items-center gap-1">
@@ -1106,8 +1193,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {/* Quick PDF Export */}
           <button
+            disabled={!student}
             onClick={handleDownloadPdf}
-            className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 transition cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold text-rose-700 transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
             title="تنزيل الشهادة بصيغة PDF"
           >
             <FileText className="w-3.5 h-3.5 text-rose-600" />
@@ -1116,8 +1204,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
 
           {/* Quick HTML Export */}
           <button
+            disabled={!student}
             onClick={handleDownloadHtml}
-            className="flex items-center gap-1.5 px-3 py-2 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-xl text-xs font-bold text-stone-700 transition cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 px-3 py-2 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-xl text-xs font-bold text-stone-700 transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
             title="تنزيل الشهادة بصيغة HTML مستقلة"
           >
             <Download className="w-3.5 h-3.5 text-stone-500" />
@@ -1126,15 +1215,38 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
 
           {/* Dedicated Preview Modal Button */}
           <button
+            disabled={!student}
             onClick={() => setShowPreviewModal(true)}
             style={{ backgroundColor: customPrimaryColor }}
-            className="flex items-center gap-1.5 px-4 py-2 hover:brightness-105 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 hover:brightness-105 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Eye className="w-4 h-4" />
             <span>معاينة الشهادة وتنسيقها</span>
           </button>
         </div>
       </div>
+
+      {!student ? (
+        <div className="bg-white rounded-3xl border border-[#E8DFD8] p-10 text-center space-y-3 shadow-2xs">
+          <Archive className="w-10 h-10 text-[#9A5643]/60 mx-auto" />
+          <h3 className="text-base font-bold text-stone-800 font-quran">
+            {studentFilterMode === 'archived'
+              ? `لا توجد طالبات مؤرشفات مسجلات ضمن ${activeScopeDisplayLabel}`
+              : 'لا توجد طالبات متاحات ضمن هذا النطاق حالياً'}
+          </h3>
+          <p className="text-xs text-stone-500 max-w-md mx-auto">
+            تُعرض هنا فقط الطالبات المؤرشفات اللاتي لديهن تسجيل أو سداد أو حضور أو درجات خلال الشهر الهجري أو الدورة المحددة، مع استبعاد أشهر الأرشيف السابقة.
+          </p>
+          <button
+            type="button"
+            onClick={() => setStudentFilterMode('all')}
+            className="px-4 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
+          >
+            عرض كافة الطالبات في الفترة المحددة
+          </button>
+        </div>
+      ) : (
+        <>
 
       {/* Official Certificate & Portfolio Document Card (On-Screen View) */}
       <div
@@ -2375,6 +2487,8 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
 
           </div>
         </div>
+      )}
+        </>
       )}
 
     </div>

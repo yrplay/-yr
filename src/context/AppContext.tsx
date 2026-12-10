@@ -27,7 +27,7 @@ import {
   createOperationId
 } from '../services/cloudSyncHelpers';
 import { summarizeDailyPageProgress } from '../services/recitationProgress';
-import { getHijriParts, getTodayISO } from '../utils/hijriDate';
+import { formatHijriDate, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import {
   CANONICAL_HIJRI_MONTHS,
   extractHijriDayFromInput,
@@ -4543,11 +4543,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     circleIdFallback?: string,
     earlyPrepOverride?: boolean,
     forcePresent: boolean = true,
-    statusOverride?: AttendanceRecord['status']
+    statusOverride?: AttendanceRecord['status'],
+    syncMeta?: {
+      trackId?: string;
+      autoMarkedByChallenge?: boolean;
+      challengeId?: string;
+      recordedByOverride?: string;
+    }
   ): AttendanceRecord[] => {
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
     const studentObj = currentStudents.find((s: Student) => s.id === studentId);
     const circleId = circleIdFallback || studentObj?.circleId || '';
+    const circleObj = currentCircles.find((c: Circle) => c.id === circleId);
+    const resolvedTrackId = syncMeta?.trackId || studentObj?.trackId || circleObj?.trackId || '';
     const uniqueDates = Array.from(new Set(dates.filter(Boolean)));
     let nextAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
       masterStateRef.current.attendanceRecords || attendanceRecords || []
@@ -4558,6 +4567,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const existingAtt = nextAtt.find(
         (a: AttendanceRecord) => a.studentId === studentId && a.date === targetDate
       );
+
+      if (existingAtt?.isLocked && existingAtt?.isArchived) {
+        return;
+      }
 
       const resolvedStatus = statusOverride
         ? statusOverride
@@ -4571,17 +4584,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(existingAtt || {}),
         id: existingAtt?.id || cleanAttId,
         studentId,
+        ...(resolvedTrackId ? { trackId: resolvedTrackId } : {}),
         circleId: circleId || existingAtt?.circleId || '',
         date: targetDate,
         status: resolvedStatus,
         isManuallyCleared: false,
+        autoMarkedByChallenge: syncMeta?.autoMarkedByChallenge !== undefined
+          ? syncMeta.autoMarkedByChallenge
+          : (resolvedStatus === 'present' ? false : existingAtt?.autoMarkedByChallenge),
+        ...(syncMeta?.challengeId !== undefined ? { challengeId: syncMeta.challengeId } : {}),
         earlyPrepCardSent: isAbsent
           ? false
           : earlyPrepOverride !== undefined
             ? earlyPrepOverride
             : !!(existingAtt?.earlyPrepCardSent),
         reason: resolvedStatus === 'present' ? undefined : existingAtt?.reason,
-        recordedBy: currentUser?.name || existingAtt?.recordedBy || 'معلمة الحلقة',
+        recordedBy: syncMeta?.recordedByOverride || currentUser?.name || existingAtt?.recordedBy || 'معلمة الحلقة',
         recordedAt: new Date().toISOString()
       };
 
@@ -4761,6 +4779,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date: recDate,
       status: finalStatus,
       isManuallyCleared: record.isManuallyCleared ?? false,
+      autoMarkedByChallenge: record.autoMarkedByChallenge ?? false,
       weeklyStarOverride: record.weeklyStarOverride !== undefined ? record.weeklyStarOverride : existingAtt?.weeklyStarOverride,
       earlyPrepCardSent: isAbsentOrUnrecorded ? false : !!record.earlyPrepCardSent,
       achievementCardSent: isAbsentOrUnrecorded
@@ -5573,16 +5592,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const cleanId = existingSub?.id || sub.id || `cs_${sub.challengeId}_${sub.studentId}`;
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const currentChallenges = masterStateRef.current.challenges?.length ? masterStateRef.current.challenges : challenges;
     const studentObj = currentStudents.find((s: Student) => s.id === sub.studentId);
+    const circleObj = currentCircles.find((c: Circle) => c.id === studentObj?.circleId);
+    const targetChallenge = currentChallenges.find((c: Challenge) => c.id === (sub.challengeId || existingSub?.challengeId));
+    const resolvedTrackId = sub.trackId || studentObj?.trackId || circleObj?.trackId || targetChallenge?.trackId || '';
     const nowIso = new Date().toISOString();
 
-    const earlyPoints = sub.earlyPrepPointsEarned !== undefined
-      ? Number(sub.earlyPrepPointsEarned)
-      : (existingSub?.earlyPrepPointsEarned || 0);
+    const todayIso = getTodayISO();
+    const thursdayIso = getThisWeekThursdayISO(todayIso);
+    const selectedParsed = selectedDate ? parseDateInput(selectedDate) : null;
+    const defaultChallengeDateKey = selectedParsed && selectedParsed.getDay() === 4
+      ? selectedDate
+      : getThisWeekThursdayISO(selectedDate || todayIso);
+    const resolvedDateKey = sub.hijriDate || existingSub?.hijriDate || defaultChallengeDateKey;
+    const resolvedHijriLabel = sub.hijriDateLabel || existingSub?.hijriDateLabel || formatHijriDate(resolvedDateKey, { includeWeekday: true });
 
-    const isEarlyCompleted = sub.earlyAchievementCompleted !== undefined
-      ? !!sub.earlyAchievementCompleted
-      : (earlyPoints > 0);
+    const isNotCompleted = sub.status === 'not_completed';
+    const wasNotCompleted = existingSub?.status === 'not_completed';
+
+    const earlyPoints = isNotCompleted
+      ? 0
+      : (sub.earlyPrepPointsEarned !== undefined
+          ? Number(sub.earlyPrepPointsEarned)
+          : (existingSub?.earlyPrepPointsEarned || 0));
+
+    const isEarlyCompleted = isNotCompleted
+      ? false
+      : (sub.earlyAchievementCompleted !== undefined
+          ? !!sub.earlyAchievementCompleted
+          : (earlyPoints > 0));
+
+    const normalizedTasksCompleted = isNotCompleted
+      ? (Array.isArray(sub.tasksCompleted)
+          ? sub.tasksCompleted.map((t: any) =>
+              typeof t === 'object' && t !== null
+                ? { ...t, completed: false, earnedPoints: 0 }
+                : t
+            )
+          : [])
+      : (sub.tasksCompleted ?? existingSub?.tasksCompleted ?? []);
+
+    const normalizedPeerReview = isNotCompleted
+      ? {
+          ...(existingSub?.peerReviewEvaluation || {}),
+          ...(sub.peerReviewEvaluation || {}),
+          jointRevisionCompleted: false,
+          commitmentScore: 0,
+          detectedErrorsScore: 0,
+          correctionScore: 0,
+          collaborationScore: 0,
+          onTimeScore: 0,
+          totalEarned: 0
+        }
+      : (sub.peerReviewEvaluation ?? existingSub?.peerReviewEvaluation);
 
     const newSub: StudentChallengeSubmission = {
       ...existingSub,
@@ -5590,12 +5654,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       id: cleanId,
       challengeId: sub.challengeId || existingSub?.challengeId || '',
       studentId: sub.studentId || existingSub?.studentId || '',
+      ...(resolvedTrackId ? { trackId: resolvedTrackId } : {}),
+      status: isNotCompleted ? 'not_completed' : 'completed',
+      hijriDate: resolvedDateKey,
+      hijriDateLabel: resolvedHijriLabel,
       partnerStudentId: sub.partnerStudentId ?? existingSub?.partnerStudentId,
       partnerStudentName: sub.partnerStudentName ?? existingSub?.partnerStudentName,
-      tasksCompleted: sub.tasksCompleted ?? existingSub?.tasksCompleted ?? [],
+      tasksCompleted: normalizedTasksCompleted,
       earlyPrepPointsEarned: earlyPoints,
       earlyAchievementCompleted: isEarlyCompleted,
-      totalPointsEarned: sub.totalPointsEarned !== undefined ? Number(sub.totalPointsEarned) : (existingSub?.totalPointsEarned || 0),
+      peerReviewEvaluation: normalizedPeerReview,
+      totalPointsEarned: isNotCompleted
+        ? 0
+        : (sub.totalPointsEarned !== undefined ? Number(sub.totalPointsEarned) : (existingSub?.totalPointsEarned || 0)),
       teacherNotes: sub.teacherNotes !== undefined ? sub.teacherNotes : (existingSub?.teacherNotes || ''),
       evaluatedBy: currentUser?.name || existingSub?.evaluatedBy || 'معلمة الحلقة',
       evaluatedAt: existingSub?.evaluatedAt || nowIso,
@@ -5617,28 +5688,108 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       } catch {}
     }
 
-    // Challenge-Driven Attendance: automatically mark student as "حاضرة" (Present) for today, Thursday, and selectedDate
-    const todayIso = getTodayISO();
-    const thursdayIso = getThisWeekThursdayISO(todayIso);
-    const datesToSync = Array.from(new Set([todayIso, thursdayIso, selectedDate].filter(Boolean)));
-    const nextAtt = newSub.studentId
-      ? upsertAttendanceForDates(
+    const currentAtt = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
+    );
+    const existingAttOnDate = currentAtt.find(
+      (a: AttendanceRecord) => a.studentId === newSub.studentId && a.date === resolvedDateKey
+    );
+
+    let nextAtt: AttendanceRecord[] = currentAtt;
+    let rolledBackFromAutoAbsence = false;
+    let syncedAbsenceStatus: AttendanceRecord['status'] | null = null;
+
+    if (newSub.studentId) {
+      if (isNotCompleted) {
+        if (existingAttOnDate?.isLocked && existingAttOnDate?.isArchived) {
+          showToast('سجل الحضور لهذا اليوم مؤرشف ومقفل — تم حفظ عدم الإنجاز دون تعديل سجل الحضور المؤرشف', 'info');
+        } else {
+          // Default to unexcused absence unless already marked absent_excused
+          const targetAbsenceStatus: AttendanceRecord['status'] =
+            existingAttOnDate?.status === 'absent_excused' ? 'absent_excused' : 'absent_unexcused';
+          const autoFlag = existingAttOnDate?.status === 'absent_excused'
+            ? !!existingAttOnDate.autoMarkedByChallenge
+            : true;
+          syncedAbsenceStatus = targetAbsenceStatus;
+          nextAtt = upsertAttendanceForDates(
+            newSub.studentId,
+            [resolvedDateKey],
+            studentObj?.circleId,
+            false,
+            false,
+            targetAbsenceStatus,
+            {
+              trackId: resolvedTrackId,
+              autoMarkedByChallenge: autoFlag,
+              challengeId: newSub.challengeId,
+              recordedByOverride: targetAbsenceStatus === 'absent_excused'
+                ? (existingAttOnDate?.recordedBy || 'معلمة الحلقة')
+                : 'تلقائي (عدم إنجاز التحدي)'
+            }
+          );
+        }
+      } else if (wasNotCompleted) {
+        const wasAutoMarkedAbsent =
+          !existingAttOnDate ||
+          existingAttOnDate.status === 'unrecorded' ||
+          existingAttOnDate.status === 'present' ||
+          existingAttOnDate.autoMarkedByChallenge === true ||
+          (existingAttOnDate.recordedBy || '').includes('تحديات') ||
+          (existingAttOnDate.recordedBy || '').includes('عدم إنجاز التحدي');
+
+        if (wasAutoMarkedAbsent && !(existingAttOnDate?.isLocked && existingAttOnDate?.isArchived)) {
+          rolledBackFromAutoAbsence =
+            existingAttOnDate?.status === 'absent_unexcused' || existingAttOnDate?.status === 'absent_excused';
+          nextAtt = upsertAttendanceForDates(
+            newSub.studentId,
+            [resolvedDateKey],
+            studentObj?.circleId,
+            isEarlyCompleted ? true : undefined,
+            true,
+            'present',
+            {
+              trackId: resolvedTrackId,
+              autoMarkedByChallenge: false,
+              challengeId: newSub.challengeId,
+              recordedByOverride: 'تلقائي (تحديات الخميس)'
+            }
+          );
+        }
+      } else {
+        // Challenge-Driven Attendance: automatically mark student as "حاضرة" (Present) for challenge date, today, Thursday, and selectedDate
+        const datesToSync = Array.from(new Set([resolvedDateKey, todayIso, thursdayIso, selectedDate].filter(Boolean)));
+        nextAtt = upsertAttendanceForDates(
           newSub.studentId,
           datesToSync,
           studentObj?.circleId,
           isEarlyCompleted ? true : undefined,
-          true
-        )
-      : (masterStateRef.current.attendanceRecords || attendanceRecords);
+          true,
+          undefined,
+          {
+            trackId: resolvedTrackId,
+            autoMarkedByChallenge: false,
+            challengeId: newSub.challengeId
+          }
+        );
+      }
+    }
 
-    const nextLogs = appendAuditEntry(
-      'grade',
-      'challenge',
-      `رصد نتيجة التحدي والمراجعة الثنائية للطالبة ${studentObj?.name || newSub.studentId} (${newSub.totalPointsEarned} نقطة) + تسجيل حضور الخميس تلقائياً ✅`,
-      cleanId
-    );
+    const logDescription = isNotCompleted
+      ? `رصد عدم إنجاز التحدي (${resolvedHijriLabel}) للطالبة ${studentObj?.name || newSub.studentId} وتسجيلها (${syncedAbsenceStatus === 'absent_excused' ? 'غائبة بعذر' : 'غائبة بدون عذر'}) في الحضور تلقائياً`
+      : rolledBackFromAutoAbsence
+        ? `تعديل نتيجة التحدي للطالبة ${studentObj?.name || newSub.studentId} إلى (تمت بنجاح) واستعادة حضورها ليوم ${resolvedHijriLabel} تلقائياً ✅`
+        : `رصد نتيجة التحدي والمراجعة الثنائية للطالبة ${studentObj?.name || newSub.studentId} (${newSub.totalPointsEarned} نقطة) + تسجيل حضور الخميس تلقائياً ✅`;
+
+    const nextLogs = appendAuditEntry('grade', 'challenge', logDescription, cleanId);
     persistState({ studentChallengeSubmissions: next, attendanceRecords: nextAtt, auditLogs: nextLogs });
-    showToast('تم رصد نتيجة التحدي وتسجيل حضور الطالبة ليوم الخميس تلقائياً ✅');
+
+    if (isNotCompleted) {
+      showToast('تم رصد عدم الإنجاز وتسجيل الطالبة (غائبة) في الحضور تلقائياً');
+    } else if (rolledBackFromAutoAbsence) {
+      showToast('تم تعديل حالة التحدي إلى (تمت بنجاح) واستعادة حضور الطالبة ليوم الخميس تلقائياً ✅');
+    } else {
+      showToast('تم رصد نتيجة التحدي وتسجيل حضور الطالبة ليوم الخميس تلقائياً ✅');
+    }
   };
 
   const toggleChallengeEarlyAchievement = async (challengeId: string, studentId: string) => {
@@ -5707,6 +5858,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       id: stableId,
       challengeId,
       studentId,
+      ...(nextAwarded ? { status: 'completed' as const } : {}),
       partnerStudentId: studentObj?.partnerStudentId || existingSub?.partnerStudentId,
       partnerStudentName: studentObj?.partnerStudentName || existingSub?.partnerStudentName,
       tasksCompleted: updatedTasks,
@@ -5738,13 +5890,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     // Sync Challenge Early Achievement with Thursday/Today/SelectedDate Attendance & Early Prep sheet
     const todayIso = getTodayISO();
     const thursdayIso = getThisWeekThursdayISO(todayIso);
-    const datesToSync = Array.from(new Set([todayIso, thursdayIso, selectedDate].filter(Boolean)));
+    const datesToSync = Array.from(new Set([existingSub?.hijriDate, todayIso, thursdayIso, selectedDate].filter(Boolean) as string[]));
     const nextAtt = upsertAttendanceForDates(
       studentId,
       datesToSync,
       studentObj?.circleId,
       nextAwarded,
-      nextAwarded
+      nextAwarded,
+      undefined,
+      nextAwarded ? { autoMarkedByChallenge: false, challengeId } : undefined
     );
 
     const studentName = studentObj?.name || studentId;
@@ -6826,10 +6980,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     });
     sChallenges.forEach(sub => {
+      if (sub.status === 'not_completed') return;
       const hasActivity = (sub.totalPointsEarned ?? 0) > 0 || (sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted || !!sub.peerReviewEvaluation?.jointRevisionCompleted;
       if (!hasActivity) return;
-      const rawDate = (sub.evaluatedAt || sub.updatedAt || '').split('T')[0] || new Date().toISOString().split('T')[0];
-      const thursdayDate = getThisWeekThursdayISO(rawDate);
+      const rawDate = sub.hijriDate || (sub.evaluatedAt || sub.updatedAt || '').split('T')[0] || new Date().toISOString().split('T')[0];
+      const thursdayDate = sub.hijriDate || getThisWeekThursdayISO(rawDate);
       const existing = attendanceByDate.get(thursdayDate);
       // Do NOT auto-populate if the record was manually cleared/deleted by the teacher
       if (existing?.isManuallyCleared) return;

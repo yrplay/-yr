@@ -14,11 +14,18 @@ import {
   formatHijriDate, formatHijriShort, formatHijriDateTime,
   HijriDateNavigationBar, getTodayISO, getHijriParts, shiftHijriDay
 } from '../utils/hijriDate';
+import {
+  buildScopeFromAtqiniAssignment,
+  buildScopeFromHijriDate,
+  isArchivedStudentInMonthOrCycle
+} from '../services/monthScopedArchivedFilter';
 
 export const AtqiniView: React.FC = () => {
   const {
     atqiniAssignments, studentAtqiniSubmissions, students, circles, tracks,
     attendanceRecords, allStudentScores,
+    monthlyPlans, studentPlans, studentSubscriptions, dailyRecords,
+    studentChallengeSubmissions, studentExamResults, monthlyExams, challenges,
     createAtqiniAssignment, updateAtqiniAssignment, deleteAtqiniAssignment,
     saveAtqiniSubmission, deleteStudentAtqiniSubmission, currentUser,
     quickModalAction, clearQuickModal, showToast, selectedTrackId
@@ -55,6 +62,47 @@ export const AtqiniView: React.FC = () => {
 
   const isCurrentArchived = isAtqiniAssignmentArchived(currentAssignment);
 
+  const todayIso = React.useMemo(() => getTodayISO(), []);
+  const [selectedSessionDate, setSelectedSessionDate] = useState<string>(todayIso);
+
+  const selectedMonthScope = React.useMemo(() => {
+    if (isCurrentArchived && currentAssignment) {
+      return buildScopeFromAtqiniAssignment(currentAssignment, tracks, selectedSessionDate);
+    }
+    return buildScopeFromHijriDate(selectedSessionDate);
+  }, [isCurrentArchived, currentAssignment, tracks, selectedSessionDate]);
+
+  const archiveScopeCollections = React.useMemo(
+    () => ({
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions,
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    }),
+    [
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions,
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    ]
+  );
+
   const trackScopedStudents = React.useMemo(() => {
     return students.filter(s => {
       if (!selectedTrackId || selectedTrackId === 'all') return true;
@@ -64,35 +112,47 @@ export const AtqiniView: React.FC = () => {
     });
   }, [students, circles, selectedTrackId]);
 
-  const archivedTrackStudentsCount = React.useMemo(
+  const monthScopedArchivedStudents = React.useMemo(
     () =>
       deduplicateStudentsByName(
-        trackScopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks))
-      ).length,
-    [trackScopedStudents, circles, tracks]
+        trackScopedStudents.filter(
+          s =>
+            isStudentEffectivelyArchived(s, circles, tracks) &&
+            isArchivedStudentInMonthOrCycle(s, selectedMonthScope, archiveScopeCollections)
+        )
+      ),
+    [trackScopedStudents, circles, tracks, selectedMonthScope, archiveScopeCollections]
   );
 
+  const archivedTrackStudentsCount = monthScopedArchivedStudents.length;
+
   const availableStudents = React.useMemo(() => {
+    const activeOnly = deduplicateStudentsByName(
+      trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
+    );
     if (!isCurrentArchived) {
       if (!showArchivedStudents) {
-        return deduplicateStudentsByName(
-          trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
-        );
+        return activeOnly;
       }
-      const deduped = deduplicateStudentsByName(trackScopedStudents);
-      const activeOnly = deduped.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
-      const archivedOnly = deduped.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
-      return [...activeOnly, ...archivedOnly];
+      return [...activeOnly, ...monthScopedArchivedStudents];
     }
 
-    // في الواجبات المؤرشفة: الحفاظ على السجل التاريخي الكامل للطالبات المؤرشفات أو اللاتي لديهن رصد في هذا الواجب
-    const historicalStudents = trackScopedStudents.filter(
-      s =>
-        isStudentEffectivelyArchived(s, circles, tracks) ||
-        studentAtqiniSubmissions.some(sub => sub.assignmentId === currentAssignment?.id && sub.studentId === s.id)
+    // في الواجبات المؤرشفة: الحفاظ على الطالبات اللاتي لديهن رصد في هذا الواجب أو المؤرشفات ضمن نفس الشهر الهجري فقط
+    const activeWithSubmission = activeOnly.filter(s =>
+      studentAtqiniSubmissions.some(sub => sub.assignmentId === currentAssignment?.id && sub.studentId === s.id)
     );
-    return historicalStudents.length > 0 ? historicalStudents : trackScopedStudents;
-  }, [trackScopedStudents, circles, tracks, isCurrentArchived, showArchivedStudents, studentAtqiniSubmissions, currentAssignment?.id]);
+    const historicalStudents = [...activeWithSubmission, ...monthScopedArchivedStudents];
+    return historicalStudents.length > 0 ? historicalStudents : activeOnly;
+  }, [
+    trackScopedStudents,
+    circles,
+    tracks,
+    isCurrentArchived,
+    showArchivedStudents,
+    monthScopedArchivedStudents,
+    studentAtqiniSubmissions,
+    currentAssignment?.id
+  ]);
 
   // Modals state
   const [assignmentModalOpen, setAssignmentModalOpen] = useState(false);
@@ -106,8 +166,6 @@ export const AtqiniView: React.FC = () => {
   const [evalStudent, setEvalStudent] = useState<any>(null);
   const [submissionToDelete, setSubmissionToDelete] = useState<{ id: string; studentName: string } | null>(null);
 
-  const todayIso = React.useMemo(() => getTodayISO(), []);
-  const [selectedSessionDate, setSelectedSessionDate] = useState<string>(todayIso);
   const [addDayModalOpen, setAddDayModalOpen] = useState(false);
   const [newDayIso, setNewDayIso] = useState<string>(() => shiftHijriDay(todayIso, 1));
 
@@ -987,7 +1045,11 @@ export const AtqiniView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowArchivedStudents(prev => !prev)}
-                    title={showArchivedStudents ? 'إخفاء الطالبات المؤرشفات' : 'إظهار الطالبات المؤرشفات في كشف أتقني'}
+                    title={
+                      showArchivedStudents
+                        ? 'إخفاء الطالبات المؤرشفات'
+                        : `إظهار الطالبات المؤرشفات ضمن شهر ${getHijriParts(selectedSessionDate).monthName} فقط`
+                    }
                     aria-pressed={showArchivedStudents}
                     className={`px-2.5 py-1 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-2xs active:scale-95 ${
                       showArchivedStudents
@@ -1347,6 +1409,13 @@ export const AtqiniView: React.FC = () => {
                     </tr>
                   );
                 })}
+                {availableStudents.length === 0 && (
+                  <tr>
+                    <td colSpan={11} className="p-8 text-center text-stone-400 text-xs">
+                      لا توجد طالبات نشطات أو مؤرشفات مسجلات ضمن هذا الشهر الهجري.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

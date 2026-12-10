@@ -17,6 +17,10 @@ import {
 } from '../services/subscriptionMath';
 import { getHijriParts } from '../utils/hijriDate';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
+import {
+  buildScopeFromCycleFilter,
+  isArchivedStudentInMonthOrCycle
+} from '../services/monthScopedArchivedFilter';
 
 const LEGACY_SEED_SUBSCRIPTION_IDS = new Set(['sub-1', 'sub-2', 'sub-3', 'sub-4', 'sub-5', 'sub-6']);
 
@@ -29,6 +33,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
 }) => {
   const { 
     students, circles, tracks, currentUser,
+    monthlyPlans, studentPlans, attendanceRecords, dailyRecords,
+    studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults,
+    monthlyExams, challenges,
     studentSubscriptions, saveStudentSubscription, settings, updateSettings,
     selectedTrackId, setSelectedTrackId
   } = useApp();
@@ -296,10 +303,50 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     return deduplicateStudentsByName(activeOnly);
   }, [scopedStudents, circles, tracks]);
 
-  // الطالبات المؤرشفات أو المنتميات لحلقات مؤرشفة (مع الاحتفاظ بسجلاتهن المالية التاريخية كاملة)
+  const selectedCycleArchiveScope = useMemo(
+    () => buildScopeFromCycleFilter(selectedCycleFilter, tracks, activeHijriYear),
+    [selectedCycleFilter, tracks, activeHijriYear]
+  );
+
+  // الطالبات المؤرشفات أو المنتميات لحلقات مؤرشفة ضمن الشهر الهجري / الدورة المحددة فقط
   const archivedScopedStudents = useMemo(() => {
-    return scopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
-  }, [scopedStudents, circles, tracks]);
+    const archivedOnly = scopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
+    if (!selectedCycleArchiveScope) {
+      return archivedOnly;
+    }
+    const collections = {
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions: studentSubscriptions || [],
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    };
+    return deduplicateStudentsByName(
+      archivedOnly.filter(s => isArchivedStudentInMonthOrCycle(s, selectedCycleArchiveScope, collections))
+    );
+  }, [
+    scopedStudents,
+    circles,
+    tracks,
+    selectedCycleArchiveScope,
+    monthlyPlans,
+    studentPlans,
+    studentSubscriptions,
+    attendanceRecords,
+    dailyRecords,
+    studentAtqiniSubmissions,
+    studentChallengeSubmissions,
+    studentExamResults,
+    monthlyExams,
+    challenges
+  ]);
 
   // القائمة المعروضة في الجدول بحسب التبويب المحدد
   const allStudents = useMemo(() => {
@@ -911,7 +958,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
           {subscriptionTab === 'archived' && (
             <div className="pt-1">
               <span className="text-[11px] text-theme-primary bg-stone-50 border border-stone-200 px-3 py-1 rounded-xl font-medium inline-block">
-                سجل مالي تاريخي محفوظ للطالبات المؤرشفات أو المنتميات لحلقات مؤرشفة (محفوظ بالكامل مع سندات السداد)
+                سجل مالي محفوظ للطالبات المؤرشفات ضمن الدورة المحددة ({selectedCycleFilter === 'all' ? 'جميع الدورات' : selectedCycleFilter}) دون تداخل مع أشهر الأرشيف السابقة
               </span>
             </div>
           )}
@@ -1034,7 +1081,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 <tr>
                   <td colSpan={activeTrack ? 8 : 9} className="p-8 text-center text-stone-400 text-xs">
                     {subscriptionTab === 'archived'
-                      ? 'لا توجد اشتراكات مؤرشفة مطابقة للعرض حالياً.'
+                      ? (selectedCycleFilter === 'all'
+                          ? 'لا توجد اشتراكات مؤرشفة مطابقة للعرض حالياً.'
+                          : `لا توجد طالبات مؤرشفات مسجلات ضمن دورة ${selectedCycleFilter}.`)
                       : activeTrack
                       ? `لا توجد طالبات نشطات مسجلات في ${activeTrack.name} حالياً.`
                       : 'لا توجد طالبات نشطات مسجلات في المنظومة حتى الآن.'}
