@@ -818,6 +818,17 @@ export interface TrackGradingConfig {
   gradeScale: GradeScaleItem[];
 }
 
+export interface CertificateDefaultsConfig {
+  primaryColor?: string;
+  secondaryColor?: string;
+  customCertDate?: string;
+  showOfficialSeal?: boolean;
+  showTeacherSig?: boolean;
+  showLeaderSig?: boolean;
+  sealImageUrl?: string;
+  updatedAt?: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -852,6 +863,7 @@ export interface InstitutionSettings {
   sealImageUrl?: string;
   showOfficialSeal?: boolean; // خيار تفعيل أو إخفاء الختم بالكامل من الشهادات والتقارير
   leaderSignatureUrl?: string;
+  certificateDefaults?: CertificateDefaultsConfig;
   defaultMasteryGuide?: MasteryGuideConfig;
   defaultSubscriptionFee?: number;
   currency?: string;

@@ -4,6 +4,7 @@ import {
   DailyRecord, AttendanceRecord, AtqiniAssignment, StudentAtqiniSubmission,
   Challenge, StudentChallengeSubmission, MonthlyExam, StudentExamResult,
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
+  CertificateDefaultsConfig,
   TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
 } from '../types';
 import initialData from '../data/initialData';
@@ -285,6 +286,43 @@ const CIRCLES_LOCAL_KEY = 'ghaith_circles_local_v1';
 const STUDENTS_LOCAL_KEY = 'ghaith_students_local_v1';
 const SUBSCRIPTIONS_LOCAL_KEY = 'ghaith_subscriptions_local_v1';
 const STUDENT_PLANS_LOCAL_KEY = 'ghaith_student_plans_local_v1';
+const CERTIFICATE_DEFAULTS_LOCAL_KEY = 'ghaith_certificate_defaults_v1';
+
+const readLocalCertificateDefaults = (): CertificateDefaultsConfig | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(CERTIFICATE_DEFAULTS_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalCertificateDefaults = (cfg?: CertificateDefaultsConfig | null) => {
+  if (typeof window === 'undefined' || !cfg) return;
+  try {
+    localStorage.setItem(CERTIFICATE_DEFAULTS_LOCAL_KEY, JSON.stringify(cfg));
+  } catch {}
+};
+
+const mergeCertificateDefaultsConfig = (
+  ...candidates: Array<CertificateDefaultsConfig | undefined | null>
+): CertificateDefaultsConfig | undefined => {
+  let winner: CertificateDefaultsConfig | undefined;
+  let winnerTime = -1;
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    const parsedTime = c.updatedAt ? Date.parse(c.updatedAt) : 0;
+    const t = Number.isFinite(parsedTime) ? parsedTime : 0;
+    if (!winner || t >= winnerTime) {
+      winner = c;
+      winnerTime = t;
+    }
+  }
+  return winner;
+};
 
 const FAKE_DEMO_IDS = new Set(['u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-leader']);
 const FAKE_DEMO_EMAILS = new Set(['rifa@ghaym.org', 'khadija@ghaym.org', 'maryam@ghaym.org', 'fatima@ghaym.org', 'hind@ghaym.org', 'leader@ghaym.org']);
@@ -1265,7 +1303,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       supportPhone: "0500000001",
       securityEnabled: true
     };
-    return initialCached?.settings ? { ...baseSettings, ...initialCached.settings } : baseSettings;
+    const localCertDefaults = readLocalCertificateDefaults();
+    const mergedInitialCertDefaults = mergeCertificateDefaultsConfig(
+      initialCached?.settings?.certificateDefaults,
+      localCertDefaults
+    );
+    const hydrated: InstitutionSettings = initialCached?.settings
+      ? { ...baseSettings, ...initialCached.settings }
+      : baseSettings;
+    if (mergedInitialCertDefaults) {
+      hydrated.certificateDefaults = mergedInitialCertDefaults;
+    }
+    return hydrated;
   });
   const [selectedTrackId, setSelectedTrackIdState] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
@@ -1824,12 +1873,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       );
       writeLocalStaffAttendanceRecords(mergedStaffAttendance);
 
+      const mergedCertDefaultsPending = mergeCertificateDefaultsConfig(
+        readLocalCertificateDefaults(),
+        incomingSettings.certificateDefaults,
+        localSettings.certificateDefaults
+      );
+      if (mergedCertDefaultsPending) {
+        writeLocalCertificateDefaults(mergedCertDefaultsPending);
+      }
+
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
           ...localSettings,
           staffChatMessages: mergedStaffChatMessages,
           deletedStaffChatIds: mergedDeletedChatIds,
           ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
+          ...(mergedCertDefaultsPending ? { certificateDefaults: mergedCertDefaultsPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -2247,6 +2306,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       );
       writeLocalStaffAttendanceRecords(mergedStaffAttendance);
 
+      const mergedCertificateDefaults = mergeCertificateDefaultsConfig(
+        readLocalCertificateDefaults(),
+        localSettings.certificateDefaults,
+        incomingSettings.certificateDefaults
+      );
+      if (mergedCertificateDefaults) {
+        writeLocalCertificateDefaults(mergedCertificateDefaults);
+      }
+
       const mergedSettings = {
         ...localSettings,
         ...incomingSettings,
@@ -2255,6 +2323,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         staffChatMessages: mergedStaffChatMessages,
         deletedStaffChatIds: mergedDeletedChatIds,
         ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
+        ...(mergedCertificateDefaults ? { certificateDefaults: mergedCertificateDefaults } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -6249,6 +6318,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       next.staffProfiles = mergedOps;
     }
     delete (next as any).staffOperations;
+    if (newSettings.certificateDefaults) {
+      writeLocalCertificateDefaults(newSettings.certificateDefaults);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -6262,6 +6334,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = newSettings.leaderSignatureUrl ? 'تحديث توقيع قائدة المقرأة المعتمد' : 'إزالة توقيع قائدة المقرأة';
       } else if (changedKeys.length === 1 && changedKeys[0] === 'showOfficialSeal') {
         summary = newSettings.showOfficialSeal ? 'تفعيل إظهار الختم الرسمي على الشهادات والتقارير' : 'إخفاء الختم الرسمي من الشهادات والتقارير';
+      } else if (newSettings.certificateDefaults) {
+        summary = 'حفظ الإعدادات الافتراضية الموحدة لشهادات الإنجاز';
       }
       const nextLogs = appendAuditEntry('update', 'settings', summary, 'settings-main');
       const res = await persistState({

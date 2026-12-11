@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { OfficialSeal } from '../components/OfficialSeal';
 import { isStudentDefaultNoorania } from './MonthlyPlansView';
-import { ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName, hasStudentAbsenceWarningHistory, isSaqaaTrack } from '../types';
+import { CertificateDefaultsConfig, ExamResultStatus, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isExamHistoricalOrArchived, deduplicateStudentsByName, hasStudentAbsenceWarningHistory, isSaqaaTrack } from '../types';
 import { getHijriParts } from '../utils/hijriDate';
 import {
   buildScopeFromCycleFilter,
@@ -19,6 +19,73 @@ import {
   isArchivedStudentInMonthOrCycle,
   resolveActiveCycleLabel
 } from '../services/monthScopedArchivedFilter';
+
+const CERTIFICATE_DEFAULTS_STORAGE_KEY = 'ghaith_certificate_defaults_v1';
+
+const readLocalCertificateDefaults = (): CertificateDefaultsConfig | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(CERTIFICATE_DEFAULTS_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalCertificateDefaults = (cfg: CertificateDefaultsConfig) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CERTIFICATE_DEFAULTS_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {}
+};
+
+const resolveLatestCertificateDefaults = (
+  ...candidates: Array<CertificateDefaultsConfig | undefined | null>
+): CertificateDefaultsConfig | undefined => {
+  let winner: CertificateDefaultsConfig | undefined;
+  let winnerTime = -1;
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    const parsedTime = c.updatedAt ? Date.parse(c.updatedAt) : 0;
+    const t = Number.isFinite(parsedTime) ? parsedTime : 0;
+    if (!winner || t >= winnerTime) {
+      winner = c;
+      winnerTime = t;
+    }
+  }
+  return winner;
+};
+
+const downscaleSealImageForStorage = (dataUrl: string, maxDim = 480): Promise<string> =>
+  new Promise(resolve => {
+    if (!dataUrl || dataUrl.length <= 150000 || typeof Image === 'undefined') {
+      resolve(dataUrl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressed = canvas.toDataURL('image/png');
+        resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 
 interface StudentPortfolioViewProps {
   initialStudentId?: string;
@@ -440,29 +507,99 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         htmlBorder: '#E5C3B3'
       };
 
-  // Dynamic Free Color Customization state
-  const [customPrimaryColor, setCustomPrimaryColor] = useState<string>(settings.primaryColor || '#8E5364');
-  const [customSecondaryColor, setCustomSecondaryColor] = useState<string>(settings.secondaryColor || '#2D5A43');
+  const getResolvedCertificateDefaults = React.useCallback(() => {
+    const saved = resolveLatestCertificateDefaults(
+      readLocalCertificateDefaults(),
+      settings.certificateDefaults
+    );
+    return {
+      hasSaved: Boolean(saved),
+      primaryColor: saved?.primaryColor || settings.primaryColor || '#8E5364',
+      secondaryColor: saved?.secondaryColor || settings.secondaryColor || '#2D5A43',
+      customCertDate:
+        saved?.customCertDate && saved.customCertDate.trim()
+          ? saved.customCertDate
+          : `${settings.currentHijriMonth || 'ربيع الآخر - جمادى الأولى'} ${settings.academicYear || '١٤٤٦هـ'}`,
+      showSeal: saved?.showOfficialSeal !== undefined ? saved.showOfficialSeal : settings.showOfficialSeal !== false,
+      showTeacherSig: saved?.showTeacherSig !== undefined ? saved.showTeacherSig : true,
+      showLeaderSig: saved?.showLeaderSig !== undefined ? saved.showLeaderSig : true,
+      sealImageUrl: saved?.sealImageUrl !== undefined ? saved.sealImageUrl : (settings.sealImageUrl || '')
+    };
+  }, [
+    settings.certificateDefaults,
+    settings.primaryColor,
+    settings.secondaryColor,
+    settings.currentHijriMonth,
+    settings.academicYear,
+    settings.showOfficialSeal,
+    settings.sealImageUrl
+  ]);
 
-  // Synchronize when settings change
-  useEffect(() => {
-    if (settings.primaryColor) setCustomPrimaryColor(settings.primaryColor);
-    if (settings.secondaryColor) setCustomSecondaryColor(settings.secondaryColor);
-  }, [settings.primaryColor, settings.secondaryColor]);
+  const initialCertDefaults = React.useMemo(() => getResolvedCertificateDefaults(), []);
+
+  // Dynamic Free Color Customization state
+  const [customPrimaryColor, setCustomPrimaryColor] = useState<string>(initialCertDefaults.primaryColor);
+  const [customSecondaryColor, setCustomSecondaryColor] = useState<string>(initialCertDefaults.secondaryColor);
 
   // Manually editable certificate Hijri date
-  const [customCertDate, setCustomCertDate] = useState<string>(
-    `${settings.currentHijriMonth || 'ربيع الآخر - جمادى الأولى'} ${settings.academicYear || '١٤٤٦هـ'}`
-  );
+  const [customCertDate, setCustomCertDate] = useState<string>(initialCertDefaults.customCertDate);
 
   // Real-time toggles for seal and signatures
-  const [showSeal, setShowSeal] = useState<boolean>(settings.showOfficialSeal !== false);
-  const [showTeacherSig, setShowTeacherSig] = useState<boolean>(true);
-  const [showLeaderSig, setShowLeaderSig] = useState<boolean>(true);
+  const [showSeal, setShowSeal] = useState<boolean>(initialCertDefaults.showSeal);
+  const [showTeacherSig, setShowTeacherSig] = useState<boolean>(initialCertDefaults.showTeacherSig);
+  const [showLeaderSig, setShowLeaderSig] = useState<boolean>(initialCertDefaults.showLeaderSig);
+  const [customSealImageUrl, setCustomSealImageUrl] = useState<string>(initialCertDefaults.sealImageUrl);
+  const [certDefaultsSaved, setCertDefaultsSaved] = useState<boolean>(false);
+  const certSavedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Modal states
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [showQuickEditModal, setShowQuickEditModal] = useState<boolean>(false);
+
+  const applySavedCertificateDefaults = React.useCallback(() => {
+    const resolved = getResolvedCertificateDefaults();
+    setCustomPrimaryColor(resolved.primaryColor);
+    setCustomSecondaryColor(resolved.secondaryColor);
+    setCustomCertDate(resolved.customCertDate);
+    setShowSeal(resolved.showSeal);
+    setShowTeacherSig(resolved.showTeacherSig);
+    setShowLeaderSig(resolved.showLeaderSig);
+    setCustomSealImageUrl(resolved.sealImageUrl);
+  }, [getResolvedCertificateDefaults]);
+
+  const applySavedCertificateDefaultsRef = React.useRef(applySavedCertificateDefaults);
+  applySavedCertificateDefaultsRef.current = applySavedCertificateDefaults;
+
+  // Synchronize when cloud/settings certificateDefaults hydrate or change (outside active modal editing)
+  useEffect(() => {
+    if (settings.certificateDefaults) {
+      const merged = resolveLatestCertificateDefaults(
+        readLocalCertificateDefaults(),
+        settings.certificateDefaults
+      );
+      if (merged) {
+        writeLocalCertificateDefaults(merged);
+      }
+    }
+    if (!showPreviewModal) {
+      applySavedCertificateDefaultsRef.current();
+    }
+  }, [settings.certificateDefaults, settings.sealImageUrl, showPreviewModal]);
+
+  // Auto-load & pre-fill saved defaults whenever opening certificate preview modal or switching student
+  useEffect(() => {
+    if (showPreviewModal) {
+      applySavedCertificateDefaultsRef.current();
+    }
+  }, [showPreviewModal, selectedStudentId]);
+
+  useEffect(() => {
+    return () => {
+      if (certSavedTimerRef.current) {
+        clearTimeout(certSavedTimerRef.current);
+      }
+    };
+  }, []);
 
   // Quick edit student achievement form state
   const [quickEditForm, setQuickEditForm] = useState<{
@@ -515,23 +652,84 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       return;
     }
     const reader = new FileReader();
-    reader.onload = ev => {
-      const dataUrl = ev.target?.result as string;
-      updateSettings({ sealImageUrl: dataUrl, showOfficialSeal: true });
+    reader.onload = async ev => {
+      const rawDataUrl = ev.target?.result as string;
+      const dataUrl = await downscaleSealImageForStorage(rawDataUrl, 480);
+      setCustomSealImageUrl(dataUrl);
       setShowSeal(true);
+      const existingDefaults = resolveLatestCertificateDefaults(
+        readLocalCertificateDefaults(),
+        settings.certificateDefaults
+      );
+      if (existingDefaults) {
+        const updatedDefaults: CertificateDefaultsConfig = {
+          ...existingDefaults,
+          sealImageUrl: dataUrl,
+          showOfficialSeal: true,
+          updatedAt: new Date().toISOString()
+        };
+        writeLocalCertificateDefaults(updatedDefaults);
+        await updateSettings({ sealImageUrl: dataUrl, certificateDefaults: updatedDefaults }, true);
+      } else {
+        await updateSettings({ sealImageUrl: dataUrl }, true);
+      }
       showToast('تم حفظ وتركيب صورة الختم المخصص بنجاح 💮');
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
-  const handleRemoveCustomSeal = () => {
-    updateSettings({ sealImageUrl: '' });
+  const handleRemoveCustomSeal = async () => {
+    setCustomSealImageUrl('');
+    const existingDefaults = resolveLatestCertificateDefaults(
+      readLocalCertificateDefaults(),
+      settings.certificateDefaults
+    );
+    if (existingDefaults) {
+      const updatedDefaults: CertificateDefaultsConfig = {
+        ...existingDefaults,
+        sealImageUrl: '',
+        updatedAt: new Date().toISOString()
+      };
+      writeLocalCertificateDefaults(updatedDefaults);
+      await updateSettings({ sealImageUrl: '', certificateDefaults: updatedDefaults }, true);
+    } else {
+      await updateSettings({ sealImageUrl: '' }, true);
+    }
     showToast('تم حذف صورة الختم المخصص والعودة للختم النظامي');
   };
 
-  const handleSaveColorsToSettings = () => {
-    updateSettings({ primaryColor: customPrimaryColor, secondaryColor: customSecondaryColor });
-    showToast('تم حفظ الألوان المحددة كهوية معتمدة للمقرأة بنجاح 🎨');
+  const handleSaveCertificateDefaults = async () => {
+    const nextDefaults: CertificateDefaultsConfig = {
+      primaryColor: customPrimaryColor,
+      secondaryColor: customSecondaryColor,
+      customCertDate:
+        customCertDate.trim() ||
+        `${settings.currentHijriMonth || 'ربيع الآخر - جمادى الأولى'} ${settings.academicYear || '١٤٤٦هـ'}`,
+      showOfficialSeal: showSeal,
+      showTeacherSig,
+      showLeaderSig,
+      sealImageUrl: customSealImageUrl,
+      updatedAt: new Date().toISOString()
+    };
+
+    writeLocalCertificateDefaults(nextDefaults);
+
+    setCertDefaultsSaved(true);
+    if (certSavedTimerRef.current) clearTimeout(certSavedTimerRef.current);
+    certSavedTimerRef.current = setTimeout(() => {
+      setCertDefaultsSaved(false);
+    }, 2800);
+
+    showToast('تم حفظ إعدادات الشهادة (الألوان، التاريخ، والأختام) كافتراضي لجميع الطالبات');
+
+    await updateSettings(
+      {
+        certificateDefaults: nextDefaults,
+        sealImageUrl: customSealImageUrl
+      },
+      true
+    );
   };
 
   const handleSaveQuickEdit = async () => {
@@ -1006,8 +1204,8 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       </div>
 
       <div style="text-align: center; min-width: 90px;">
-        ${showSeal ? (settings.sealImageUrl ? `
-          <img class="seal-img" src="${settings.sealImageUrl}" alt="الختم الرسمي" style="width: 76px; height: 76px; object-fit: contain; transform: rotate(-5deg); filter: drop-shadow(0 2px 4px rgba(0,0,0,0.1));" />
+        ${showSeal ? (customSealImageUrl ? `
+          <img class="seal-img" src="${customSealImageUrl}" alt="الختم الرسمي" style="width: 76px; height: 76px; object-fit: contain; transform: rotate(-5deg); filter: drop-shadow(0 2px 4px rgba(0,0,0,0.1));" />
         ` : `
           <div class="seal">
             <span>مقرأة</span>
@@ -1725,12 +1923,12 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
           </div>
 
           {/* Official Seal */}
-          {showSeal && settings.showOfficialSeal !== false && (
+          {showSeal && (
             <OfficialSeal
               institutionName={settings.name}
               sealText={settings.sealText}
               sealSubtitle={settings.sealSubtitle}
-              sealImageUrl={settings.sealImageUrl}
+              sealImageUrl={customSealImageUrl}
               leaderName={settings.leaderName}
               color={customPrimaryColor}
               size="md"
@@ -1839,11 +2037,23 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                       <span>اختيار اللون الحر للشهادة:</span>
                     </label>
                     <button
-                      onClick={handleSaveColorsToSettings}
-                      className="text-[10px] text-[#8E5364] hover:underline font-bold"
-                      title="حفظ اللون الحالي للمقرأة بالكامل"
+                      type="button"
+                      onClick={handleSaveCertificateDefaults}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all cursor-pointer flex items-center gap-1 ${
+                        certDefaultsSaved
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300 ring-2 ring-emerald-200 shadow-xs'
+                          : 'bg-white text-[#8E5364] border-[#E8DFD8] hover:bg-[#FAF6F2] hover:border-[#8E5364]/40'
+                      }`}
+                      title="حفظ الألوان والتاريخ والأختام كافتراضي لجميع الشهادات"
                     >
-                      حفظ كهوية افتراضية 💾
+                      {certDefaultsSaved ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>تم الحفظ كافتراضي ✓</span>
+                        </>
+                      ) : (
+                        <span>حفظ كهوية افتراضية 💾</span>
+                      )}
                     </button>
                   </div>
 
@@ -1944,7 +2154,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                     />
                   </label>
 
-                  {settings.sealImageUrl && (
+                  {customSealImageUrl && (
                     <button
                       onClick={handleRemoveCustomSeal}
                       className="px-2.5 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer text-[11px] font-bold transition flex items-center gap-1"
@@ -2250,12 +2460,12 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                     )}
                   </div>
 
-                  {showSeal && settings.showOfficialSeal !== false && (
+                  {showSeal && (
                     <OfficialSeal
                       institutionName={settings.name}
                       sealText={settings.sealText}
                       sealSubtitle={settings.sealSubtitle}
-                      sealImageUrl={settings.sealImageUrl}
+                      sealImageUrl={customSealImageUrl}
                       leaderName={settings.leaderName}
                       color={customPrimaryColor}
                       size="sm"
