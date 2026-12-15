@@ -254,6 +254,15 @@ export const isSaqaaTrack = (
   return Boolean(track.isCohortMode === true || (track.name || '').includes('سقاء الغيم'));
 };
 
+export const isMishkatTrack = (
+  track?: Pick<Track, 'id' | 'code' | 'name' | 'isCohortMode'> | null
+): boolean => {
+  if (!track || isSaqaaTrack(track)) return false;
+  const name = (track.name || '').trim();
+  const code = (track.code || '').trim().toUpperCase();
+  return name.includes('مشكاة الغيم') || track.id === 't-1' || code === 'MG-MEM';
+};
+
 // 4. الحلقات القرآنية
 export interface Circle {
   id: string;
@@ -270,6 +279,7 @@ export interface Circle {
   cohortId?: string;
   cohortStatus?: CohortStatus;
   cohortLabel?: string;
+  batchId?: string;
   startTime: string;
   endTime: string;
   earlyPrepCutoffTime: string;
@@ -321,13 +331,21 @@ export interface Student {
   referralSource?: string;
   dailyMemorizationTarget?: 'half_page' | 'full_page';
   planApprovalStatus?: 'approved' | 'pending';
+  batchId?: string;
   notes?: string;
   createdAt: string;
   updatedAt?: string;
 }
 
 // 6. سجلات اشتراكات ودفع الطالبات
-export type PaymentStatus = 'paid' | 'partial' | 'pending' | 'exempt' | 'overdue'; // مدفوع بالكامل، مدفوع جزئياً، غير مدفوع/معلق، معفاة/منحة، متأخر عن السداد
+export type PaymentStatus =
+  | 'paid'
+  | 'partial'
+  | 'pending'
+  | 'exempt'
+  | 'overdue'
+  | 'withdrawn_unpaid'
+  | 'cancelled_before_start'; // مدفوع بالكامل، مدفوع جزئياً، غير مدفوع/معلق، معفاة/منحة، متأخر عن السداد، منسحبة (غير مسددة)، انسحبت قبل البدء (ملغاة)
 export type PaymentMethod = 'bank_transfer' | 'cash' | 'pos' | 'exempt' | 'other';
 
 export interface StudentSubscription {
@@ -342,6 +360,7 @@ export interface StudentSubscription {
   paymentDate?: string;
   receiptNumber?: string;
   signatureUrl?: string;            // التوقيع اليدوي للاعتماد
+  batchId?: string;
   notes?: string;
   updatedAt: string;
 }
@@ -369,6 +388,7 @@ export interface MonthlyPlan {
   archivedAt?: string;
   archivedByCircleId?: string;
   archivedCycleLabel?: string;
+  batchId?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -393,6 +413,25 @@ export const isStudentEffectivelyArchived = (
     if (track?.isArchived) return true;
   }
   return false;
+};
+
+export const isMishkatBatchArchivedStudent = (
+  student: Pick<Student, 'id' | 'status' | 'archived' | 'circleId' | 'trackId' | 'batchId'> | null | undefined,
+  circles?: Pick<Circle, 'id' | 'isArchived' | 'trackId' | 'batchId'>[],
+  tracks?: Pick<Track, 'id' | 'isArchived'>[],
+  mishkatBatches?: Array<Pick<MishkatBatchRecord, 'id' | 'status' | 'circleIds'>>
+): boolean => {
+  if (!student) return true;
+  const archivedBatchIds = new Set(
+    (mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)
+  );
+  if (student.batchId && archivedBatchIds.has(student.batchId)) return true;
+  if (Array.isArray(circles) && student.circleId) {
+    const circle = circles.find(c => c.id === student.circleId);
+    if (circle?.isArchived) return true;
+    if (circle?.batchId && archivedBatchIds.has(circle.batchId)) return true;
+  }
+  return isStudentEffectivelyArchived(student, circles, tracks);
 };
 
 export const isAbsenceArchiveReason = (reason?: string): boolean => {
@@ -829,6 +868,124 @@ export interface CertificateDefaultsConfig {
   updatedAt?: string;
 }
 
+export interface MishkatCycleConfig {
+  cycleLabel: string; // e.g. "من ١٥ رجب إلى ١٥ شعبان ١٤٤٨هـ"
+  activeBatchId?: string;
+  activeBatchName?: string;
+  startDay: number;
+  startMonth: number;
+  startYear: number;
+  endDay: number;
+  endMonth: number;
+  endYear: number;
+  earlyPrice: number;
+  earlyStartDay: number;
+  earlyStartMonth: number;
+  earlyEndDay: number;
+  earlyEndMonth: number;
+  generalPrice: number;
+  generalStartDay: number;
+  generalStartMonth: number;
+  generalEndDay: number;
+  generalEndMonth: number;
+  updatedAt?: string;
+}
+
+export interface MishkatBatchCircleSummary {
+  circleId: string;
+  circleName: string;
+  teacherName?: string;
+  studentCount: number;
+  withdrawnCount: number;
+  avgScorePercent: number;
+  avgAttendanceRate: number;
+}
+
+export type MishkatBatchStudentCategory = 'continuing' | 'new' | 'withdrawn';
+
+export interface MishkatBatchStudentSnapshot {
+  studentId: string;
+  name: string;
+  code?: string;
+  circleId: string;
+  circleName: string;
+  status: 'active' | 'archived' | 'suspended';
+  withdrawnMidCycle?: boolean;
+  enrollmentOrigin?: 'continuing' | 'new';
+  batchCategory?: MishkatBatchStudentCategory;
+  finalPercentage: number;
+  attendanceRate: number;
+  planCompletionPercent: number;
+  requiredAmount: number;
+  paidAmount: number;
+  paymentStatus: PaymentStatus;
+}
+
+export interface MishkatBatchRecord {
+  id: string;
+  name: string; // e.g. "دفعة (٢٢) - مشكاة الغيم ⭐️"
+  themeIcon?: string;
+  accentColor?: string;
+  cycleLabel: string;
+  startDateHijri?: string;
+  endDateHijri?: string;
+  status: 'active' | 'archived';
+  isAutoDerived?: boolean;
+  initialStudentCount: number;
+  activeStudentCount: number;
+  continuingStudentCount?: number;
+  newStudentCount?: number;
+  continuingCompletedCount?: number;
+  continuingWithdrawnCount?: number;
+  newCompletedCount?: number;
+  newWithdrawnCount?: number;
+  completedCount?: number;
+  withdrawnCount: number;
+  manualStudentCategories?: Record<string, MishkatBatchStudentCategory>;
+  manualStudentOrigins?: Record<string, 'continuing' | 'new'>;
+  manualStudentWithdrawn?: Record<string, boolean>;
+  manualStudentPayments?: Record<
+    string,
+    {
+      requiredAmount: number;
+      paidAmount: number;
+      paymentStatus: PaymentStatus;
+    }
+  >;
+  excludedStudentIds?: string[];
+  hasExplicitCircleSelection?: boolean;
+  customDefaultFee?: number;
+  financialOverrides?: {
+    totalExpected?: number;
+    totalCollected?: number;
+    totalRemaining?: number;
+  };
+  circleIds: string[];
+  studentIds: string[];
+  planIds: string[];
+  circlesSummary?: MishkatBatchCircleSummary[];
+  studentsSnapshot?: MishkatBatchStudentSnapshot[];
+  financialSummary: {
+    totalExpected: number;
+    totalCollected: number;
+    totalRemaining: number;
+    withdrawnCollectedAmount?: number;
+    paidCount: number;
+    partialCount: number;
+    pendingCount: number;
+    exemptCount: number;
+  };
+  statsSummary: {
+    successRatePercent: number;
+    attendanceRatePercent: number;
+    planCompletionPercent: number;
+  };
+  notes?: string;
+  createdAt: string;
+  closedAt?: string;
+  updatedAt: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -864,6 +1021,9 @@ export interface InstitutionSettings {
   showOfficialSeal?: boolean; // خيار تفعيل أو إخفاء الختم بالكامل من الشهادات والتقارير
   leaderSignatureUrl?: string;
   certificateDefaults?: CertificateDefaultsConfig;
+  mishkatCycleConfig?: MishkatCycleConfig;
+  mishkatBatches?: MishkatBatchRecord[];
+  deletedMishkatBatchKeys?: string[];
   defaultMasteryGuide?: MasteryGuideConfig;
   defaultSubscriptionFee?: number;
   currency?: string;

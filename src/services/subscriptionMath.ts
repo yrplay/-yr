@@ -1,4 +1,10 @@
-import { isSaqaaTrack, type StudentSubscription, type Track, type TrackAutoPricingConfig } from '../types';
+import {
+  isSaqaaTrack,
+  type MishkatCycleConfig,
+  type StudentSubscription,
+  type Track,
+  type TrackAutoPricingConfig
+} from '../types';
 import { getHijriParts } from '../utils/hijriDate';
 
 export const CANONICAL_HIJRI_MONTHS = [
@@ -68,6 +74,172 @@ export const formatCohortCycleSpan = ({
 };
 
 const clampHijriDay = (day: number): number => Math.min(30, Math.max(1, Math.round(day) || 1));
+
+export const DEFAULT_MISHKAT_CYCLE_CONFIG: MishkatCycleConfig = {
+  cycleLabel: 'من ١٥ رجب إلى ١٥ شعبان ١٤٤٨هـ',
+  activeBatchName: 'دفعة مشكاة الغيم الحالية',
+  startDay: 15,
+  startMonth: 7,
+  startYear: 1448,
+  endDay: 15,
+  endMonth: 8,
+  endYear: 1448,
+  earlyPrice: 40,
+  earlyStartDay: 1,
+  earlyStartMonth: 7,
+  earlyEndDay: 14,
+  earlyEndMonth: 7,
+  generalPrice: 50,
+  generalStartDay: 15,
+  generalStartMonth: 7,
+  generalEndDay: 15,
+  generalEndMonth: 8
+};
+
+export const formatMishkatCycleLabel = (cfg?: Partial<MishkatCycleConfig> | null): string => {
+  if (!cfg) return DEFAULT_MISHKAT_CYCLE_CONFIG.cycleLabel;
+  if (cfg.cycleLabel && cfg.cycleLabel.trim()) return cfg.cycleLabel.trim();
+  const sDay = clampHijriDay(cfg.startDay ?? 15);
+  const eDay = clampHijriDay(cfg.endDay ?? 15);
+  const sMonth = CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, (cfg.startMonth ?? 7) - 1))];
+  const eMonth = CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, (cfg.endMonth ?? 8) - 1))];
+  const year = cfg.endYear || cfg.startYear || 1448;
+  return `من ${toArabicDigits(sDay)} ${sMonth} إلى ${toArabicDigits(eDay)} ${eMonth} ${toArabicDigits(year)}هـ`;
+};
+
+export const formatHijriDateRangeLabel = (
+  startDateHijri?: string | null,
+  endDateHijri?: string | null
+): string => {
+  const s = (startDateHijri || '').trim();
+  const e = (endDateHijri || '').trim();
+  if (s && e) {
+    const cleanS = s.replace(/\s*هـ\s*$/, '').trim();
+    const yearMatch = toWesternDigits(e).match(/\b(1[345]\d{2})\b/);
+    const startYearMatch = toWesternDigits(s).match(/\b(1[345]\d{2})\b/);
+    const finalStart =
+      yearMatch && startYearMatch && yearMatch[1] === startYearMatch[1]
+        ? cleanS.replace(new RegExp(`\\s*${startYearMatch[1]}\\s*$`), '').trim()
+        : cleanS;
+    return `${finalStart} إلى ${e}`;
+  }
+  return s || e || '';
+};
+
+const extractHijriMonthAndDay = (input?: number | string | Date | null): { month: number; day: number; year: number } => {
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    const today = getHijriParts();
+    return { month: today.month, day: clampHijriDay(input), year: today.year };
+  }
+  if (typeof input === 'string') {
+    const trimmed = toWesternDigits(input).trim();
+    const match = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (match) {
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      if (year >= 1300 && year <= 1599) {
+        return {
+          year,
+          month: Math.min(12, Math.max(1, month || 1)),
+          day: clampHijriDay(day)
+        };
+      }
+    }
+    if (trimmed) {
+      const parsed = getHijriParts(trimmed);
+      return { year: parsed.year, month: parsed.month, day: clampHijriDay(parsed.day) };
+    }
+  }
+  if (input instanceof Date) {
+    const parsed = getHijriParts(input);
+    return { year: parsed.year, month: parsed.month, day: clampHijriDay(parsed.day) };
+  }
+  const today = getHijriParts();
+  return { year: today.year, month: today.month, day: clampHijriDay(today.day) };
+};
+
+const isMonthDayInRange = (
+  month: number,
+  day: number,
+  startMonth: number,
+  startDay: number,
+  endMonth: number,
+  endDay: number
+): boolean => {
+  const val = month * 100 + clampHijriDay(day);
+  const start = Math.min(12, Math.max(1, startMonth || 1)) * 100 + clampHijriDay(startDay || 1);
+  const end = Math.min(12, Math.max(1, endMonth || 1)) * 100 + clampHijriDay(endDay || 1);
+  if (start <= end) {
+    return val >= start && val <= end;
+  }
+  // Wrap across Hijri year boundary (e.g. Dhu al-Hijjah -> Muharram)
+  return val >= start || val <= end;
+};
+
+export const resolveMishkatCycleFee = (
+  hijriDayOrDate?: number | string | Date | null,
+  cycleConfig?: Partial<MishkatCycleConfig> | null,
+  fallbackDefaultFee = 50
+): ResolvedTrackFeeInfo => {
+  const cfg = { ...DEFAULT_MISHKAT_CYCLE_CONFIG, ...(cycleConfig || {}) };
+  const { month, day } = extractHijriMonthAndDay(hijriDayOrDate);
+  const earlyPrice = Math.max(0, Number(cfg.earlyPrice ?? 40));
+  const generalPrice = Math.max(0, Number(cfg.generalPrice ?? fallbackDefaultFee ?? 50));
+  const customCycleSpan = formatMishkatCycleLabel(cfg);
+
+  if (
+    isMonthDayInRange(
+      month,
+      day,
+      cfg.earlyStartMonth,
+      cfg.earlyStartDay,
+      cfg.earlyEndMonth,
+      cfg.earlyEndDay
+    )
+  ) {
+    return {
+      amount: earlyPrice,
+      tier: 'early',
+      label: 'التسجيل المبكر',
+      statusBadge: `التسجيل المبكر (${earlyPrice} ﷼)`,
+      hijriDay: day,
+      isAutoPricingActive: true,
+      customCycleSpan
+    };
+  }
+
+  if (
+    isMonthDayInRange(
+      month,
+      day,
+      cfg.generalStartMonth,
+      cfg.generalStartDay,
+      cfg.generalEndMonth,
+      cfg.generalEndDay
+    )
+  ) {
+    return {
+      amount: generalPrice,
+      tier: 'general',
+      label: 'التسجيل العام',
+      statusBadge: `التسجيل العام (${generalPrice} ﷼)`,
+      hijriDay: day,
+      isAutoPricingActive: true,
+      customCycleSpan
+    };
+  }
+
+  return {
+    amount: generalPrice,
+    tier: 'general',
+    label: 'التسجيل العام',
+    statusBadge: `التسجيل العام (${generalPrice} ﷼)`,
+    hijriDay: day,
+    isAutoPricingActive: true,
+    customCycleSpan
+  };
+};
 
 export const extractHijriDayFromInput = (input?: number | string | Date | null): number => {
   if (typeof input === 'number' && Number.isFinite(input)) {
@@ -200,6 +372,7 @@ export const isExplicitCustomCycleSpan = (rawCycle: string | undefined | null): 
   const cleaned = rawCycle.trim();
   return (
     /^من\s+.+\s+إلى\s+/.test(cleaned) ||
+    /(?:^من\s+|[\d٠-٩]+\s+).+\s+إلى\s+/.test(cleaned) ||
     cleaned.includes('منتصف الشهر') ||
     cleaned.startsWith('الدفعة ') ||
     /من\s+.+\s+إلى\s+/.test(cleaned)
@@ -258,6 +431,8 @@ const hasActiveSubscriptionData = (sub: StudentSubscription): boolean =>
       sub.status === 'partial' ||
       sub.status === 'exempt' ||
       sub.status === 'overdue' ||
+      sub.status === 'withdrawn_unpaid' ||
+      sub.status === 'cancelled_before_start' ||
       sub.receiptNumber?.trim() ||
       sub.notes?.trim()
   );
@@ -376,18 +551,29 @@ export const calculateSubscriptionStats = <TStudent extends { id: string }>(
     }
 
     let hasNonExemptCycle = false;
+    let hasBillableCycle = false;
     let hasUnpaidCycle = false;
     let hasPartialCycle = false;
     let hasOverdueCycle = false;
+    let hasExemptCycle = false;
 
     studentSubscriptions.forEach(sub => {
+      if (sub.status === 'cancelled_before_start') {
+        return;
+      }
+
       const isExempt = sub.status === 'exempt' || sub.paymentMethod === 'exempt';
-      if (isExempt) return;
+      if (isExempt) {
+        hasExemptCycle = true;
+        return;
+      }
 
       hasNonExemptCycle = true;
+      hasBillableCycle = true;
       const required = sub.requiredAmount ?? studentDefaultFee;
       const paid = sub.paidAmount ?? 0;
-      const isPaid = sub.status === 'paid' || (paid >= required && required > 0);
+      const isWithdrawnUnpaid = sub.status === 'withdrawn_unpaid';
+      const isPaid = !isWithdrawnUnpaid && (sub.status === 'paid' || (paid >= required && required > 0));
       const remaining = isPaid ? 0 : Math.max(0, required - paid);
 
       totalExpected += required;
@@ -395,14 +581,14 @@ export const calculateSubscriptionStats = <TStudent extends { id: string }>(
       totalRemaining += remaining;
 
       if (!isPaid) hasUnpaidCycle = true;
-      if (sub.status === 'overdue') hasOverdueCycle = true;
-      if (sub.status === 'partial' || (paid > 0 && paid < required)) {
+      if (sub.status === 'overdue' || isWithdrawnUnpaid) hasOverdueCycle = true;
+      if (!isWithdrawnUnpaid && (sub.status === 'partial' || (paid > 0 && paid < required))) {
         hasPartialCycle = true;
       }
     });
 
-    if (!hasNonExemptCycle) {
-      exemptCount++;
+    if (!hasNonExemptCycle && !hasBillableCycle) {
+      if (hasExemptCycle) exemptCount++;
       return;
     }
 

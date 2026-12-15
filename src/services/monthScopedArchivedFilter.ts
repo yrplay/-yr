@@ -109,8 +109,11 @@ export const parseCustomSpanDateRange = (
   fallbackYear = 1448
 ): { startIso: string; endIso: string } | null => {
   if (!cycleLabel) return null;
-  const cleaned = toWesternDigits(cycleLabel).trim().replace(/\s+/g, ' ');
-  const spanMatch = cleaned.match(/من\s+(.+?)\s+إلى\s+(.+?)(?:\s*هـ)?$/);
+  const cleaned = toWesternDigits(cycleLabel)
+    .trim()
+    .replace(/^[^:]+:\s*/, '')
+    .replace(/\s+/g, ' ');
+  const spanMatch = cleaned.match(/(?:من\s+)?(.+?)\s+إلى\s+(.+?)(?:\s*هـ)?$/);
   if (!spanMatch) return null;
 
   const yearMatch = cleaned.match(/\b(1[345]\d{2})\b/) || cleaned.match(/(1[345]\d{2})/);
@@ -135,6 +138,41 @@ export const parseCustomSpanDateRange = (
   );
   if (!startRes.ok || !endRes.ok || !startRes.iso || !endRes.iso) return null;
   return { startIso: startRes.iso, endIso: endRes.iso };
+};
+
+export const resolveHijriTextToGregorianIso = (
+  rawDate: string | undefined,
+  fallbackYear = 1448
+): string | undefined => {
+  if (!rawDate || !rawDate.trim()) return undefined;
+  const direct = toGregorianIsoIfValid(rawDate);
+  if (direct) return direct;
+  const parts = extractArabicDayMonthFromText(rawDate, fallbackYear);
+  if (!parts) return undefined;
+  const res = tryResolveHijriToGregorian(parts, { allowClampDay30: true });
+  return res.ok && res.iso ? res.iso : undefined;
+};
+
+export const buildScopeFromDateRange = (
+  startDateHijri?: string,
+  endDateHijri?: string,
+  cycleLabel?: string,
+  tracks: Track[] = [],
+  fallbackYear = 1448
+): MonthOrCycleScope | null => {
+  const startIso = resolveHijriTextToGregorianIso(startDateHijri, fallbackYear);
+  const endIso = resolveHijriTextToGregorianIso(endDateHijri, fallbackYear);
+  if (startIso && endIso && endIso >= startIso) {
+    const startParts = getHijriParts(startIso);
+    return {
+      cycleLabel: (cycleLabel || '').trim() || undefined,
+      monthIndex: startParts.month,
+      hijriYear: startParts.year,
+      startIso,
+      endIso
+    };
+  }
+  return buildScopeFromCycleFilter(cycleLabel, tracks, fallbackYear);
 };
 
 export const buildScopeFromHijriDate = (isoDate?: string): MonthOrCycleScope => {
@@ -305,7 +343,7 @@ export const doesDateMatchScope = (dateStr: string | undefined, scope: MonthOrCy
   if (!dateStr || !String(dateStr).trim()) return false;
   const iso = toGregorianIsoIfValid(dateStr);
   if (scope.startIso && scope.endIso && iso) {
-    if (iso >= scope.startIso && iso <= scope.endIso) return true;
+    return iso >= scope.startIso && iso <= scope.endIso;
   }
 
   const normalizedYmd = normalizeDateIso(dateStr) || String(dateStr).trim();

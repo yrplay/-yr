@@ -8,7 +8,15 @@ import {
   ClipboardCheck, Zap, Send, Grid3X3, Square, MinusSquare, Frame, ImagePlus, UserPlus, SlidersHorizontal, Trophy, ListOrdered
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
-import { AttendanceRecord, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, isSaqaaTrack } from '../types';
+import {
+  AttendanceRecord,
+  isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  isPlanHistoricalOrArchived,
+  isSaqaaTrack,
+  isMishkatTrack,
+  deduplicateStudentsByName
+} from '../types';
 import { HijriDateNavigationBar, formatHijriDate, formatHijriDateTime, getHijriParts, getStudyWeekInfo, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
@@ -28,10 +36,22 @@ export const AttendanceView: React.FC = () => {
     selectedCircleId, setSelectedCircleId, selectedDate, setSelectedDate, settings
   } = useApp();
 
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatArchivedBatchIds = React.useMemo(
+    () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
+    [settings?.mishkatBatches]
+  );
+
   const availableCircles = React.useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return circles.filter(c => !c.isArchived);
-    return circles.filter(c => !c.isArchived && c.trackId === selectedTrackId);
-  }, [circles, selectedTrackId]);
+    const base = circles.filter(c => !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
+    if (!selectedTrackId || selectedTrackId === 'all') return base;
+    return base.filter(c => c.trackId === selectedTrackId);
+  }, [circles, selectedTrackId, isMishkatMode, mishkatArchivedBatchIds]);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'early_prep' | 'absent' | 'archived'>('all');
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
@@ -168,20 +188,30 @@ export const AttendanceView: React.FC = () => {
     () => tracks.find(t => t.id === activeCircle?.trackId),
     [tracks, activeCircle?.trackId]
   );
-  const selectedTrackObj = React.useMemo(
-    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
-    [tracks, selectedTrackId]
-  );
-  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const [archiveChoiceStudent, setArchiveChoiceStudent] = useState<{ id: string; name: string; missedCount?: number } | null>(null);
 
   const circleStudents = React.useMemo(
-    () => students.filter(s => s.circleId === activeCircle?.id && !isStudentEffectivelyArchived(s, circles, tracks)),
-    [students, circles, tracks, activeCircle?.id]
+    () =>
+      deduplicateStudentsByName(
+        students.filter(s => {
+          if (s.circleId !== activeCircle?.id) return false;
+          if (isMishkatMode) {
+            return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+          }
+          return !isStudentEffectivelyArchived(s, circles, tracks);
+        })
+      ),
+    [students, circles, tracks, activeCircle?.id, isMishkatMode, settings?.mishkatBatches]
   );
   const archivedCircleStudents = React.useMemo(
-    () => students.filter(s => s.circleId === activeCircle?.id && isStudentEffectivelyArchived(s, circles, tracks)),
-    [students, circles, tracks, activeCircle?.id]
+    () =>
+      students.filter(
+        s =>
+          s.circleId === activeCircle?.id &&
+          isStudentEffectivelyArchived(s, circles, tracks) &&
+          !(isMishkatMode && s.batchId && mishkatArchivedBatchIds.has(s.batchId))
+      ),
+    [students, circles, tracks, activeCircle?.id, isMishkatMode, mishkatArchivedBatchIds]
   );
 
   const isSelectedDateThursday = React.useMemo(() => {

@@ -6,7 +6,16 @@ import {
   Printer, X, AlertCircle, UsersRound, ClipboardCheck, ScrollText, ArrowLeftRight,
   Archive, RotateCcw, Flame, Sparkles, XCircle
 } from 'lucide-react';
-import { Challenge, ChallengeType, hasFullAccess, StudentChallengeSubmission, isStudentEffectivelyArchived } from '../types';
+import {
+  Challenge,
+  ChallengeType,
+  hasFullAccess,
+  StudentChallengeSubmission,
+  isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  isMishkatTrack,
+  deduplicateStudentsByName
+} from '../types';
 import { formatHijriDate, formatHijriShort, formatHijriDateTime, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
 
 export const ChallengesView: React.FC = () => {
@@ -48,8 +57,12 @@ export const ChallengesView: React.FC = () => {
 
   const availableChallenges = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return challenges;
-    return challenges.filter(ch => !ch.trackId || ch.trackId === selectedTrackId);
-  }, [challenges, selectedTrackId]);
+    return challenges.filter(ch => {
+      const resolvedTrackId =
+        ch.trackId || (ch.circleId ? circles.find(c => c.id === ch.circleId)?.trackId : undefined);
+      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
+    });
+  }, [challenges, selectedTrackId, circles]);
 
   const activeChallenges = React.useMemo(
     () => availableChallenges.filter(ch => !ch.isArchived && ch.status !== 'archived'),
@@ -168,27 +181,40 @@ export const ChallengesView: React.FC = () => {
     activeTab === 'archived' || currentChallenge?.isArchived || currentChallenge?.status === 'archived'
   );
 
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatArchivedBatchIds = React.useMemo(
+    () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
+    [settings?.mishkatBatches]
+  );
+
   const activeStudents = React.useMemo(() => {
-    return students.filter(s => {
+    const filtered = students.filter(s => {
       const circle = circles.find(c => c.id === s.circleId);
       const stTrackId = s.trackId || circle?.trackId;
       if (selectedTrackId && selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
 
-      const isArchivedSt = isStudentEffectivelyArchived(s, circles, tracks);
       if (!isViewingArchivedChallenge) {
-        return !isArchivedSt;
+        return isMishkatMode
+          ? !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)
+          : !isStudentEffectivelyArchived(s, circles, tracks);
       }
+      const isArchivedSt = isStudentEffectivelyArchived(s, circles, tracks);
       // عند استعراض تحدٍ مؤرشف سابق، نظهر الطالبات النشطات أو اللاتي لديهن نقاط مرصودة في هذا التحدي
       const hasSubmissionInChallenge = studentChallengeSubmissions.some(
         sub => sub.challengeId === currentChallenge?.id && sub.studentId === s.id
       );
       return !isArchivedSt || hasSubmissionInChallenge;
     });
-  }, [students, circles, tracks, selectedTrackId, isViewingArchivedChallenge, studentChallengeSubmissions, currentChallenge?.id]);
+    return !isViewingArchivedChallenge ? deduplicateStudentsByName(filtered) : filtered;
+  }, [students, circles, tracks, selectedTrackId, isViewingArchivedChallenge, studentChallengeSubmissions, currentChallenge?.id, isMishkatMode, settings?.mishkatBatches]);
 
   const trackCircles = circles.filter(
     c =>
-      (isViewingArchivedChallenge ? true : !c.isArchived) &&
+      (isViewingArchivedChallenge ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) &&
       (!selectedTrackId || selectedTrackId === 'all' || c.trackId === selectedTrackId)
   );
   const effectiveCircleFilter = earlyCircleFilter !== 'all' && trackCircles.some(c => c.id === earlyCircleFilter)

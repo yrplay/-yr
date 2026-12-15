@@ -5,7 +5,15 @@ import {
   UserCheck, Shield, Phone, Mail, Award, ArrowUpDown, ChevronLeft,
   Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X, ClipboardCheck
 } from 'lucide-react';
-import { hasFullAccess, StudentStatus, isStudentEffectivelyArchived, isSaqaaTrack, hasStudentAbsenceWarningHistory } from '../types';
+import {
+  hasFullAccess,
+  StudentStatus,
+  isStudentEffectivelyArchived,
+  isSaqaaTrack,
+  isMishkatTrack,
+  hasStudentAbsenceWarningHistory,
+  deduplicateStudentsByName
+} from '../types';
 import { formatHijriShort, getHijriParts, HijriJoinDateSelector } from '../utils/hijriDate';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
 
@@ -83,18 +91,62 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   const isStudentArchived = (st: any) => isStudentEffectivelyArchived(st, circles, tracks);
 
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatArchivedBatchIds = React.useMemo(
+    () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
+    [settings?.mishkatBatches]
+  );
+  const mishkatArchivedBatchStudentIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    (settings?.mishkatBatches || [])
+      .filter(b => b.status === 'archived')
+      .forEach(b => (b.studentIds || []).forEach(id => ids.add(id)));
+    return ids;
+  }, [settings?.mishkatBatches]);
+
+  const isHistoricalMishkatStudent = (st: any) => {
+    if (!isMishkatMode) return false;
+    if (st.batchId && mishkatArchivedBatchIds.has(st.batchId)) return true;
+    const circle = circles.find(c => c.id === st.circleId);
+    if (circle?.isArchived) return true;
+    if (circle?.batchId && mishkatArchivedBatchIds.has(circle.batchId)) return true;
+    if (st.archivedReason?.includes('أرشفة حلقة')) return true;
+    if (mishkatArchivedBatchStudentIds.has(st.id) && isStudentArchived(st)) return true;
+    if (isStudentArchived(st)) {
+      const activeCycle = (settings?.mishkatCycleConfig?.cycleLabel || '').trim();
+      if (circle?.archivedCycleLabel && activeCycle && circle.archivedCycleLabel !== activeCycle) {
+        return true;
+      }
+      if (st.archivedAt) {
+        const archivedMs = Date.parse(st.archivedAt);
+        const restoredMs = st.restoredAt ? Date.parse(st.restoredAt) : 0;
+        if (Number.isFinite(archivedMs) && archivedMs > restoredMs && Date.now() - archivedMs > 35 * 86400000) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const scopedStudents = students.filter(st => {
     const circle = circles.find(c => c.id === st.circleId);
     const stTrackId = st.trackId || circle?.trackId;
     if (selectedTrackId && selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
+    if (isHistoricalMishkatStudent(st)) return false;
     if (selectedCircleId !== 'all' && st.circleId !== selectedCircleId) return false;
     return true;
   });
-  const activeScopedCount = scopedStudents.filter(st => !isStudentArchived(st)).length;
+  const activeScopedCount = deduplicateStudentsByName(
+    scopedStudents.filter(st => !isStudentArchived(st))
+  ).length;
   const archivedScopedCount = scopedStudents.filter(st => isStudentArchived(st)).length;
 
   // Filtered & sorted students
-  const filteredStudents = scopedStudents.filter(st => {
+  const filteredBaseStudents = scopedStudents.filter(st => {
     const isArchivedSt = isStudentArchived(st);
     if (selectedStatus === 'active' && isArchivedSt) return false;
     if (selectedStatus === 'archived' && !isArchivedSt) return false;
@@ -107,7 +159,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       if (!matchName && !matchCode && !matchPhone) return false;
     }
     return true;
-  }).sort((a, b) => {
+  });
+
+  const filteredStudents = (selectedStatus === 'active'
+    ? deduplicateStudentsByName(filteredBaseStudents)
+    : filteredBaseStudents
+  ).sort((a, b) => {
     if (sortBy === 'score') {
       const scoreA = allStudentScores[a.id]?.finalPercentage || 0;
       const scoreB = allStudentScores[b.id]?.finalPercentage || 0;
@@ -477,7 +534,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           <div className="pb-2 border-b border-stone-100">
             <span className="text-[11px] font-bold text-theme-primary bg-stone-50 px-3 py-1 rounded-full border border-stone-200 inline-flex items-center gap-1.5">
               <Archive className="w-3.5 h-3.5 text-theme-primary" />
-              <span>جميع سجلات التسميع والدرجات وملف الإنجاز محفوظة 100% ويمكن استعادة الطالبة بضغطة واحدة</span>
+              <span>
+                {isMishkatMode
+                  ? 'يعرض هذا القسم طالبات الدورة الحالية المؤرشفات أو المنسحبات هذا الشهر فقط — جميع الدفعات المغلقة السابقة محفوظة في قسم «الدفعات».'
+                  : 'جميع سجلات التسميع والدرجات وملف الإنجاز محفوظة 100% ويمكن استعادة الطالبة بضغطة واحدة'}
+              </span>
             </span>
           </div>
         )}
@@ -492,12 +553,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             >
               <option value="all">
                 {selectedTrackId && selectedTrackId !== 'all'
-                  ? `حلقات المسار (${circles.filter(c => (selectedStatus === 'archived' ? true : !c.isArchived) && c.trackId === selectedTrackId).length})`
+                  ? `حلقات المسار (${circles.filter(c => (selectedStatus === 'archived' && !isMishkatMode ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) && c.trackId === selectedTrackId).length})`
                   : `جميع الحلقات (${circles.filter(c => (selectedStatus === 'archived' ? true : !c.isArchived)).length})`
                 }
               </option>
               {circles
-                .filter(c => (selectedStatus === 'archived' || selectedStatus === 'all' ? true : !c.isArchived) && (!selectedTrackId || selectedTrackId === 'all' || c.trackId === selectedTrackId))
+                .filter(c => ((selectedStatus === 'archived' || selectedStatus === 'all') && !isMishkatMode ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) && (!selectedTrackId || selectedTrackId === 'all' || c.trackId === selectedTrackId))
                 .map(c => (
                   <option key={c.id} value={c.id}>{c.name}{c.isArchived ? ' (مؤرشفة)' : ''}</option>
                 ))}
@@ -892,7 +953,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {tracks.filter(t => !t.isArchived).map(t => (
+                    {(isMishkatMode && selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => (
                       <option key={t.id} value={t.id}>{(t.name || '').replace(/[🪴🤎]/g, '').trim()}</option>
                     ))}
                   </select>
@@ -1439,7 +1500,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   }}
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                 >
-                  {tracks.filter(t => !t.isArchived).map(t => {
+                  {(isMishkatMode && selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => {
                     const currentCircle = circles.find(c => c.id === studentToCopy.circleId);
                     const isCurrentTrack = t.id === (studentToCopy.trackId || currentCircle?.trackId);
                     return (

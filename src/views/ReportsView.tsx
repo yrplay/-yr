@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { FileSpreadsheet, Printer, Calendar, BarChart3 } from 'lucide-react';
 import { formatHijriDate, formatHijriShort, getHijriParts } from '../utils/hijriDate';
+import { isMishkatTrack } from '../types';
 
 const REPORT_TITLES: Record<string, string> = {
   comprehensive_scores: 'التقرير الشامل للدرجات والنسب والترتيب',
@@ -26,14 +27,39 @@ export const ReportsView: React.FC = () => {
   const {
     students, circles, tracks, attendanceRecords, dailyRecords,
     studentAtqiniSubmissions, studentChallengeSubmissions,
-    monthlyExams, studentExamResults, allStudentScores, settings, showToast
+    monthlyExams, studentExamResults, allStudentScores, settings, showToast,
+    selectedTrackId: globalSelectedTrackId
   } = useApp();
+
+  const globalTrackObj =
+    globalSelectedTrackId && globalSelectedTrackId !== 'all'
+      ? tracks.find(t => t.id === globalSelectedTrackId) || null
+      : null;
+  const isMishkatMode = isMishkatTrack(globalTrackObj);
 
   const [reportType, setReportType] = useState<string>('comprehensive_scores');
   const [selectedCircleId, setSelectedCircleId] = useState<string>('all');
-  const [selectedTrackId, setSelectedTrackId] = useState<string>('all');
+  const [selectedTrackId, setSelectedTrackId] = useState<string>(
+    globalSelectedTrackId && globalSelectedTrackId !== 'all' ? globalSelectedTrackId : 'all'
+  );
   const [selectedHijriMonth, setSelectedHijriMonth] = useState<string>('all');
   const [selectedHijriWeek, setSelectedHijriWeek] = useState<string>('all');
+
+  useEffect(() => {
+    if (globalSelectedTrackId && globalSelectedTrackId !== 'all') {
+      setSelectedTrackId(globalSelectedTrackId);
+    } else if (!globalSelectedTrackId || globalSelectedTrackId === 'all') {
+      setSelectedTrackId('all');
+    }
+    setSelectedCircleId('all');
+  }, [globalSelectedTrackId]);
+
+  const visibleTracks = isMishkatMode && globalTrackObj
+    ? tracks.filter(t => t.id === globalTrackObj.id || isMishkatTrack(t))
+    : tracks;
+  const visibleCircles = selectedTrackId !== 'all'
+    ? circles.filter(c => c.trackId === selectedTrackId)
+    : circles;
 
   // Index all available Hijri months across records
   const availableHijriMonths = useMemo(() => {
@@ -70,8 +96,10 @@ export const ReportsView: React.FC = () => {
   };
 
   const filteredStudents = students.filter(student => {
+    const circle = circles.find(c => c.id === student.circleId);
+    const stTrackId = student.trackId || circle?.trackId;
     if (selectedCircleId !== 'all' && student.circleId !== selectedCircleId) return false;
-    if (selectedTrackId !== 'all' && student.trackId !== selectedTrackId) return false;
+    if (selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
     return student.status === 'active';
   });
 
@@ -396,15 +424,15 @@ export const ReportsView: React.FC = () => {
           <div>
             <label className="block text-xs font-bold text-stone-700 mb-1">تصفية بحسب الحلقة:</label>
             <select value={selectedCircleId} onChange={event => setSelectedCircleId(event.target.value)} className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]">
-              <option value="all">جميع الحلقات ({circles.length})</option>
-              {circles.map(circle => <option key={circle.id} value={circle.id}>{circle.name}</option>)}
+              <option value="all">جميع الحلقات ({visibleCircles.length})</option>
+              {visibleCircles.map(circle => <option key={circle.id} value={circle.id}>{circle.name}</option>)}
             </select>
           </div>
           <div>
             <label className="block text-xs font-bold text-stone-700 mb-1">تصفية بحسب المسار:</label>
             <select value={selectedTrackId} onChange={event => setSelectedTrackId(event.target.value)} className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]">
-              <option value="all">جميع المسارات</option>
-              {tracks.map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
+              {!isMishkatMode && <option value="all">جميع المسارات</option>}
+              {visibleTracks.map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
             </select>
           </div>
         </div>

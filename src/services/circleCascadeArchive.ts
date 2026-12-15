@@ -9,10 +9,11 @@ import {
   Student,
   isAtqiniAssignmentArchived
 } from '../types';
-import { getHijriParts } from '../utils/hijriDate';
+import { getHijriParts, tryResolveHijriToGregorian } from '../utils/hijriDate';
 import {
   CANONICAL_HIJRI_MONTHS,
   HIJRI_MONTH_VARIANTS,
+  formatHijriDateRangeLabel,
   toWesternDigits
 } from './subscriptionMath';
 
@@ -20,8 +21,19 @@ export interface CascadeArchiveCircleOptions {
   hijriMonthName: string;
   hijriYear: string;
   cycleLabel?: string;
+  startDateHijri?: string;
+  endDateHijri?: string;
   targetPlanId?: string;
   cascadeAll?: boolean;
+  batchArchive?: {
+    createBatchRecord?: boolean;
+    batchName?: string;
+    startDateHijri?: string;
+    endDateHijri?: string;
+    cycleLabel?: string;
+    themeIcon?: string;
+    accentColor?: string;
+  };
 }
 
 export interface CircleCascadePreviewResult {
@@ -111,6 +123,32 @@ export const doesDateMatchHijriMonth = (
   return doesTextMatchHijriMonth(normalized, targetMonthIndex, targetYear);
 };
 
+const parseSimpleHijriTextToIso = (raw?: string, fallbackYear = 1448): string | undefined => {
+  if (!raw || !raw.trim()) return undefined;
+  const cleaned = toWesternDigits(raw).trim().replace(/\s+/g, ' ');
+  const ymd = cleaned.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 1356 && y <= 1500) {
+      const r = tryResolveHijriToGregorian({ year: y, month: m, day: d }, { allowClampDay30: true });
+      return r.ok && r.iso ? r.iso : undefined;
+    }
+    if (y >= 1900 && y <= 2200) {
+      return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+    }
+  }
+  const monthIdx = resolveHijriMonthIndex(cleaned);
+  if (!monthIdx) return undefined;
+  const dayMatch = cleaned.match(/(?:^|\s)(\d{1,2})(?=\s|$)/);
+  const day = dayMatch ? Math.min(30, Math.max(1, Number(dayMatch[1]))) : 1;
+  const yearMatch = cleaned.match(/\b(1[345]\d{2})\b/) || cleaned.match(/(1[345]\d{2})/);
+  const year = yearMatch ? Number(yearMatch[1]) : fallbackYear;
+  const res = tryResolveHijriToGregorian({ year, month: monthIdx, day }, { allowClampDay30: true });
+  return res.ok && res.iso ? res.iso : undefined;
+};
+
 export const computeCircleCascadeTargets = (
   circle: Circle,
   options: {
@@ -118,6 +156,8 @@ export const computeCircleCascadeTargets = (
     hijriYear: string;
     targetPlanId?: string;
     cycleLabel?: string;
+    startDateHijri?: string;
+    endDateHijri?: string;
   },
   collections: {
     students: Student[];
@@ -134,7 +174,23 @@ export const computeCircleCascadeTargets = (
   const yearNum =
     Number(toWesternDigits(options.hijriYear || '').replace(/[^\d]/g, '')) ||
     getHijriParts().year;
-  const cycleLabel = (options.cycleLabel || `${canonicalMonthName} ${yearNum}هـ`).trim();
+  const rangeCycleLabel = formatHijriDateRangeLabel(options.startDateHijri, options.endDateHijri);
+  const cycleLabel = (options.cycleLabel || rangeCycleLabel || `${canonicalMonthName} ${yearNum}هـ`).trim();
+
+  const startIso = parseSimpleHijriTextToIso(options.startDateHijri, yearNum);
+  const endIso = parseSimpleHijriTextToIso(options.endDateHijri, yearNum);
+  const hasStrictRange = Boolean(startIso && endIso && endIso >= startIso);
+
+  const matchesDateOrRange = (dateStr?: string): boolean => {
+    if (!dateStr || !dateStr.trim()) return false;
+    if (hasStrictRange && startIso && endIso) {
+      const iso = parseSimpleHijriTextToIso(dateStr, yearNum);
+      if (iso) {
+        return iso >= startIso && iso <= endIso;
+      }
+    }
+    return doesDateMatchHijriMonth(dateStr, monthIndex, yearNum);
+  };
 
   const allCircleStudents = collections.students.filter(s => s.circleId === circle.id);
   const allCircleStudentIds = new Set(allCircleStudents.map(s => s.id));
@@ -150,8 +206,8 @@ export const computeCircleCascadeTargets = (
     return (
       doesTextMatchHijriMonth(p.hijriMonth, monthIndex, yearNum) ||
       doesTextMatchHijriMonth(p.title, monthIndex, yearNum) ||
-      doesDateMatchHijriMonth(p.startDateHijri, monthIndex, yearNum) ||
-      doesDateMatchHijriMonth(p.endDateHijri, monthIndex, yearNum)
+      matchesDateOrRange(p.startDateHijri) ||
+      matchesDateOrRange(p.endDateHijri)
     );
   });
   const matchedPlanIds = new Set(plansToArchive.map(p => p.id));
@@ -164,7 +220,7 @@ export const computeCircleCascadeTargets = (
     return (
       doesTextMatchHijriMonth(ex.examDateHijri, monthIndex, yearNum) ||
       doesTextMatchHijriMonth(ex.title, monthIndex, yearNum) ||
-      doesDateMatchHijriMonth(ex.examDateGregorian, monthIndex, yearNum)
+      matchesDateOrRange(ex.examDateGregorian)
     );
   });
 
@@ -173,8 +229,8 @@ export const computeCircleCascadeTargets = (
     if (a.trackId && a.trackId !== circle.trackId) return false;
     if (a.circleId && a.circleId !== circle.id) return false;
     return (
-      doesDateMatchHijriMonth(a.publishedDate, monthIndex, yearNum) ||
-      doesDateMatchHijriMonth(a.dueDate, monthIndex, yearNum) ||
+      matchesDateOrRange(a.publishedDate) ||
+      matchesDateOrRange(a.dueDate) ||
       doesTextMatchHijriMonth(a.title, monthIndex, yearNum) ||
       doesTextMatchHijriMonth(a.tajweedRule, monthIndex, yearNum)
     );
@@ -185,8 +241,8 @@ export const computeCircleCascadeTargets = (
     if (ch.trackId && ch.trackId !== circle.trackId) return false;
     if (ch.circleId && ch.circleId !== circle.id) return false;
     return (
-      doesDateMatchHijriMonth(ch.startDate, monthIndex, yearNum) ||
-      doesDateMatchHijriMonth(ch.endDate, monthIndex, yearNum) ||
+      matchesDateOrRange(ch.startDate) ||
+      matchesDateOrRange(ch.endDate) ||
       doesTextMatchHijriMonth(ch.title, monthIndex, yearNum) ||
       doesTextMatchHijriMonth(ch.dueDateDescription, monthIndex, yearNum)
     );
@@ -195,13 +251,13 @@ export const computeCircleCascadeTargets = (
   const dailyRecordsToLock = collections.dailyRecords.filter(r => {
     if (r.isArchived && r.isLocked) return false;
     if (r.circleId !== circle.id && !allCircleStudentIds.has(r.studentId)) return false;
-    return doesDateMatchHijriMonth(r.date, monthIndex, yearNum);
+    return matchesDateOrRange(r.date);
   });
 
   const attendanceRecordsToLock = collections.attendanceRecords.filter(a => {
     if (a.isArchived && a.isLocked) return false;
     if (a.circleId !== circle.id && !allCircleStudentIds.has(a.studentId)) return false;
-    return doesDateMatchHijriMonth(a.date, monthIndex, yearNum);
+    return matchesDateOrRange(a.date);
   });
 
   return {

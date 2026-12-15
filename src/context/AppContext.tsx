@@ -4,8 +4,9 @@ import {
   DailyRecord, AttendanceRecord, AtqiniAssignment, StudentAtqiniSubmission,
   Challenge, StudentChallengeSubmission, MonthlyExam, StudentExamResult,
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
-  CertificateDefaultsConfig,
-  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
+  CertificateDefaultsConfig, MishkatBatchRecord, MishkatCycleConfig,
+  MishkatBatchStudentSnapshot, MishkatBatchCircleSummary, PaymentStatus,
+  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isMishkatTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
 } from '../types';
 import initialData from '../data/initialData';
 import {
@@ -31,8 +32,13 @@ import { summarizeDailyPageProgress } from '../services/recitationProgress';
 import { formatHijriDate, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import {
   CANONICAL_HIJRI_MONTHS,
+  DEFAULT_MISHKAT_CYCLE_CONFIG,
+  deduplicateSubscriptionsByCycle,
   extractHijriDayFromInput,
+  formatHijriDateRangeLabel,
+  isExplicitCustomCycleSpan,
   normalizeHijriCycleLabel,
+  resolveMishkatCycleFee,
   resolveTrackSubscriptionFee
 } from '../services/subscriptionMath';
 import {
@@ -230,6 +236,15 @@ interface AppContextType {
   
   updateGradingConfig: (trackId: string, config: Partial<TrackGradingConfig>) => Promise<void>;
   updateSettings: (settings: Partial<InstitutionSettings>, silent?: boolean) => Promise<{ cloudSynced: boolean; queuedOffline: boolean }>;
+  closeCurrentMishkatCycleAsBatch: (
+    batch: MishkatBatchRecord,
+    options?: {
+      archiveWithdrawnStudents?: boolean;
+      archivePlanIds?: string[];
+      archiveCircleIds?: string[];
+      nextCycleConfig?: MishkatCycleConfig;
+    }
+  ) => Promise<void>;
   downloadBackup: () => void;
   restoreBackup: (backupData: any) => Promise<boolean>;
   resetSampleData: () => Promise<void>;
@@ -287,6 +302,9 @@ const STUDENTS_LOCAL_KEY = 'ghaith_students_local_v1';
 const SUBSCRIPTIONS_LOCAL_KEY = 'ghaith_subscriptions_local_v1';
 const STUDENT_PLANS_LOCAL_KEY = 'ghaith_student_plans_local_v1';
 const CERTIFICATE_DEFAULTS_LOCAL_KEY = 'ghaith_certificate_defaults_v1';
+const MISHKAT_CYCLE_LOCAL_KEY = 'ghaith_mishkat_cycle_v1';
+const MISHKAT_BATCHES_LOCAL_KEY = 'ghaith_mishkat_batches_v1';
+const MISHKAT_DELETED_BATCHES_LOCAL_KEY = 'ghaith_mishkat_deleted_batches_v1';
 
 const readLocalCertificateDefaults = (): CertificateDefaultsConfig | undefined => {
   if (typeof window === 'undefined') return undefined;
@@ -322,6 +340,122 @@ const mergeCertificateDefaultsConfig = (
     }
   }
   return winner;
+};
+
+const readLocalMishkatCycleConfig = (): MishkatCycleConfig | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(MISHKAT_CYCLE_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalMishkatCycleConfig = (cfg?: MishkatCycleConfig | null) => {
+  if (typeof window === 'undefined' || !cfg) return;
+  try {
+    localStorage.setItem(MISHKAT_CYCLE_LOCAL_KEY, JSON.stringify(cfg));
+  } catch {}
+};
+
+const mergeMishkatCycleConfig = (
+  ...candidates: Array<MishkatCycleConfig | undefined | null>
+): MishkatCycleConfig | undefined => {
+  let winner: MishkatCycleConfig | undefined;
+  let winnerTime = -1;
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    const parsedTime = c.updatedAt ? Date.parse(c.updatedAt) : 0;
+    const t = Number.isFinite(parsedTime) ? parsedTime : 0;
+    if (!winner || t >= winnerTime) {
+      winner = c;
+      winnerTime = t;
+    }
+  }
+  return winner;
+};
+
+const readLocalMishkatBatches = (): MishkatBatchRecord[] | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(MISHKAT_BATCHES_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalMishkatBatches = (batches?: MishkatBatchRecord[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(batches)) return;
+  try {
+    localStorage.setItem(MISHKAT_BATCHES_LOCAL_KEY, JSON.stringify(batches));
+  } catch {}
+};
+
+const readLocalDeletedMishkatBatchKeys = (): string[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(MISHKAT_DELETED_BATCHES_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeLocalDeletedMishkatBatchKeys = (keys?: string[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(keys)) return;
+  try {
+    localStorage.setItem(MISHKAT_DELETED_BATCHES_LOCAL_KEY, JSON.stringify(Array.from(new Set(keys))));
+  } catch {}
+};
+
+const mergeDeletedMishkatBatchKeys = (
+  ...lists: Array<string[] | undefined | null>
+): string[] => {
+  const set = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const k of list) {
+      if (typeof k === 'string' && k.trim()) set.add(k.trim());
+    }
+  }
+  return Array.from(set);
+};
+
+const mergeMishkatBatches = (
+  deletedKeys: Set<string>,
+  ...lists: Array<MishkatBatchRecord[] | undefined | null>
+): MishkatBatchRecord[] | undefined => {
+  const byId = new Map<string, MishkatBatchRecord>();
+  let sawAny = false;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    sawAny = true;
+    for (const item of list) {
+      if (!item || !item.id || deletedKeys.has(item.id)) continue;
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, item);
+      } else {
+        const itemTime = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        const exTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+        if (itemTime >= exTime) {
+          byId.set(item.id, { ...existing, ...item });
+        }
+      }
+    }
+  }
+  if (!sawAny) return undefined;
+  return Array.from(byId.values()).sort(
+    (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+  );
 };
 
 const FAKE_DEMO_IDS = new Set(['u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-leader']);
@@ -1308,11 +1442,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       initialCached?.settings?.certificateDefaults,
       localCertDefaults
     );
+    const mergedInitialMishkatCycle = mergeMishkatCycleConfig(
+      initialCached?.settings?.mishkatCycleConfig,
+      readLocalMishkatCycleConfig()
+    );
+    const mergedInitialDeletedBatchKeys = mergeDeletedMishkatBatchKeys(
+      initialCached?.settings?.deletedMishkatBatchKeys,
+      readLocalDeletedMishkatBatchKeys()
+    );
+    const mergedInitialMishkatBatches = mergeMishkatBatches(
+      new Set(mergedInitialDeletedBatchKeys),
+      initialCached?.settings?.mishkatBatches,
+      readLocalMishkatBatches()
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
     if (mergedInitialCertDefaults) {
       hydrated.certificateDefaults = mergedInitialCertDefaults;
+    }
+    if (mergedInitialMishkatCycle) {
+      hydrated.mishkatCycleConfig = mergedInitialMishkatCycle;
+    }
+    if (mergedInitialDeletedBatchKeys.length > 0) {
+      hydrated.deletedMishkatBatchKeys = mergedInitialDeletedBatchKeys;
+    }
+    if (mergedInitialMishkatBatches) {
+      hydrated.mishkatBatches = mergedInitialMishkatBatches;
     }
     return hydrated;
   });
@@ -1882,6 +2038,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalCertificateDefaults(mergedCertDefaultsPending);
       }
 
+      const mergedMishkatCyclePending = mergeMishkatCycleConfig(
+        readLocalMishkatCycleConfig(),
+        incomingSettings.mishkatCycleConfig,
+        localSettings.mishkatCycleConfig
+      );
+      if (mergedMishkatCyclePending) {
+        writeLocalMishkatCycleConfig(mergedMishkatCyclePending);
+      }
+
+      const mergedDeletedBatchKeysPending = mergeDeletedMishkatBatchKeys(
+        readLocalDeletedMishkatBatchKeys(),
+        incomingSettings.deletedMishkatBatchKeys,
+        localSettings.deletedMishkatBatchKeys
+      );
+      if (mergedDeletedBatchKeysPending.length > 0) {
+        writeLocalDeletedMishkatBatchKeys(mergedDeletedBatchKeysPending);
+      }
+
+      const mergedMishkatBatchesPending = mergeMishkatBatches(
+        new Set(mergedDeletedBatchKeysPending),
+        readLocalMishkatBatches(),
+        incomingSettings.mishkatBatches,
+        localSettings.mishkatBatches
+      );
+      if (mergedMishkatBatchesPending) {
+        writeLocalMishkatBatches(mergedMishkatBatchesPending);
+      }
+
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
           ...localSettings,
@@ -1889,6 +2073,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           deletedStaffChatIds: mergedDeletedChatIds,
           ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
           ...(mergedCertDefaultsPending ? { certificateDefaults: mergedCertDefaultsPending } : {}),
+          ...(mergedMishkatCyclePending ? { mishkatCycleConfig: mergedMishkatCyclePending } : {}),
+          ...(mergedDeletedBatchKeysPending.length > 0 ? { deletedMishkatBatchKeys: mergedDeletedBatchKeysPending } : {}),
+          ...(mergedMishkatBatchesPending ? { mishkatBatches: mergedMishkatBatchesPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -2315,6 +2502,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalCertificateDefaults(mergedCertificateDefaults);
       }
 
+      const mergedMishkatCycle = mergeMishkatCycleConfig(
+        readLocalMishkatCycleConfig(),
+        localSettings.mishkatCycleConfig,
+        incomingSettings.mishkatCycleConfig
+      );
+      if (mergedMishkatCycle) {
+        writeLocalMishkatCycleConfig(mergedMishkatCycle);
+      }
+
+      const mergedDeletedBatchKeys = mergeDeletedMishkatBatchKeys(
+        readLocalDeletedMishkatBatchKeys(),
+        localSettings.deletedMishkatBatchKeys,
+        incomingSettings.deletedMishkatBatchKeys
+      );
+      if (mergedDeletedBatchKeys.length > 0) {
+        writeLocalDeletedMishkatBatchKeys(mergedDeletedBatchKeys);
+      }
+
+      const mergedMishkatBatches = mergeMishkatBatches(
+        new Set(mergedDeletedBatchKeys),
+        readLocalMishkatBatches(),
+        localSettings.mishkatBatches,
+        incomingSettings.mishkatBatches
+      );
+      if (mergedMishkatBatches) {
+        writeLocalMishkatBatches(mergedMishkatBatches);
+      }
+
       const mergedSettings = {
         ...localSettings,
         ...incomingSettings,
@@ -2324,6 +2539,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         deletedStaffChatIds: mergedDeletedChatIds,
         ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
         ...(mergedCertificateDefaults ? { certificateDefaults: mergedCertificateDefaults } : {}),
+        ...(mergedMishkatCycle ? { mishkatCycleConfig: mergedMishkatCycle } : {}),
+        ...(mergedDeletedBatchKeys.length > 0 ? { deletedMishkatBatchKeys: mergedDeletedBatchKeys } : {}),
+        ...(mergedMishkatBatches ? { mishkatBatches: mergedMishkatBatches } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -3415,15 +3633,64 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       masterStateRef.current.attendanceRecords || attendanceRecords || []
     );
 
-    const targets = computeCircleCascadeTargets(existingCircle, options, {
-      students: currentStudents,
-      monthlyPlans: currentPlans,
-      monthlyExams: currentExams,
-      atqiniAssignments: currentAtqini,
-      challenges: currentChallenges,
-      dailyRecords: currentDaily,
-      attendanceRecords: currentAtt
-    });
+    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const currentSubs: StudentSubscription[] = masterStateRef.current.studentSubscriptions?.length
+      ? masterStateRef.current.studentSubscriptions
+      : studentSubscriptions;
+    const currentStudentPlans: StudentMonthlyPlan[] = masterStateRef.current.studentPlans?.length
+      ? masterStateRef.current.studentPlans
+      : studentPlans;
+    const currentUsers: User[] = masterStateRef.current.users?.length ? masterStateRef.current.users : users;
+    const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
+
+    const batchStartDateHijri = (options.batchArchive?.startDateHijri || options.startDateHijri || '').trim() || undefined;
+    const batchEndDateHijri = (options.batchArchive?.endDateHijri || options.endDateHijri || '').trim() || undefined;
+    const explicitCycleLabel = (
+      options.batchArchive?.cycleLabel ||
+      options.cycleLabel ||
+      formatHijriDateRangeLabel(batchStartDateHijri, batchEndDateHijri) ||
+      ''
+    ).trim();
+
+    const targets = computeCircleCascadeTargets(
+      existingCircle,
+      {
+        ...options,
+        cycleLabel: explicitCycleLabel || undefined,
+        startDateHijri: batchStartDateHijri,
+        endDateHijri: batchEndDateHijri
+      },
+      {
+        students: currentStudents,
+        monthlyPlans: currentPlans,
+        monthlyExams: currentExams,
+        atqiniAssignments: currentAtqini,
+        challenges: currentChallenges,
+        dailyRecords: currentDaily,
+        attendanceRecords: currentAtt
+      }
+    );
+
+    const circleTrack = currentTracks.find(t => t.id === existingCircle.trackId);
+    const isMishkatCircle = isMishkatTrack(circleTrack);
+    const shouldCreateBatch = options.batchArchive?.createBatchRecord ?? isMishkatCircle;
+
+    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const targetBatchName = (
+      options.batchArchive?.batchName ||
+      `دفعة ${targets.cycleLabel}`
+    ).trim();
+    const existingBatchMatch = shouldCreateBatch
+      ? existingBatches.find(
+          b =>
+            b.status === 'archived' &&
+            ((options.batchArchive?.batchName && b.name.trim() === targetBatchName) ||
+              (!options.batchArchive?.batchName && b.cycleLabel.trim() === targets.cycleLabel.trim()))
+        )
+      : undefined;
+    const resolvedBatchId = shouldCreateBatch
+      ? (existingBatchMatch?.id || `batch-${Date.now()}`)
+      : existingCircle.batchId;
 
     const studentIdsToArchive = new Set(targets.studentsToArchive.map(s => s.id));
     const planIdsToArchive = new Set(cascadeAll ? targets.plansToArchive.map(p => p.id) : []);
@@ -3440,6 +3707,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             isArchived: true,
             archivedAt: nowIso,
             archivedCycleLabel: targets.cycleLabel,
+            ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
             archivedCascadeMeta: {
               hijriMonthName: targets.canonicalMonthName,
               hijriYear: String(targets.yearNum),
@@ -3458,18 +3726,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : c
     );
 
-    const nextStudents = currentStudents.map(s =>
-      s.circleId === id && (studentIdsToArchive.has(s.id) || (s.status !== 'archived' && !s.archived))
-        ? {
-            ...s,
-            status: 'archived' as const,
-            archived: true,
-            archivedAt: s.archivedAt || nowIso,
-            archivedReason: s.archivedReason || `أرشفة حلقة (${existingCircle.name}) — ${targets.cycleLabel}`,
-            updatedAt: nowIso
-          }
-        : s
-    );
+    const nextStudents = currentStudents.map(s => {
+      if (s.circleId !== id) return s;
+      const needsArchive = studentIdsToArchive.has(s.id) || (s.status !== 'archived' && !s.archived);
+      if (!needsArchive && !resolvedBatchId) return s;
+      return {
+        ...s,
+        ...(needsArchive
+          ? {
+              status: 'archived' as const,
+              archived: true,
+              archivedAt: s.archivedAt || nowIso,
+              archivedReason: s.archivedReason || `أرشفة حلقة (${existingCircle.name}) — ${targets.cycleLabel}`
+            }
+          : {}),
+        ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
+        updatedAt: nowIso
+      };
+    });
 
     const nextPlans = cascadeAll
       ? currentPlans.map(p =>
@@ -3481,6 +3755,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 archivedAt: nowIso,
                 archivedByCircleId: id,
                 archivedCycleLabel: targets.cycleLabel,
+                ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                 updatedAt: nowIso
               }
             : p
@@ -3565,6 +3840,212 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         )
       : currentAtt;
 
+    let nextSettings: InstitutionSettings | undefined;
+    if (shouldCreateBatch && resolvedBatchId) {
+      const mergedCircleIds = Array.from(new Set([...(existingBatchMatch?.circleIds || []), id]));
+      const mergedCircleIdSet = new Set(mergedCircleIds);
+      const batchStudentsList = nextStudents.filter(s => mergedCircleIdSet.has(s.circleId));
+      const knownCustom = isExplicitCustomCycleSpan(targets.cycleLabel) ? [targets.cycleLabel] : undefined;
+      const cycleCfg = { ...DEFAULT_MISHKAT_CYCLE_CONFIG, ...(baseSettings.mishkatCycleConfig || {}) };
+      const existingSnapMap = new Map<string, MishkatBatchStudentSnapshot>();
+      (existingBatchMatch?.studentsSnapshot || []).forEach(ss => existingSnapMap.set(ss.studentId, ss));
+
+      let totalExpected = 0;
+      let totalCollected = 0;
+      let totalRemaining = 0;
+      let withdrawnCollectedAmount = 0;
+      let paidCount = 0;
+      let partialCount = 0;
+      let pendingCount = 0;
+      let exemptCount = 0;
+      let continuingCount = 0;
+      let newCount = 0;
+      let withdrawnCount = 0;
+      let scoreSum = 0;
+      let scoreCount = 0;
+      let attSum = 0;
+      let attCount = 0;
+      let planSum = 0;
+      let planCount = 0;
+
+      const studentsSnapshot: MishkatBatchStudentSnapshot[] = batchStudentsList.map(st => {
+        const prevSnap = existingSnapMap.get(st.id);
+        const manualCat = existingBatchMatch?.manualStudentCategories?.[st.id];
+        const wasIndividuallyArchivedBeforeCircle = Boolean(
+          st.archivedReason && !st.archivedReason.includes('أرشفة حلقة')
+        );
+        const category =
+          manualCat ||
+          prevSnap?.batchCategory ||
+          (wasIndividuallyArchivedBeforeCircle ? 'withdrawn' : 'continuing');
+        const isWithdrawn = category === 'withdrawn';
+        if (category === 'withdrawn') withdrawnCount++;
+        else if (category === 'new') newCount++;
+        else continuingCount++;
+
+        const score = allStudentScores[st.id];
+        const finalPercentage = Math.round(score?.finalPercentage ?? prevSnap?.finalPercentage ?? 0);
+        const attendanceRate = Math.round(score?.attendanceRate ?? prevSnap?.attendanceRate ?? 0);
+        const sp = currentStudentPlans.find(p => p.studentId === st.id);
+        const targetPages =
+          (sp?.newMemorization?.targetPages || 0) +
+          (sp?.minorRevision?.enabled !== false ? (sp?.minorRevision?.targetPages || 0) : 0) +
+          (sp?.tamkeenRevision?.enabled !== false ? (sp?.tamkeenRevision?.targetPages || 0) : 0);
+        const donePages = (score?.newMemorizationPagesDone || 0) + (score?.revisionPagesDone || 0);
+        const planCompletionPercent =
+          targetPages > 0
+            ? Math.min(100, Math.round((donePages / targetPages) * 100))
+            : prevSnap?.planCompletionPercent ?? finalPercentage;
+
+        if (finalPercentage > 0) {
+          scoreSum += finalPercentage;
+          scoreCount++;
+        }
+        if (attendanceRate > 0) {
+          attSum += attendanceRate;
+          attCount++;
+        }
+        planSum += planCompletionPercent;
+        planCount++;
+
+        const manualPay = existingBatchMatch?.manualStudentPayments?.[st.id];
+        const sub = deduplicateSubscriptionsByCycle(
+          currentSubs.filter(s => s.studentId === st.id),
+          targets.cycleLabel,
+          targets.cycleLabel,
+          targets.yearNum,
+          knownCustom
+        )[0];
+        const defaultFee = existingBatchMatch?.customDefaultFee ?? resolveMishkatCycleFee(st.joinDate || st.createdAt, cycleCfg, 50).amount;
+        const paymentStatus: PaymentStatus =
+          manualPay?.paymentStatus || sub?.status || prevSnap?.paymentStatus || 'pending';
+        const isExempt = paymentStatus === 'exempt' || (!manualPay && sub?.paymentMethod === 'exempt');
+        const isCancelled = paymentStatus === 'cancelled_before_start';
+        const requiredAmount = isCancelled
+          ? 0
+          : manualPay?.requiredAmount ?? sub?.requiredAmount ?? prevSnap?.requiredAmount ?? defaultFee;
+        const paidAmount =
+          isExempt || isCancelled
+            ? 0
+            : manualPay?.paidAmount ?? sub?.paidAmount ?? prevSnap?.paidAmount ?? 0;
+
+        if (isWithdrawn) withdrawnCollectedAmount += paidAmount;
+        if (isExempt) {
+          exemptCount++;
+        } else if (!isCancelled) {
+          const isWithdrawnUnpaid = paymentStatus === 'withdrawn_unpaid';
+          const isPaid = !isWithdrawnUnpaid && (paymentStatus === 'paid' || (paidAmount >= requiredAmount && requiredAmount > 0));
+          const remaining = isPaid ? 0 : Math.max(0, requiredAmount - paidAmount);
+          totalExpected += requiredAmount;
+          totalCollected += paidAmount;
+          totalRemaining += remaining;
+          if (isPaid) paidCount++;
+          else {
+            pendingCount++;
+            if (!isWithdrawnUnpaid && (paymentStatus === 'partial' || (paidAmount > 0 && paidAmount < requiredAmount))) {
+              partialCount++;
+            }
+          }
+        }
+
+        const cObj = nextCircles.find(cc => cc.id === st.circleId);
+        return {
+          studentId: st.id,
+          name: st.name,
+          code: st.code,
+          circleId: st.circleId,
+          circleName: cObj?.name || existingCircle.name,
+          status: st.status,
+          withdrawnMidCycle: isWithdrawn,
+          batchCategory: category,
+          finalPercentage,
+          attendanceRate,
+          planCompletionPercent,
+          requiredAmount,
+          paidAmount,
+          paymentStatus
+        };
+      });
+
+      const circlesSummary: MishkatBatchCircleSummary[] = mergedCircleIds
+        .map((cid): MishkatBatchCircleSummary | null => {
+          const cObj = nextCircles.find(cc => cc.id === cid);
+          if (!cObj) return null;
+          const cStuds = studentsSnapshot.filter(s => s.circleId === cid);
+          const teacherName = currentUsers.find(u => u.id === cObj.teacherId)?.name || cObj.teacherName || '';
+          const scored = cStuds.filter(s => s.finalPercentage > 0);
+          const atted = cStuds.filter(s => s.attendanceRate > 0);
+          return {
+            circleId: cid,
+            circleName: cObj.name,
+            teacherName,
+            studentCount: cStuds.length,
+            withdrawnCount: cStuds.filter(s => s.batchCategory === 'withdrawn' || s.withdrawnMidCycle).length,
+            avgScorePercent: scored.length > 0 ? Math.round(scored.reduce((a, b) => a + b.finalPercentage, 0) / scored.length) : 0,
+            avgAttendanceRate: atted.length > 0 ? Math.round(atted.reduce((a, b) => a + b.attendanceRate, 0) / atted.length) : 0
+          };
+        })
+        .filter((x): x is MishkatBatchCircleSummary => x !== null);
+
+      const newBatchRecord: MishkatBatchRecord = {
+        ...(existingBatchMatch || {}),
+        id: resolvedBatchId,
+        name: targetBatchName,
+        themeIcon: options.batchArchive?.themeIcon || existingBatchMatch?.themeIcon || '🌙',
+        accentColor: options.batchArchive?.accentColor || existingBatchMatch?.accentColor || '#6D4C41',
+        cycleLabel: targets.cycleLabel,
+        ...(batchStartDateHijri || existingBatchMatch?.startDateHijri
+          ? { startDateHijri: batchStartDateHijri || existingBatchMatch?.startDateHijri }
+          : {}),
+        ...(batchEndDateHijri || existingBatchMatch?.endDateHijri
+          ? { endDateHijri: batchEndDateHijri || existingBatchMatch?.endDateHijri }
+          : {}),
+        status: 'archived',
+        isAutoDerived: false,
+        hasExplicitCircleSelection: true,
+        initialStudentCount: studentsSnapshot.length,
+        activeStudentCount: continuingCount + newCount,
+        continuingStudentCount: continuingCount,
+        newStudentCount: newCount,
+        withdrawnCount,
+        circleIds: mergedCircleIds,
+        studentIds: studentsSnapshot.map(s => s.studentId),
+        planIds: Array.from(new Set([...(existingBatchMatch?.planIds || []), ...Array.from(planIdsToArchive)])),
+        circlesSummary,
+        studentsSnapshot,
+        financialSummary: {
+          totalExpected,
+          totalCollected,
+          totalRemaining,
+          withdrawnCollectedAmount,
+          paidCount,
+          partialCount,
+          pendingCount,
+          exemptCount
+        },
+        statsSummary: {
+          successRatePercent: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : 0,
+          attendanceRatePercent: attCount > 0 ? Math.round(attSum / attCount) : 0,
+          planCompletionPercent: planCount > 0 ? Math.round(planSum / planCount) : 0
+        },
+        createdAt: existingBatchMatch?.createdAt || nowIso,
+        closedAt: existingBatchMatch?.closedAt || nowIso,
+        updatedAt: nowIso
+      };
+
+      const nextBatches = [
+        newBatchRecord,
+        ...existingBatches.filter(b => b.id !== resolvedBatchId)
+      ];
+      writeLocalMishkatBatches(nextBatches);
+      nextSettings = {
+        ...baseSettings,
+        mishkatBatches: nextBatches
+      };
+      masterStateRef.current.settings = nextSettings;
+      setSettings(nextSettings);
+    }
+
     masterStateRef.current.circles = nextCircles;
     masterStateRef.current.students = nextStudents;
     setCircles(nextCircles);
@@ -3625,6 +4106,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     persistState({
       circles: nextCircles,
       students: nextStudents,
+      ...(nextSettings ? { settings: nextSettings } : {}),
       ...(cascadeAll
         ? {
             monthlyPlans: nextPlans,
@@ -3640,7 +4122,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     showToast(
-      cascadeAll
+      shouldCreateBatch
+        ? `تمت أرشفة حلقة «${existingCircle.name}» وحفظها في قسم «الدفعات» (${targetBatchName}) مع إخفائها من القوائم النشطة ✅`
+        : cascadeAll
         ? `تمت الأرشفة الشاملة لحلقة «${existingCircle.name}» وإغلاق ${targets.cycleLabel} مع حفظ كافة السجلات والدرجات`
         : 'تمت أرشفة الحلقة ونقل طالباتها تلقائياً إلى قسم الطالبات المؤرشفات'
     );
@@ -3998,9 +4482,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nowIso = new Date().toISOString();
     const currentStudents = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const existingStudent = currentStudents.find((s: Student) => s.id === id);
-    const next = currentStudents.map((s: Student) =>
-      s.id === id ? { ...s, ...student, updatedAt: nowIso } : s
+    const currentCircles = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const archivedBatchIds = new Set(
+      (masterStateRef.current.settings?.mishkatBatches || settings?.mishkatBatches || [])
+        .filter((b: MishkatBatchRecord) => b.status === 'archived')
+        .map((b: MishkatBatchRecord) => b.id)
     );
+    const next = currentStudents.map((s: Student) => {
+      if (s.id !== id) return s;
+      const merged = { ...s, ...student, updatedAt: nowIso };
+      const targetCircle = currentCircles.find((c: Circle) => c.id === merged.circleId);
+      if (merged.status === 'active' && !merged.archived && targetCircle && !targetCircle.isArchived && merged.batchId && archivedBatchIds.has(merged.batchId)) {
+        delete merged.batchId;
+      }
+      return merged;
+    });
     masterStateRef.current.students = next;
     setStudents(next);
     try {
@@ -4107,6 +4603,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         !isFridayDate(a.date)
     ).length;
 
+    const archivedBatchIds = new Set(
+      (masterStateRef.current.settings?.mishkatBatches || settings?.mishkatBatches || [])
+        .filter((b: MishkatBatchRecord) => b.status === 'archived')
+        .map((b: MishkatBatchRecord) => b.id)
+    );
     const nextStudents = currentStudents.map((s: Student) => {
       if (s.id !== id) return s;
       const hadAbsenceArchiveWarning =
@@ -4114,7 +4615,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isAbsenceArchiveReason(s.archivedReason) ||
         isAbsenceArchiveReason(s.absenceWarningReason) ||
         (isSaqaaStudent ? studentMissedCardsCount >= 2 : studentUnexcusedCount >= 3);
-      return {
+      const updated: Student = {
         ...s,
         circleId: targetCircleId || s.circleId,
         trackId: targetTrackId || s.trackId,
@@ -4135,6 +4636,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           : {}),
         updatedAt: nowIso
       };
+      if (updated.batchId && archivedBatchIds.has(updated.batchId)) {
+        delete updated.batchId;
+      }
+      return updated;
     });
     masterStateRef.current.students = nextStudents;
     setStudents(nextStudents);
@@ -4255,9 +4760,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : (studentObj?.trackId || (selectedTrackId && selectedTrackId !== 'all' ? selectedTrackId : (tracks[0]?.id || 't-1')));
 
     const isExempt = sub.status === 'exempt' || sub.paymentMethod === 'exempt';
-    const reqAmount = Number(sub.requiredAmount ?? existingForStudent?.requiredAmount ?? 150);
-    const paidAmount = isExempt ? 0 : Number(sub.paidAmount ?? 0);
-    const resolvedStatus = isExempt
+    const isCancelled = sub.status === 'cancelled_before_start';
+    const reqAmount = isCancelled ? 0 : Number(sub.requiredAmount ?? existingForStudent?.requiredAmount ?? 150);
+    const paidAmount = isExempt || isCancelled ? 0 : Number(sub.paidAmount ?? 0);
+    const resolvedStatus: PaymentStatus = isCancelled
+      ? 'cancelled_before_start'
+      : isExempt
       ? 'exempt'
       : (sub.status || (paidAmount >= reqAmount && reqAmount > 0 ? 'paid' : paidAmount > 0 ? 'partial' : 'pending'));
 
@@ -4309,6 +4817,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? 'مدفوع جزئياً'
         : newSub.status === 'exempt'
         ? 'معفاة / منحة دراسية'
+        : newSub.status === 'withdrawn_unpaid'
+        ? 'منسحبة (غير مسددة)'
+        : newSub.status === 'cancelled_before_start'
+        ? 'انسحبت قبل البدء (ملغاة)'
         : newSub.status === 'overdue'
         ? 'متأخر عن السداد'
         : 'غير مدفوع / معلق';
@@ -6321,6 +6833,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (newSettings.certificateDefaults) {
       writeLocalCertificateDefaults(newSettings.certificateDefaults);
     }
+    if (newSettings.mishkatCycleConfig) {
+      writeLocalMishkatCycleConfig(newSettings.mishkatCycleConfig);
+    }
+    if (Array.isArray(newSettings.deletedMishkatBatchKeys)) {
+      writeLocalDeletedMishkatBatchKeys(newSettings.deletedMishkatBatchKeys);
+      next.deletedMishkatBatchKeys = Array.from(new Set(newSettings.deletedMishkatBatchKeys));
+    }
+    if (Array.isArray(newSettings.mishkatBatches)) {
+      writeLocalMishkatBatches(newSettings.mishkatBatches);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -6336,6 +6858,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = newSettings.showOfficialSeal ? 'تفعيل إظهار الختم الرسمي على الشهادات والتقارير' : 'إخفاء الختم الرسمي من الشهادات والتقارير';
       } else if (newSettings.certificateDefaults) {
         summary = 'حفظ الإعدادات الافتراضية الموحدة لشهادات الإنجاز';
+      } else if (newSettings.mishkatCycleConfig) {
+        summary = 'تحديث دورة الاشتراك والتسعير التلقائي لمسار مشكاة الغيم';
+      } else if (newSettings.mishkatBatches) {
+        summary = 'تحديث سجل دفعات مسار مشكاة الغيم';
       }
       const nextLogs = appendAuditEntry('update', 'settings', summary, 'settings-main');
       const res = await persistState({
@@ -6358,6 +6884,153 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       return { cloudSynced: res.cloudSynced, queuedOffline: res.queuedOffline };
     }
+  };
+
+  const closeCurrentMishkatCycleAsBatch = async (
+    batch: MishkatBatchRecord,
+    options?: {
+      archiveWithdrawnStudents?: boolean;
+      archivePlanIds?: string[];
+      archiveCircleIds?: string[];
+      nextCycleConfig?: MishkatCycleConfig;
+    }
+  ) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
+
+    const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
+    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const normalizedBatch: MishkatBatchRecord = {
+      ...batch,
+      updatedAt: nowIso
+    };
+    const nextBatches = [
+      normalizedBatch,
+      ...existingBatches.filter(b => b.id !== normalizedBatch.id)
+    ];
+    writeLocalMishkatBatches(nextBatches);
+
+    const nextCycleCfg = options?.nextCycleConfig
+      ? { ...options.nextCycleConfig, updatedAt: nowIso }
+      : baseSettings.mishkatCycleConfig;
+    if (nextCycleCfg) {
+      writeLocalMishkatCycleConfig(nextCycleCfg);
+    }
+
+    const nextSettings: InstitutionSettings = {
+      ...baseSettings,
+      mishkatBatches: nextBatches,
+      ...(nextCycleCfg ? { mishkatCycleConfig: nextCycleCfg } : {})
+    };
+
+    const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length
+      ? masterStateRef.current.monthlyPlans
+      : monthlyPlans;
+    const planIdsToArchive = new Set(options?.archivePlanIds || []);
+    const nextPlans = planIdsToArchive.size > 0
+      ? currentPlans.map(p =>
+          planIdsToArchive.has(p.id)
+            ? {
+                ...p,
+                status: 'archived' as const,
+                isArchived: true,
+                archivedAt: p.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel,
+                batchId: batch.id,
+                updatedAt: nowIso
+              }
+            : p
+        )
+      : currentPlans;
+
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length
+      ? masterStateRef.current.circles
+      : circles;
+    const circleIdsToArchive = new Set(options?.archiveCircleIds || []);
+    const nextCircles = circleIdsToArchive.size > 0
+      ? currentCircles.map(c =>
+          circleIdsToArchive.has(c.id)
+            ? {
+                ...c,
+                isArchived: true,
+                archivedAt: c.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel,
+                batchId: batch.id,
+                updatedAt: nowIso
+              }
+            : c
+        )
+      : currentCircles;
+
+    const currentStudents: Student[] = masterStateRef.current.students?.length
+      ? masterStateRef.current.students
+      : students;
+    const withdrawnIdsToTag = new Set(batch.studentIds || []);
+    const nextStudents = options?.archiveWithdrawnStudents
+      ? currentStudents.map(s => {
+          if (
+            withdrawnIdsToTag.has(s.id) &&
+            (s.status === 'archived' || Boolean(s.archived)) &&
+            !s.batchId
+          ) {
+            return {
+              ...s,
+              batchId: batch.id,
+              updatedAt: nowIso
+            };
+          }
+          return s;
+        })
+      : currentStudents;
+
+    masterStateRef.current.settings = nextSettings;
+    setSettings(nextSettings);
+
+    if (planIdsToArchive.size > 0) {
+      masterStateRef.current.monthlyPlans = nextPlans;
+      setMonthlyPlans(nextPlans);
+    }
+    if (circleIdsToArchive.size > 0) {
+      masterStateRef.current.circles = nextCircles;
+      setCircles(nextCircles);
+    }
+    if (options?.archiveWithdrawnStudents) {
+      masterStateRef.current.students = nextStudents;
+      setStudents(nextStudents);
+    }
+
+    try {
+      if (typeof window !== 'undefined') {
+        if (planIdsToArchive.size > 0) {
+          localStorage.setItem('ghaith_monthly_plans_local_v1', JSON.stringify(nextPlans));
+        }
+        if (circleIdsToArchive.size > 0) {
+          localStorage.setItem(CIRCLES_LOCAL_KEY, JSON.stringify(nextCircles));
+        }
+        if (options?.archiveWithdrawnStudents) {
+          localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudents));
+        }
+      }
+    } catch {}
+
+    const nextLogs = appendAuditEntry(
+      'archive',
+      'batch',
+      `حفظ وإغلاق دفعة مشكاة الغيم: ${batch.name} (${batch.cycleLabel}) — طالبات: ${batch.initialStudentCount}`,
+      batch.id
+    );
+
+    await persistState({
+      settings: nextSettings,
+      ...(planIdsToArchive.size > 0 ? { monthlyPlans: nextPlans } : {}),
+      ...(circleIdsToArchive.size > 0 ? { circles: nextCircles } : {}),
+      ...(options?.archiveWithdrawnStudents ? { students: nextStudents } : {}),
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
+
+    showToast(`تم حفظ واعتماد «${batch.name}» في سجل الدفعات بنجاح ✅`);
   };
 
   const downloadBackup = async () => {
@@ -7701,6 +8374,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         saveExamResult,
         updateGradingConfig,
         updateSettings,
+        closeCurrentMishkatCycleAsBatch,
         downloadBackup,
         restoreBackup,
         resetSampleData,

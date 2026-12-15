@@ -7,7 +7,19 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { QURAN_SURAHS, SurahInfo } from '../data/quranData';
-import { defaultMasteryGuideConfig, CustomMasteryCriterion, MasteryGuideConfig, Student, isStudentEffectivelyArchived, AtqiniAssignment, StudentAtqiniSubmission, isSaqaaTrack } from '../types';
+import {
+  defaultMasteryGuideConfig,
+  CustomMasteryCriterion,
+  MasteryGuideConfig,
+  Student,
+  isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  AtqiniAssignment,
+  StudentAtqiniSubmission,
+  isSaqaaTrack,
+  isMishkatTrack,
+  deduplicateStudentsByName
+} from '../types';
 import { HijriDateNavigationBar, formatHijriDate, formatHijriShort, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { NOORANIA_LESSONS, isStudentDefaultNoorania, formatNooraniaRangeLabel, formatDailyStepLabel } from './MonthlyPlansView';
 
@@ -234,10 +246,21 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     selectedTrackId, selectedCircleId, setSelectedCircleId, selectedDate, setSelectedDate
   } = useApp();
 
+  const selectedTrackObj = useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatArchivedBatchIds = useMemo(
+    () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
+    [settings?.mishkatBatches]
+  );
+
   const availableCircles = useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return circles.filter(c => !c.isArchived);
-    return circles.filter(c => !c.isArchived && c.trackId === selectedTrackId);
-  }, [circles, selectedTrackId]);
+    const base = circles.filter(c => !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
+    if (!selectedTrackId || selectedTrackId === 'all') return base;
+    return base.filter(c => c.trackId === selectedTrackId);
+  }, [circles, selectedTrackId, isMishkatMode, mishkatArchivedBatchIds]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeModalStudentId, setActiveModalStudentId] = useState<string | null>(null);
@@ -318,10 +341,6 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
   const [viewingStudentRecord, setViewingStudentRecord] = useState<Student | null>(null);
 
   const selectedCircle = circles.find(c => c.id === selectedCircleId);
-  const selectedTrackObj = useMemo(
-    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
-    [tracks, selectedTrackId]
-  );
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const modalStudent = students.find(s => s.id === activeModalStudentId);
   const modalTrack = tracks.find(t => t.id === modalStudent?.trackId) || tracks[0];
@@ -572,19 +591,25 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     return Math.max(0, Math.round((baseScore - totalDeductions) * 100) / 100);
   }, [form.hifzErrors, form.alerts, form.tajweedErrors, form.newOutcome, baseScore, hifzDeduction, alertDeduction, tajweedDeduction]);
 
-  // تصفية الطالبات (إخفاء المؤرشفات أو التابعات لحلقات مؤرشفة من شاشة التسميع اليومي)
+  // تصفية الطالبات (إخفاء المؤرشفات أو التابعات لحلقات/دفعات مؤرشفة من شاشة التسميع اليومي)
   const circleStudents = useMemo(() => {
-    let list = students.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
+    let list = students.filter(s => {
+      if (isMishkatMode) {
+        return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+      }
+      return !isStudentEffectivelyArchived(s, circles, tracks);
+    });
     if (selectedCircleId) {
       list = list.filter(s => s.circleId === selectedCircleId);
     }
+    list = deduplicateStudentsByName(list);
     if (searchQuery.trim()) {
       list = list.filter(s => 
         s.name.includes(searchQuery) || (s.code && s.code.includes(searchQuery))
       );
     }
     return list;
-  }, [students, circles, tracks, selectedCircleId, searchQuery]);
+  }, [students, circles, tracks, selectedCircleId, searchQuery, isMishkatMode, settings?.mishkatBatches]);
 
   // فتح نافذة الرصد مع دعم تعديل السجلات السابقة ورصد واجب أتقني اليومي
   const handleOpenModal = (studentId: string, customRecord?: any, focusAtqini?: boolean) => {

@@ -22,12 +22,13 @@ import { StaffAttendanceTasksView } from './views/StaffAttendanceTasksView';
 import { SettingsView } from './views/SettingsView';
 import { TrackDetailPage } from './views/TrackDetailPage';
 import { SubscriptionsFinancialsView } from './views/SubscriptionsFinancialsView';
+import { BatchesView } from './views/BatchesView';
 import { StaffLoginGate } from './components/StaffLoginGate';
 import { Footer } from './components/Footer';
 import { CheckCircle2, AlertCircle, Info, Lock, X, BellRing, MessageSquare, Clock, Pin } from 'lucide-react';
 import { UpdateNotification } from './components/UpdateNotification';
 import { isLocalDemoMode } from './demoMode';
-import { hasFullAccess } from './types';
+import { hasFullAccess, isMishkatTrack } from './types';
 import { syncInstitutionLogoAsPWAAppIcon } from './services/pwaIconSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -59,7 +60,7 @@ import {
 import { getTodayISO } from './utils/hijriDate';
 
 const VIEW_TYPES: ViewType[] = [
-  'dashboard', 'tracks_circles', 'track_detail', 'students', 'subscriptions',
+  'dashboard', 'tracks_circles', 'batches', 'track_detail', 'students', 'subscriptions',
   'monthly_plans', 'attendance', 'recitation', 'atqini', 'challenges',
   'exams', 'grading', 'portfolio', 'reports', 'staff', 'staff-attendance', 'settings'
 ];
@@ -84,11 +85,12 @@ interface FloatingChatAlert {
 }
 
 const AppContent: React.FC = () => {
-  const { loading, error, toast, triggerQuickModal, settings, updateSettings, currentUser, users, switchUser, showToast, dismissToast, cloudDataReady, cloudStatus, isPrivacyMode } = useApp();
+  const { loading, error, toast, triggerQuickModal, settings, updateSettings, currentUser, users, tracks, selectedTrackId: globalTrackId, switchUser, showToast, dismissToast, cloudDataReady, cloudStatus, isPrivacyMode } = useApp();
   const [initialNavigation] = useState(readNavigationFromUrl);
   const [currentView, setCurrentView] = useState<ViewType>(initialNavigation.view);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialNavigation.studentId);
+  const [selectedPortfolioCycleLabel, setSelectedPortfolioCycleLabel] = useState<string>('');
   const [selectedTrackId, setSelectedTrackId] = useState<string>(initialNavigation.trackId);
   const [unreadStaffChatCount, setUnreadStaffChatCount] = useState<number>(0);
 
@@ -132,6 +134,17 @@ const AppContent: React.FC = () => {
     const invalidInitialView = requestedView !== null && !VIEW_TYPES.includes(requestedView as ViewType);
     window.history[invalidInitialView ? 'replaceState' : 'pushState']({ view: currentView }, '', url);
   }, [currentView, selectedStudentId, selectedTrackId]);
+
+  useEffect(() => {
+    if (currentView !== 'batches' || tracks.length === 0) return;
+    const activeTrack =
+      globalTrackId && globalTrackId !== 'all'
+        ? tracks.find(t => t.id === globalTrackId) || null
+        : null;
+    if (!isMishkatTrack(activeTrack)) {
+      setCurrentView('dashboard');
+    }
+  }, [currentView, globalTrackId, tracks]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -525,8 +538,9 @@ const AppContent: React.FC = () => {
     void signOut(auth);
   };
 
-  const handleSelectStudentForPortfolio = (studentId: string) => {
+  const handleSelectStudentForPortfolio = (studentId: string, cycleLabel?: string) => {
     setSelectedStudentId(studentId);
+    setSelectedPortfolioCycleLabel(cycleLabel || '');
     setCurrentView('portfolio');
   };
 
@@ -757,6 +771,13 @@ const AppContent: React.FC = () => {
             />
           )}
 
+          {currentView === 'batches' && (
+            <BatchesView
+              onSelectStudent={handleSelectStudentForPortfolio}
+              onNavigateToSection={(s) => setCurrentView(s as ViewType)}
+            />
+          )}
+
           {currentView === 'track_detail' && (
             <TrackDetailPage
               trackId={selectedTrackId || undefined}
@@ -768,6 +789,7 @@ const AppContent: React.FC = () => {
           {currentView === 'subscriptions' && (
             <SubscriptionsFinancialsView
               onNavigateToStudent={handleSelectStudentForPortfolio}
+              onNavigateToBatches={() => setCurrentView('batches')}
             />
           )}
 
@@ -811,6 +833,7 @@ const AppContent: React.FC = () => {
           {currentView === 'portfolio' && (
             <StudentPortfolioView
               initialStudentId={selectedStudentId}
+              initialCycleLabel={selectedPortfolioCycleLabel}
               onSelectStudent={setSelectedStudentId}
               onNavigateToSection={(s) => setCurrentView(s as ViewType)}
             />

@@ -4,9 +4,18 @@ import { QURAN_SURAHS, getSurahByNumber, getAyahCount } from '../data/quranData'
 import {
   Plus, Copy, CheckCircle2,
   ChevronDown, ChevronUp, Edit, Lock, Unlock,
-  CalendarRange, Star, BarChart3, Zap, HeartHandshake, BookOpen, Archive, RotateCcw, Trash2
+  CalendarRange, Star, BarChart2, BarChart3, Zap, HeartHandshake, BookOpen, Archive, RotateCcw, Trash2, X
 } from 'lucide-react';
-import { MonthlyPlan, PlanBranchConfig, isStudentEffectivelyArchived, isPlanHistoricalOrArchived, deduplicateStudentsByName, isSaqaaTrack } from '../types';
+import {
+  MonthlyPlan,
+  PlanBranchConfig,
+  isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  isPlanHistoricalOrArchived,
+  deduplicateStudentsByName,
+  isSaqaaTrack,
+  isMishkatTrack
+} from '../types';
 import { summarizeDailyPageProgress } from '../services/recitationProgress';
 
 // قيم العداد التدريجي الموحد (0.25 ربع وجه لكل ضغطة) لجميع الأقسام الثلاثة
@@ -143,7 +152,7 @@ const parseDailyStepFromLegacy = (branch: any, fallback: number, isNewMem: boole
 
 export const MonthlyPlansView: React.FC = () => {
   const {
-    monthlyPlans, studentPlans, students, circles, tracks, dailyRecords,
+    monthlyPlans, studentPlans, students, circles, tracks, dailyRecords, settings,
     createMonthlyPlan, updateMonthlyPlan, duplicateMonthlyPlan, deleteMonthlyPlan, saveStudentPlan,
     showToast, selectedTrackId
   } = useApp();
@@ -153,11 +162,24 @@ export const MonthlyPlansView: React.FC = () => {
     return tracks.find(t => t.id === selectedTrackId) || null;
   }, [tracks, selectedTrackId]);
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
 
   const availablePlans = useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
-    return monthlyPlans.filter(p => p.trackId === selectedTrackId);
-  }, [monthlyPlans, selectedTrackId]);
+    return monthlyPlans.filter(p => {
+      if (isMishkatMode) {
+        const title = (p.title || '').trim();
+        if (title.includes('سقاء الغيم') || title.includes('إتقان')) return false;
+        return p.trackId === selectedTrackId;
+      }
+      if (p.trackId === selectedTrackId) return true;
+      if (!p.trackId && p.circleId) {
+        const circle = circles.find(c => c.id === p.circleId);
+        return circle?.trackId === selectedTrackId;
+      }
+      return false;
+    });
+  }, [monthlyPlans, selectedTrackId, circles, isMishkatMode]);
 
   const activePlansList = useMemo(
     () => availablePlans.filter(p => !isPlanHistoricalOrArchived(p, availablePlans)),
@@ -182,6 +204,14 @@ export const MonthlyPlansView: React.FC = () => {
     [currentPlan, availablePlans]
   );
 
+  const mishkatArchivedBatchIds = useMemo(() => {
+    return new Set(
+      (settings?.mishkatBatches || [])
+        .filter(b => b.status === 'archived')
+        .map(b => b.id)
+    );
+  }, [settings?.mishkatBatches]);
+
   const availableStudents = useMemo(() => {
     const trackScoped = students.filter(s => {
       if (!selectedTrackId || selectedTrackId === 'all') return true;
@@ -191,9 +221,14 @@ export const MonthlyPlansView: React.FC = () => {
     });
 
     if (!isCurrentPlanHistorical) {
-      // خطة الشهر الحالي النشطة: إخفاء جميع الطالبات المؤرشفات أو التابعات لحلقات مؤرشفة ومنع تكرار الاسم المنسوخ
+      // خطة الشهر الحالي النشطة: إخفاء جميع الطالبات المؤرشفات أو التابعات لحلقات/دفعات مؤرشفة ومنع تكرار الاسم المنسوخ
       return deduplicateStudentsByName(
-        trackScoped.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
+        trackScoped.filter(s => {
+          if (isMishkatMode) {
+            return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+          }
+          return !isStudentEffectivelyArchived(s, circles, tracks);
+        })
       );
     }
 
@@ -204,7 +239,7 @@ export const MonthlyPlansView: React.FC = () => {
         studentPlans.some(sp => sp.studentId === s.id && sp.monthlyPlanId === currentPlan?.id)
     );
     return deduplicateStudentsByName(archivedOrInPlan.length > 0 ? archivedOrInPlan : trackScoped);
-  }, [students, circles, tracks, selectedTrackId, isCurrentPlanHistorical, studentPlans, currentPlan]);
+  }, [students, circles, tracks, selectedTrackId, isCurrentPlanHistorical, isMishkatMode, settings?.mishkatBatches, studentPlans, currentPlan]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(availableStudents[0]?.id || students[0]?.id || 's-1');
   const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState(false);
@@ -224,6 +259,7 @@ export const MonthlyPlansView: React.FC = () => {
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<MonthlyPlan | null>(null);
   const [deletePlanConfirmOpen, setDeletePlanConfirmOpen] = useState(false);
+  const [showStudentsProgressModal, setShowStudentsProgressModal] = useState(false);
 
   const [planForm, setPlanForm] = useState<{
     title: string;
@@ -767,6 +803,51 @@ export const MonthlyPlansView: React.FC = () => {
   const overallPercent = totalEnabledTarget > 0
     ? Math.min(100, Math.round((fixedBranchesDone / totalEnabledTarget) * 100))
     : (isNewEnabled && isFreeMem ? 100 : 0);
+
+  const mishkatStudentsProgressGrid = useMemo(() => {
+    if (!isMishkatMode) return [];
+    return availableStudents.map(st => {
+      const circle = circles.find(c => c.id === st.circleId);
+      const currentMonthSp = studentPlans.find(
+        sp => sp.studentId === st.id && sp.monthlyPlanId === currentPlan?.id
+      );
+      const existingSp = currentMonthSp || studentPlans.find(sp => sp.studentId === st.id);
+      const branches = buildBranchesFromExisting(existingSp, st.name);
+      const progress = summarizeDailyPageProgress(
+        (dailyRecords || []).filter(r => r.studentId === st.id && r.status === 'completed')
+      );
+
+      const stNewEnabled = branches.newMemorization.enabled !== false;
+      const stFreeMem = Boolean(branches.newMemorization.isFreeMemorization);
+      const stMinorEnabled = branches.minorRevision.enabled !== false;
+      const stTamkeenEnabled = branches.tamkeenRevision.enabled !== false;
+      const stMinorNoorania = !!branches.minorRevision.isNoorania || branches.minorRevision.revisionType === 'نورانية';
+
+      const stNewTarget = stNewEnabled && !stFreeMem ? parseDecimalTarget(branches.newMemorization.targetPages, 8) : 0;
+      const stMinorTarget = stMinorEnabled ? parseDecimalTarget(branches.minorRevision.targetPages, stMinorNoorania ? 6 : 4) : 0;
+      const stTamkeenTarget = stTamkeenEnabled ? parseDecimalTarget(branches.tamkeenRevision.targetPages, 4) : 0;
+
+      const stNewDone = Math.round((progress.newMemorizationPagesDone || 0) * 100) / 100;
+      const stMinorDone = Math.round((progress.minorRevisionPagesDone || 0) * 100) / 100;
+      const stTamkeenDone = Math.round((progress.tamkeenRevisionPagesDone || 0) * 100) / 100;
+
+      const stTotalTarget = Math.round((stNewTarget + stMinorTarget + stTamkeenTarget) * 100) / 100;
+      const stTotalDone = Math.round(((stNewEnabled ? stNewDone : 0) + (stMinorEnabled ? stMinorDone : 0) + (stTamkeenEnabled ? stTamkeenDone : 0)) * 100) / 100;
+      const stFixedDone = Math.round((((stNewEnabled && !stFreeMem) ? stNewDone : 0) + (stMinorEnabled ? stMinorDone : 0) + (stTamkeenEnabled ? stTamkeenDone : 0)) * 100) / 100;
+      const stPercent = stTotalTarget > 0
+        ? Math.min(100, Math.round((stFixedDone / stTotalTarget) * 100))
+        : (stNewEnabled && stFreeMem ? 100 : 0);
+
+      return {
+        student: st,
+        circleName: circle?.name || 'حلقة غير محددة',
+        donePages: stTotalDone,
+        targetPages: stTotalTarget,
+        percent: stPercent,
+        isFreeMem: stNewEnabled && stFreeMem
+      };
+    });
+  }, [isMishkatMode, availableStudents, circles, studentPlans, currentPlan?.id, buildBranchesFromExisting, dailyRecords]);
 
   // دالة مساعدة لرسم قسم خطة فرعية متكامل مع زر التفعيل/التعطيل وأسهم المقدار اليومي
   const renderPlanBranchCard = (
@@ -1380,7 +1461,11 @@ export const MonthlyPlansView: React.FC = () => {
           <div className="flex items-center gap-2 mb-1">
             <CalendarRange className="w-5 h-5 text-[#9A5643]" />
             <h2 className="text-xl font-bold text-stone-900 font-quran">
-              {isSaqaaMode ? 'خطط الدفعات والحفظ الذاتي (سقاء الغيم)' : 'الخطط الشهرية للحفظ والمراجعة'}
+              {isSaqaaMode
+                ? 'خطط الدفعات والحفظ الذاتي (سقاء الغيم)'
+                : isMishkatMode
+                ? 'خطط الطالبات — مشكاة الغيم'
+                : 'الخطط الشهرية للحفظ والمراجعة'}
             </h2>
           </div>
           <p className="text-xs text-stone-500">
@@ -1390,7 +1475,18 @@ export const MonthlyPlansView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-nowrap self-start sm:self-auto shrink-0">
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap self-start sm:self-auto shrink-0">
+          {isMishkatMode && (
+            <button
+              type="button"
+              onClick={() => setShowStudentsProgressModal(true)}
+              className="h-10 px-3 bg-[#FAF6F2] hover:bg-[#F2ECE6] text-theme-primary border border-[#E2D5CC] rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+              title="ملخص إنجاز خطط الطالبات"
+            >
+              <BarChart2 className="w-4 h-4 shrink-0" />
+              <span>ملخص إنجاز خطط الطالبات</span>
+            </button>
+          )}
           <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white border border-stone-200 shadow-2xs shrink-0">
             <button
               type="button"
@@ -1630,8 +1726,116 @@ export const MonthlyPlansView: React.FC = () => {
         </div>
       )}
 
+      {/* Mishkat Students Plan Completion Summary Modal */}
+      {isMishkatMode && showStudentsProgressModal && (
+        <div
+          className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          onClick={() => setShowStudentsProgressModal(false)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-4xl w-full p-5 sm:p-6 shadow-xl border border-[#E8DFD8] space-y-4 max-h-[85vh] flex flex-col"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-stone-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] flex items-center justify-center text-[#9A5643] shrink-0">
+                  <BarChart2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-stone-900 font-quran">
+                    ملخص إنجاز خطط جميع طالبات الشهر الحالي ({mishkatStudentsProgressGrid.length} طالبة)
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    اضغطي على بطاقة أي طالبة لاستعراض وتعديل فروع خطتها الفردية مباشرة
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {mishkatStudentsProgressGrid.length > 0 && (
+                  <span className="text-[11px] font-bold px-3 py-1.5 rounded-xl bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC]">
+                    متوسط الإنجاز العام: {Math.round(mishkatStudentsProgressGrid.reduce((sum, item) => sum + item.percent, 0) / mishkatStudentsProgressGrid.length)}%
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowStudentsProgressModal(false)}
+                  className="w-9 h-9 rounded-xl bg-[#FAF6F2] hover:bg-[#F2ECE6] text-stone-600 border border-[#E2D5CC] flex items-center justify-center transition cursor-pointer"
+                  aria-label="إغلاق"
+                  title="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {mishkatStudentsProgressGrid.length === 0 ? (
+              <div className="py-10 text-center text-xs text-stone-500">
+                لا توجد طالبات نشطات في الشهر الحالي لعرض ملخص الإنجاز بعد.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 overflow-y-auto pr-0.5 py-1">
+                {mishkatStudentsProgressGrid.map(({ student, circleName, donePages, targetPages, percent, isFreeMem: stFreeMem }) => {
+                  const isSelected = student.id === selectedStudent?.id;
+                  return (
+                    <button
+                      key={student.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStudentId(student.id);
+                        setShowStudentsProgressModal(false);
+                        const el = document.getElementById('mishkat-student-plan-editor');
+                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }}
+                      className={`text-right p-3.5 rounded-2xl border transition cursor-pointer flex flex-col gap-2 ${
+                        isSelected
+                          ? 'bg-[#FAF0F3] border-[#8E5364] ring-1 ring-[#8E5364]/30 shadow-xs'
+                          : 'bg-[#FCFAF8] border-[#EFE8E2] hover:border-[#8E5364]/50 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block text-xs font-bold text-stone-900 truncate privacy-student-name">
+                            {student.name}
+                          </span>
+                          <span className="block text-[10px] text-stone-500 truncate mt-0.5">
+                            {circleName}
+                          </span>
+                        </div>
+                        <span className="text-xs font-extrabold font-mono tabular-nums text-[#7B3F30] shrink-0">
+                          {percent}%
+                        </span>
+                      </div>
+
+                      <div className="w-full h-2 rounded-full bg-[#EFE8E2] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#9A5643] transition-all duration-300"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between text-[10px] text-stone-500">
+                        <span>
+                          {stFreeMem ? (
+                            <>الحفظ الحر: <strong className="text-stone-700 font-mono tabular-nums">{donePages}</strong> صفحة متقنة</>
+                          ) : (
+                            <>المنجز: <strong className="text-stone-700 font-mono tabular-nums">{donePages}</strong> / <span className="font-mono tabular-nums">{targetPages}</span> صفحة</>
+                          )}
+                        </span>
+                        {isSelected && (
+                          <span className="text-[#8E5364] font-bold">محددة للعرض</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Student Specific Syllabus & 3 Independent Branches */}
-      <div className="bg-white p-6 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-6">
+      <div id="mishkat-student-plan-editor" className="bg-white p-6 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-6">
         
         {/* Student Selector Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FAF6F2] p-4 rounded-2xl border border-[#EFE8E2]">
@@ -1901,7 +2105,7 @@ export const MonthlyPlansView: React.FC = () => {
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {tracks.filter(t => !t.isArchived).map(t => (
+                    {(isMishkatMode && selectedTrackObj ? tracks.filter(t => t.id === selectedTrackObj.id) : tracks.filter(t => !t.isArchived)).map(t => (
                       <option key={t.id} value={t.id}>
                         {(t.name || '').replace(/[🪴🤎]/g, '').trim()}
                       </option>

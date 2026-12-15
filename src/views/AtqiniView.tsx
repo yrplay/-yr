@@ -7,8 +7,8 @@ import {
 } from 'lucide-react';
 import {
   AtqiniAssignment, AtqiniRating, StudentAtqiniSubmission,
-  isStudentEffectivelyArchived, isAtqiniAssignmentArchived, deduplicateStudentsByName,
-  hasStudentAbsenceWarningHistory, isSaqaaTrack
+  isStudentEffectivelyArchived, isMishkatBatchArchivedStudent, isAtqiniAssignmentArchived, deduplicateStudentsByName,
+  hasStudentAbsenceWarningHistory, isSaqaaTrack, isMishkatTrack
 } from '../types';
 import {
   formatHijriDate, formatHijriShort, formatHijriDateTime,
@@ -28,7 +28,7 @@ export const AtqiniView: React.FC = () => {
     studentChallengeSubmissions, studentExamResults, monthlyExams, challenges,
     createAtqiniAssignment, updateAtqiniAssignment, deleteAtqiniAssignment,
     saveAtqiniSubmission, deleteStudentAtqiniSubmission, currentUser,
-    quickModalAction, clearQuickModal, showToast, selectedTrackId
+    quickModalAction, clearQuickModal, showToast, selectedTrackId, settings
   } = useApp();
 
   const [assignmentTab, setAssignmentTab] = useState<'active' | 'archived'>('active');
@@ -36,8 +36,12 @@ export const AtqiniView: React.FC = () => {
 
   const trackScopedAssignments = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return atqiniAssignments;
-    return atqiniAssignments.filter(a => !a.trackId || a.trackId === selectedTrackId);
-  }, [atqiniAssignments, selectedTrackId]);
+    return atqiniAssignments.filter(a => {
+      const resolvedTrackId =
+        a.trackId || (a.circleId ? circles.find(c => c.id === a.circleId)?.trackId : undefined);
+      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
+    });
+  }, [atqiniAssignments, selectedTrackId, circles]);
 
   const activeAssignments = React.useMemo(
     () => trackScopedAssignments.filter(a => !isAtqiniAssignmentArchived(a)),
@@ -103,6 +107,16 @@ export const AtqiniView: React.FC = () => {
     ]
   );
 
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatArchivedBatchIds = React.useMemo(
+    () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
+    [settings?.mishkatBatches]
+  );
+
   const trackScopedStudents = React.useMemo(() => {
     return students.filter(s => {
       if (!selectedTrackId || selectedTrackId === 'all') return true;
@@ -115,26 +129,35 @@ export const AtqiniView: React.FC = () => {
   const monthScopedArchivedStudents = React.useMemo(
     () =>
       deduplicateStudentsByName(
-        trackScopedStudents.filter(
-          s =>
-            isStudentEffectivelyArchived(s, circles, tracks) &&
-            isArchivedStudentInMonthOrCycle(s, selectedMonthScope, archiveScopeCollections)
-        )
+        trackScopedStudents.filter(s => {
+          if (!isStudentEffectivelyArchived(s, circles, tracks)) return false;
+          if (isMishkatMode) {
+            const circle = circles.find(c => c.id === s.circleId);
+            if (circle?.isArchived) return false;
+            if (s.batchId && mishkatArchivedBatchIds.has(s.batchId)) return false;
+            if (circle?.batchId && mishkatArchivedBatchIds.has(circle.batchId)) return false;
+          }
+          return isArchivedStudentInMonthOrCycle(s, selectedMonthScope, archiveScopeCollections);
+        })
       ),
-    [trackScopedStudents, circles, tracks, selectedMonthScope, archiveScopeCollections]
+    [trackScopedStudents, circles, tracks, selectedMonthScope, archiveScopeCollections, isMishkatMode, mishkatArchivedBatchIds]
   );
 
   const archivedTrackStudentsCount = monthScopedArchivedStudents.length;
 
   const availableStudents = React.useMemo(() => {
     const activeOnly = deduplicateStudentsByName(
-      trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks))
+      trackScopedStudents.filter(s =>
+        isMishkatMode
+          ? !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)
+          : !isStudentEffectivelyArchived(s, circles, tracks)
+      )
     );
     if (!isCurrentArchived) {
       if (!showArchivedStudents) {
         return activeOnly;
       }
-      return [...activeOnly, ...monthScopedArchivedStudents];
+      return deduplicateStudentsByName([...activeOnly, ...monthScopedArchivedStudents]);
     }
 
     // في الواجبات المؤرشفة: الحفاظ على الطالبات اللاتي لديهن رصد في هذا الواجب أو المؤرشفات ضمن نفس الشهر الهجري فقط
@@ -147,6 +170,8 @@ export const AtqiniView: React.FC = () => {
     trackScopedStudents,
     circles,
     tracks,
+    isMishkatMode,
+    settings?.mishkatBatches,
     isCurrentArchived,
     showArchivedStudents,
     monthScopedArchivedStudents,

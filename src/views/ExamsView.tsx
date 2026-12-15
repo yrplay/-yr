@@ -10,6 +10,8 @@ import {
   StudentExamResult,
   ExamResultStatus,
   isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  isMishkatTrack,
   isExamHistoricalOrArchived,
   deduplicateStudentsByName
 } from '../types';
@@ -24,8 +26,14 @@ export const ExamsView: React.FC = () => {
 
   const availableExams = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return monthlyExams;
-    return monthlyExams.filter(ex => !ex.trackId || ex.trackId === selectedTrackId);
-  }, [monthlyExams, selectedTrackId]);
+    return monthlyExams.filter(ex => {
+      const resolvedTrackId =
+        ex.trackId ||
+        (ex.circleId ? circles.find(c => c.id === ex.circleId)?.trackId : undefined) ||
+        (ex.monthlyPlanId ? monthlyPlans.find(p => p.id === ex.monthlyPlanId)?.trackId : undefined);
+      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
+    });
+  }, [monthlyExams, selectedTrackId, circles, monthlyPlans]);
 
   const activeExamsList = React.useMemo(
     () => availableExams.filter(ex => !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)),
@@ -123,6 +131,12 @@ export const ExamsView: React.FC = () => {
     [currentExam, monthlyExams, monthlyPlans]
   );
 
+  const selectedTrackObj = React.useMemo(
+    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
+    [tracks, selectedTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+
   const examStudentsList = React.useMemo(() => {
     const trackScoped = students.filter(s => {
       const circle = circles.find(c => c.id === s.circleId);
@@ -137,7 +151,11 @@ export const ExamsView: React.FC = () => {
     });
 
     if (!isCurrentExamHistorical) {
-      const activeOnly = trackScoped.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
+      const activeOnly = trackScoped.filter(s =>
+        isMishkatMode
+          ? !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)
+          : !isStudentEffectivelyArchived(s, circles, tracks)
+      );
       return deduplicateStudentsByName(activeOnly);
     }
 
@@ -147,7 +165,7 @@ export const ExamsView: React.FC = () => {
         studentExamResults.some(r => r.examId === currentExam?.id && r.studentId === s.id)
     );
     return deduplicateStudentsByName(inHistoricalExam.length > 0 ? inHistoricalExam : trackScoped);
-  }, [students, circles, tracks, selectedTrackId, currentExam, isCurrentExamHistorical, studentExamResults]);
+  }, [students, circles, tracks, selectedTrackId, currentExam, isCurrentExamHistorical, studentExamResults, isMishkatMode, settings?.mishkatBatches]);
 
   const getEffectiveExamStatus = (res?: StudentExamResult): ExamResultStatus => {
     if (!res) return 'postponed';

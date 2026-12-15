@@ -4,16 +4,30 @@ import {
   AlertCircle, Search, ArrowRight, ShieldAlert, Check, Edit3, Settings, Calendar, Filter, RotateCcw, Layers, Archive, X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { hasFullAccess, StudentSubscription, isStudentEffectivelyArchived, deduplicateStudentsByName, isSaqaaTrack } from '../types';
+import {
+  hasFullAccess,
+  StudentSubscription,
+  PaymentStatus,
+  isStudentEffectivelyArchived,
+  isMishkatBatchArchivedStudent,
+  deduplicateStudentsByName,
+  isSaqaaTrack,
+  isMishkatTrack,
+  MishkatCycleConfig
+} from '../types';
 import {
   CANONICAL_HIJRI_MONTHS,
+  DEFAULT_MISHKAT_CYCLE_CONFIG,
   calculateSubscriptionStats,
   deduplicateSubscriptionsByCycle,
   formatCohortCycleSpan,
+  formatMishkatCycleLabel,
   isExplicitCustomCycleSpan,
   normalizeHijriCycleLabel,
   parseHijriCycle,
-  resolveTrackSubscriptionFee
+  resolveMishkatCycleFee,
+  resolveTrackSubscriptionFee,
+  toArabicDigits
 } from '../services/subscriptionMath';
 import { getHijriParts } from '../utils/hijriDate';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
@@ -26,10 +40,12 @@ const LEGACY_SEED_SUBSCRIPTION_IDS = new Set(['sub-1', 'sub-2', 'sub-3', 'sub-4'
 
 interface SubscriptionsFinancialsViewProps {
   onNavigateToStudent?: (studentId: string) => void;
+  onNavigateToBatches?: () => void;
 }
 
 export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewProps> = ({
-  onNavigateToStudent
+  onNavigateToStudent,
+  onNavigateToBatches
 }) => {
   const { 
     students, circles, tracks, currentUser,
@@ -54,8 +70,25 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   }, [tracks, selectedTrackId]);
 
   const isSaqaaActive = isSaqaaTrack(activeTrack);
+  const isMishkatActive = isMishkatTrack(activeTrack);
+
+  const mishkatCycleCfg = useMemo<MishkatCycleConfig>(
+    () => ({
+      ...DEFAULT_MISHKAT_CYCLE_CONFIG,
+      ...(settings?.mishkatCycleConfig || {})
+    }),
+    [settings?.mishkatCycleConfig]
+  );
+
+  const mishkatCycleLabel = useMemo(
+    () => formatMishkatCycleLabel(mishkatCycleCfg),
+    [mishkatCycleCfg]
+  );
 
   const knownCustomCycles = useMemo(() => {
+    if (isMishkatActive) {
+      return [mishkatCycleLabel];
+    }
     if (!activeTrack || !isSaqaaActive) {
       return [];
     }
@@ -118,6 +151,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   }, [activeTrack, isSaqaaActive, studentSubscriptions, activeHijriYear]);
 
   const currentCycle = useMemo(() => {
+    if (isMishkatActive) {
+      return mishkatCycleLabel;
+    }
     const rawSetting = (settings?.currentHijriMonth || '').trim();
     if (rawSetting && (knownCustomCycles.includes(rawSetting) || isExplicitCustomCycleSpan(rawSetting))) {
       return rawSetting;
@@ -127,19 +163,26 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       return parsed.canonicalLabel;
     }
     return defaultActiveCycle;
-  }, [settings?.currentHijriMonth, activeHijriYear, defaultActiveCycle, knownCustomCycles]);
+  }, [isMishkatActive, mishkatCycleLabel, settings?.currentHijriMonth, activeHijriYear, defaultActiveCycle, knownCustomCycles]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const [subscriptionTab, setSubscriptionTab] = useState<'active' | 'archived'>('active');
   const [selectedSub, setSelectedSub] = useState<Partial<StudentSubscription> | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [editingStatusStudentId, setEditingStatusStudentId] = useState<string | null>(null);
+  const [editingAmountRow, setEditingAmountRow] = useState<{
+    studentId: string;
+    required: string;
+    paid: string;
+  } | null>(null);
 
   // حالة نافذة تعديل الرسوم العامة ودورة التحصيل
   const [showFeeSettingsModal, setShowFeeSettingsModal] = useState(false);
   const [editingDefaultFee, setEditingDefaultFee] = useState<number>(settings?.defaultSubscriptionFee ?? 150);
   const [editingCycle, setEditingCycle] = useState<string>(currentCycle);
   const [editingCurrency, setEditingCurrency] = useState<string>(settings?.currency || 'ر.س');
+  const [editingMishkatCfg, setEditingMishkatCfg] = useState<MishkatCycleConfig>(mishkatCycleCfg);
   const [applyToExisting, setApplyToExisting] = useState(false);
   const [isSavingFeeSettings, setIsSavingFeeSettings] = useState(false);
 
@@ -148,8 +191,10 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const defaultFee = settings?.defaultSubscriptionFee ?? 150;
   const currency = settings?.currency || 'ر.س';
 
-  // فلتر دورة التحصيل بحسب الأشهر (يبدأ افتراضياً بالشهر الهجري الحالي النشط)
-  const [selectedCycleFilter, setSelectedCycleFilter] = useState<string>(() => currentCycle);
+  // فلتر دورة التحصيل بحسب الأشهر (يبدأ افتراضياً بالشهر الهجري الحالي النشط أو دورة مشكاة الحالية)
+  const [selectedCycleFilter, setSelectedCycleFilter] = useState<string>(() =>
+    isMishkatActive ? mishkatCycleLabel : currentCycle
+  );
 
   // قائمة دورات الأشهر المتاحة للاختيار مرتبة ترتيباً هجرياً صارماً من محرم (1) إلى ذو الحجة (12) + الدورات المخصصة لمنتصف الشهر
   const availableCycles = useMemo(() => {
@@ -240,6 +285,13 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const prevTrackIdRef = React.useRef<string | null | undefined>(selectedTrackId);
 
   React.useEffect(() => {
+    if (isMishkatActive) {
+      if (selectedCycleFilter !== mishkatCycleLabel) {
+        setSelectedCycleFilter(mishkatCycleLabel);
+      }
+      prevTrackIdRef.current = selectedTrackId;
+      return;
+    }
     if (prevTrackIdRef.current !== selectedTrackId) {
       prevTrackIdRef.current = selectedTrackId;
       if (isSaqaaActive && knownCustomCycles.length > 0) {
@@ -256,7 +308,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     } else if (selectedCycleFilter !== 'all' && !availableCycles.includes(selectedCycleFilter)) {
       setSelectedCycleFilter(defaultActiveCycle);
     }
-  }, [selectedTrackId, isSaqaaActive, knownCustomCycles, selectedCycleFilter, availableCycles, defaultActiveCycle]);
+  }, [selectedTrackId, isMishkatActive, mishkatCycleLabel, isSaqaaActive, knownCustomCycles, selectedCycleFilter, availableCycles, defaultActiveCycle]);
 
   // قفل أمني: حصر قسم الاشتراكات والمالية على الإدارة العليا أو من يملك صلاحية إدارة المالية
   const canAccessFinances = isLeader || !!currentUser?.permissions?.canManageFinances;
@@ -278,10 +330,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   }
 
   // رسم الاشتراك المعتمد للمسار النشط أو العام (مع التسعير التلقائي الحي بحسب اليوم الهجري)
-  const resolvedActiveTrackFee = useMemo(
-    () => (activeTrack ? resolveTrackSubscriptionFee(activeTrack, todayHijriDay, defaultFee) : null),
-    [activeTrack, todayHijriDay, defaultFee]
-  );
+  const resolvedActiveTrackFee = useMemo(() => {
+    if (isMishkatActive) {
+      return resolveMishkatCycleFee(todayHijriDay, mishkatCycleCfg, defaultFee);
+    }
+    return activeTrack ? resolveTrackSubscriptionFee(activeTrack, todayHijriDay, defaultFee) : null;
+  }, [isMishkatActive, mishkatCycleCfg, activeTrack, todayHijriDay, defaultFee]);
   const effectiveFee = resolvedActiveTrackFee?.amount ?? defaultFee;
 
   // الطالبات الخاضعات للعرض المالي (معزولة بالمسار عند تحديده، أو كافة الطالبات)
@@ -297,20 +351,115 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     return list;
   }, [students, circles, activeTrack]);
 
-  // الطالبات النشطات فقط (استبعاد المؤرشفات أو المنتميات لحلقات مؤرشفة + منع تكرار الطالبة المنسوخة لحلقة جديدة)
-  const activeScopedStudents = useMemo(() => {
-    const activeOnly = scopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
-    return deduplicateStudentsByName(activeOnly);
-  }, [scopedStudents, circles, tracks]);
+  const mishkatArchivedBatchIds = useMemo(() => {
+    return new Set(
+      (settings?.mishkatBatches || [])
+        .filter(b => b.status === 'archived')
+        .map(b => b.id)
+    );
+  }, [settings?.mishkatBatches]);
+
+  const mishkatArchivedBatchStudentIds = useMemo(() => {
+    const ids = new Set<string>();
+    (settings?.mishkatBatches || [])
+      .filter(b => b.status === 'archived')
+      .forEach(b => (b.studentIds || []).forEach(id => ids.add(id)));
+    return ids;
+  }, [settings?.mishkatBatches]);
 
   const selectedCycleArchiveScope = useMemo(
     () => buildScopeFromCycleFilter(selectedCycleFilter, tracks, activeHijriYear),
     [selectedCycleFilter, tracks, activeHijriYear]
   );
 
+  // التحقق في مسار مشكاة الغيم من أن الطالبة تنتمي إلى حلقة نشطة للدورة الحالية أم لدفعة/حلقة تاريخية مغلقة
+  const isHistoricalClosedMishkatStudent = (s: any): boolean => {
+    if (!isMishkatActive) return false;
+    if (s.batchId && mishkatArchivedBatchIds.has(s.batchId)) return true;
+
+    const circle = circles.find(c => c.id === s.circleId);
+    if (!circle || circle.isArchived) {
+      return true;
+    }
+    if (circle.batchId && mishkatArchivedBatchIds.has(circle.batchId)) {
+      return true;
+    }
+    if (s.archivedReason?.includes('أرشفة حلقة')) {
+      return true;
+    }
+
+    const isArchivedSt = isStudentEffectivelyArchived(s, circles, tracks);
+    if (!isArchivedSt) return false;
+    if (mishkatArchivedBatchStudentIds.has(s.id)) return true;
+
+    const hasCurrentCycleSub = (studentSubscriptions || []).some(
+      sub => sub.studentId === s.id && (sub.cycleMonth || '').trim() === mishkatCycleLabel
+    );
+    if (hasCurrentCycleSub) return false;
+
+    if (s.archivedAt) {
+      const archivedMs = Date.parse(s.archivedAt);
+      const restoredMs = s.restoredAt ? Date.parse(s.restoredAt) : 0;
+      if (Number.isFinite(archivedMs) && archivedMs > restoredMs) {
+        return Date.now() - archivedMs > 35 * 86400000;
+      }
+    }
+
+    const collections = {
+      circles,
+      tracks,
+      monthlyPlans,
+      studentPlans,
+      studentSubscriptions: studentSubscriptions || [],
+      attendanceRecords,
+      dailyRecords,
+      studentAtqiniSubmissions,
+      studentChallengeSubmissions,
+      studentExamResults,
+      monthlyExams,
+      challenges
+    };
+    if (selectedCycleArchiveScope && isArchivedStudentInMonthOrCycle(s, selectedCycleArchiveScope, collections)) {
+      return false;
+    }
+    return true;
+  };
+
+  // الطالبات النشطات فقط (في مشكاة الغيم: إبقاء طالبات الحلقات النشطة للدورة الحالية فقط ومنسحبات نفس الدورة النشطة مع استبعاد الحلقات والدفعات المغلقة تماماً)
+  const activeScopedStudents = useMemo(() => {
+    if (isMishkatActive) {
+      const currentCohort = scopedStudents.filter(s => !isHistoricalClosedMishkatStudent(s));
+      return deduplicateStudentsByName(currentCohort);
+    }
+    const activeOnly = scopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks));
+    return deduplicateStudentsByName(activeOnly);
+  }, [
+    scopedStudents,
+    circles,
+    tracks,
+    isMishkatActive,
+    mishkatArchivedBatchIds,
+    mishkatArchivedBatchStudentIds,
+    mishkatCycleLabel,
+    selectedCycleArchiveScope,
+    studentSubscriptions,
+    monthlyPlans,
+    studentPlans,
+    attendanceRecords,
+    dailyRecords,
+    studentAtqiniSubmissions,
+    studentChallengeSubmissions,
+    studentExamResults,
+    monthlyExams,
+    challenges
+  ]);
+
   // الطالبات المؤرشفات أو المنتميات لحلقات مؤرشفة ضمن الشهر الهجري / الدورة المحددة فقط
   const archivedScopedStudents = useMemo(() => {
     const archivedOnly = scopedStudents.filter(s => isStudentEffectivelyArchived(s, circles, tracks));
+    if (isMishkatActive) {
+      return deduplicateStudentsByName(archivedOnly.filter(s => !isHistoricalClosedMishkatStudent(s)));
+    }
     if (!selectedCycleArchiveScope) {
       return archivedOnly;
     }
@@ -335,6 +484,10 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     scopedStudents,
     circles,
     tracks,
+    isMishkatActive,
+    mishkatArchivedBatchIds,
+    mishkatArchivedBatchStudentIds,
+    mishkatCycleLabel,
     selectedCycleArchiveScope,
     monthlyPlans,
     studentPlans,
@@ -360,9 +513,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     );
   }, [allStudents, searchQuery]);
 
-  const resolveStudentDefaultFee = (st: { id: string; trackId?: string; circleId?: string }) => {
+  const resolveStudentDefaultFee = (st: { id: string; trackId?: string; circleId?: string; joinDate?: string; createdAt?: string }) => {
     const circle = circles.find(c => c.id === st.circleId);
     const stTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId));
+    if (isMishkatActive || isMishkatTrack(stTrack)) {
+      return resolveMishkatCycleFee(st.joinDate || st.createdAt, mishkatCycleCfg, defaultFee).amount;
+    }
     return resolveTrackSubscriptionFee(stTrack, todayHijriDay, effectiveFee).amount;
   };
 
@@ -374,7 +530,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         knownCustomCycles,
         fallbackHijriYear: activeHijriYear
       }),
-    [activeScopedStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear]
+    [activeScopedStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear, isMishkatActive, mishkatCycleCfg, defaultFee]
   );
 
   const displayedTabStats = useMemo(
@@ -384,7 +540,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         knownCustomCycles,
         fallbackHijriYear: activeHijriYear
       }),
-    [allStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear]
+    [allStudents, studentSubscriptions, effectiveFee, selectedCycleFilter, currentCycle, tracks, circles, todayHijriDay, knownCustomCycles, activeHijriYear, isMishkatActive, mishkatCycleCfg, defaultFee]
   );
 
   // العدادات العلوية تعرض إحصاءات الاشتراكات النشطة افتراضياً (وعند فتح تبويب المؤرشفة تعرض إحصاءات المؤرشفة)
@@ -394,7 +550,13 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   const trackLedgers = useMemo(() => {
     return tracks.filter(t => !t.isArchived).map(t => {
       const rawTrackStudents = (students || []).filter(s => {
-        if (isStudentEffectivelyArchived(s, circles, tracks)) return false;
+        if (
+          isMishkatTrack(t)
+            ? isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)
+            : isStudentEffectivelyArchived(s, circles, tracks)
+        ) {
+          return false;
+        }
         const circle = circles.find(c => c.id === s.circleId);
         const stTrackId = s.trackId || circle?.trackId;
         return stTrackId === t.id;
@@ -432,7 +594,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     const circle = circles.find(c => c.id === student?.circleId);
     const assignedTrackId = student?.trackId || circle?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
     const targetTrack = tracks.find(t => t.id === assignedTrackId);
-    const studentFee = resolveTrackSubscriptionFee(targetTrack, todayHijriDay, effectiveFee).amount;
+    const studentFee = isMishkatActive
+      ? resolveMishkatCycleFee(student?.joinDate || student?.createdAt, mishkatCycleCfg, defaultFee).amount
+      : resolveTrackSubscriptionFee(targetTrack, todayHijriDay, effectiveFee).amount;
 
     // جلب سجل الاشتراك المعروض حالياً للطالبة لضمان التطابق الكامل مع الجدول
     const existing = getStudentSubscriptions(studentId, selectedCycleFilter)[0];
@@ -442,18 +606,23 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         : normalizeSelectedOrCustomCycle(selectedCycleFilter);
 
     if (existing) {
-      const req = existing.requiredAmount ?? studentFee;
-      const paid = existing.paidAmount ?? 0;
-      const resolvedStatus =
-        existing.status === 'exempt' || existing.paymentMethod === 'exempt'
-          ? 'exempt'
-          : existing.status === 'overdue'
-          ? 'overdue'
-          : existing.status === 'paid' || (paid >= req && req > 0)
-          ? 'paid'
-          : existing.status === 'partial' || (paid > 0 && paid < req)
-          ? 'partial'
-          : 'pending';
+      const isCancelled = existing.status === 'cancelled_before_start';
+      const isWithdrawnUnpaid = existing.status === 'withdrawn_unpaid';
+      const req = isCancelled ? 0 : (existing.requiredAmount ?? studentFee);
+      const paid = isCancelled ? 0 : (existing.paidAmount ?? 0);
+      const resolvedStatus: PaymentStatus = isCancelled
+        ? 'cancelled_before_start'
+        : existing.status === 'exempt' || existing.paymentMethod === 'exempt'
+        ? 'exempt'
+        : isWithdrawnUnpaid
+        ? 'withdrawn_unpaid'
+        : existing.status === 'overdue'
+        ? 'overdue'
+        : existing.status === 'paid' || (paid >= req && req > 0)
+        ? 'paid'
+        : existing.status === 'partial' || (paid > 0 && paid < req)
+        ? 'partial'
+        : 'pending';
 
       setSelectedSub({
         ...existing,
@@ -461,7 +630,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         trackId: existing.trackId || assignedTrackId,
         cycleMonth: normalizeSelectedOrCustomCycle(existing.cycleMonth || writeCycle),
         requiredAmount: req,
-        paidAmount: resolvedStatus === 'exempt' ? 0 : paid,
+        paidAmount: resolvedStatus === 'exempt' || resolvedStatus === 'cancelled_before_start' ? 0 : paid,
         status: resolvedStatus,
         paymentMethod: resolvedStatus === 'exempt' ? 'exempt' : (existing.paymentMethod || 'bank_transfer'),
         receiptNumber: existing.receiptNumber || '',
@@ -497,19 +666,80 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     setSelectedSub(null);
   };
 
+  const handleQuickInlineSubscriptionSave = async (
+    studentId: string,
+    updates: {
+      status?: PaymentStatus;
+      requiredAmount?: number;
+      paidAmount?: number;
+    }
+  ) => {
+    const student = students.find(s => s.id === studentId);
+    const circle = circles.find(c => c.id === student?.circleId);
+    const assignedTrackId = student?.trackId || circle?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
+    const targetTrack = tracks.find(t => t.id === assignedTrackId);
+    const studentFee = isMishkatActive || isMishkatTrack(targetTrack)
+      ? resolveMishkatCycleFee(student?.joinDate || student?.createdAt, mishkatCycleCfg, defaultFee).amount
+      : resolveTrackSubscriptionFee(targetTrack, todayHijriDay, effectiveFee).amount;
+    const existing = getStudentSubscriptions(studentId, selectedCycleFilter)[0];
+    const writeCycle =
+      selectedCycleFilter === 'all'
+        ? (existing?.cycleMonth ? normalizeSelectedOrCustomCycle(existing.cycleMonth) : currentCycle)
+        : normalizeSelectedOrCustomCycle(selectedCycleFilter);
+
+    const nextStatus = updates.status ?? existing?.status ?? 'pending';
+    let nextRequired = updates.requiredAmount ?? (existing?.requiredAmount && existing.requiredAmount > 0 ? existing.requiredAmount : studentFee);
+    let nextPaid = updates.paidAmount ?? existing?.paidAmount ?? 0;
+
+    if (nextStatus === 'cancelled_before_start') {
+      nextRequired = 0;
+      nextPaid = 0;
+    } else if (nextStatus === 'exempt') {
+      nextRequired = 0;
+      nextPaid = 0;
+    } else if (nextStatus === 'paid' && updates.status === 'paid' && updates.paidAmount === undefined) {
+      nextPaid = nextRequired;
+    } else if ((nextStatus === 'pending' || nextStatus === 'withdrawn_unpaid') && updates.status && updates.paidAmount === undefined) {
+      nextPaid = 0;
+    }
+
+    setEditingStatusStudentId(null);
+    setEditingAmountRow(null);
+
+    await saveStudentSubscription({
+      ...(existing || {}),
+      studentId,
+      trackId: existing?.trackId || assignedTrackId,
+      cycleMonth: normalizeSelectedOrCustomCycle(existing?.cycleMonth || writeCycle),
+      requiredAmount: nextRequired,
+      paidAmount: nextPaid,
+      status: nextStatus,
+      paymentMethod:
+        nextStatus === 'exempt'
+          ? 'exempt'
+          : existing?.paymentMethod === 'exempt'
+          ? 'bank_transfer'
+          : (existing?.paymentMethod || 'bank_transfer')
+    });
+  };
+
   // توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط مع الحفاظ على أي مستحقات مسجلة مسبقاً دون تغيير
   const handleGenerateMissingCycleDues = async () => {
     setIsSavingFeeSettings(true);
     try {
-      const targetCycle = normalizeSelectedOrCustomCycle(
-        editingCycle || (selectedCycleFilter === 'all' ? currentCycle : selectedCycleFilter)
-      );
+      const targetCycle = isMishkatActive
+        ? formatMishkatCycleLabel(editingMishkatCfg)
+        : normalizeSelectedOrCustomCycle(
+            editingCycle || (selectedCycleFilter === 'all' ? currentCycle : selectedCycleFilter)
+          );
       for (const st of activeScopedStudents) {
         const existing = getStudentSubscriptions(st.id, targetCycle)[0];
         if (existing) continue;
         const circle = circles.find(c => c.id === st.circleId);
         const stTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId));
-        const feeInfo = resolveTrackSubscriptionFee(stTrack, todayHijriDay, Number(editingDefaultFee) || defaultFee);
+        const feeInfo = isMishkatActive
+          ? resolveMishkatCycleFee(st.joinDate || st.createdAt, editingMishkatCfg, defaultFee)
+          : resolveTrackSubscriptionFee(stTrack, todayHijriDay, Number(editingDefaultFee) || defaultFee);
         await saveStudentSubscription({
           studentId: st.id,
           trackId: stTrack?.id || st.trackId || 'general',
@@ -529,10 +759,61 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     }
   };
 
-  // حفظ وتحديث الرسوم العامة ودورة التحصيل
+  // حفظ وتحديث الرسوم العامة ودورة التحصيل (أو إعدادات دورة مشكاة الغيم والتسعير المبكر/العام)
   const handleSaveFeeSettings = async () => {
     setIsSavingFeeSettings(true);
     try {
+      if (isMishkatActive) {
+        const nextCfg: MishkatCycleConfig = {
+          ...editingMishkatCfg,
+          cycleLabel: (editingMishkatCfg.cycleLabel || '').trim() || formatMishkatCycleLabel(editingMishkatCfg)
+        };
+        const nextLabel = formatMishkatCycleLabel(nextCfg);
+        await updateSettings({
+          mishkatCycleConfig: nextCfg,
+          currency: editingCurrency,
+          defaultSubscriptionFee: Number(nextCfg.generalPrice) || 50
+        });
+        setSelectedCycleFilter(nextLabel);
+
+        if (applyToExisting && activeScopedStudents.length > 0) {
+          for (const st of activeScopedStudents) {
+            const existing = getStudentSubscriptions(st.id, nextLabel)[0];
+            const feeInfo = resolveMishkatCycleFee(st.joinDate || st.createdAt, nextCfg, nextCfg.generalPrice);
+            if (existing) {
+              const hasRecordedDues =
+                existing.status === 'exempt' ||
+                existing.status === 'paid' ||
+                existing.status === 'partial' ||
+                existing.status === 'overdue' ||
+                (existing.paidAmount ?? 0) > 0 ||
+                Boolean(existing.receiptNumber?.trim());
+              if (!hasRecordedDues) {
+                await saveStudentSubscription({
+                  ...existing,
+                  requiredAmount: feeInfo.amount,
+                  status: 'pending',
+                  notes: `${feeInfo.label} (${feeInfo.amount} ${editingCurrency})`
+                });
+              }
+            } else {
+              await saveStudentSubscription({
+                studentId: st.id,
+                trackId: activeTrack?.id || st.trackId || 't-1',
+                cycleMonth: nextLabel,
+                requiredAmount: feeInfo.amount,
+                paidAmount: 0,
+                status: 'pending',
+                notes: `${feeInfo.label} (${feeInfo.amount} ${editingCurrency})`
+              });
+            }
+          }
+        }
+
+        setShowFeeSettingsModal(false);
+        return;
+      }
+
       const normalizedCycle = normalizeSelectedOrCustomCycle(editingCycle) || defaultActiveCycle;
       await updateSettings({
         defaultSubscriptionFee: Number(editingDefaultFee) || 150,
@@ -600,20 +881,48 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               <CreditCard className="w-6 h-6 text-theme-primary shrink-0" />
             )}
             <h1 className="text-xl font-bold text-stone-800 dark:text-stone-100 font-quran">
-              {activeTrack ? `سجل اشتراكات ${activeTrack.name}` : 'الاشتراكات والمالية العامة (كافة المسارات)'}
+              {isMishkatActive
+                ? 'الاشتراكات — مشكاة الغيم (الشهر الحالي فقط)'
+                : activeTrack
+                ? `سجل اشتراكات ${activeTrack.name}`
+                : 'الاشتراكات والمالية العامة (كافة المسارات)'}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-1">
             <p className="text-xs text-stone-500 dark:text-stone-400">
-              {activeTrack 
+              {isMishkatActive
+                ? `إدارة اشتراكات الدورة الحالية (${mishkatCycleLabel}) مع تثبيت قوام الدفعة واحتساب التسجيل المبكر والعام تلقائياً`
+                : activeTrack 
                 ? `إدارة وتحصيل اشتراكات الطالبات المسجلات حصراً في ${activeTrack.name} (الرسم المقرر: ${effectiveFee} ${currency})`
                 : 'سجل تحصيل ومتابعة رسوم واشتراكات طالبات المقرأة مباشرة مع إصدار وتوثيق سندات السداد لكافة المسارات'
               }
             </p>
-            {resolvedActiveTrackFee?.isAutoPricingActive && (
+            {resolvedActiveTrackFee?.isAutoPricingActive && !isMishkatActive && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold">
                 {resolvedActiveTrackFee.statusBadge}
               </span>
+            )}
+            {isMishkatActive && (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
+                    resolvedActiveTrackFee?.tier === 'early'
+                      ? 'bg-theme-primary text-white border-theme-primary'
+                      : 'bg-[#FAF6F2] text-stone-700 border-[#E2D5CC]'
+                  }`}
+                >
+                  التسجيل المبكر: {mishkatCycleCfg.earlyPrice} {currency} ({toArabicDigits(mishkatCycleCfg.earlyStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.earlyEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyEndMonth || 7) - 1]})
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
+                    resolvedActiveTrackFee?.tier === 'general'
+                      ? 'bg-theme-primary text-white border-theme-primary'
+                      : 'bg-[#FAF6F2] text-stone-700 border-[#E2D5CC]'
+                  }`}
+                >
+                  التسجيل العام: {mishkatCycleCfg.generalPrice} {currency} ({toArabicDigits(mishkatCycleCfg.generalStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.generalEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalEndMonth || 8) - 1]})
+                </span>
+              </>
             )}
             {isSaqaaActive && activeTrack?.subscriptionFee?.autoPricing?.enabled && (
               <>
@@ -643,7 +952,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         {/* القسم الأيمن في الترويسة: أزرار الإجراءات الأيقونية جنباً إلى جنب وفلتر دورة التحصيل */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 flex-nowrap shrink-0">
-            {activeTrack && (
+            {activeTrack && !isMishkatActive && (
               <button
                 type="button"
                 onClick={() => setSelectedTrackId(null)}
@@ -661,37 +970,62 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 setEditingDefaultFee(effectiveFee);
                 setEditingCycle(currentCycle);
                 setEditingCurrency(currency);
+                setEditingMishkatCfg(mishkatCycleCfg);
                 setShowFeeSettingsModal(true);
               }}
               className="w-9 h-9 p-2.5 bg-white hover:bg-stone-50 text-theme-primary border border-stone-200 rounded-xl transition flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 shrink-0"
-              title="تعديل الرسوم والدورة"
-              aria-label="تعديل الرسوم والدورة"
+              title={isMishkatActive ? 'تعديل تواريخ الدورة والتسعير المبكر والعام' : 'تعديل الرسوم والدورة'}
+              aria-label={isMishkatActive ? 'تعديل تواريخ الدورة والتسعير المبكر والعام' : 'تعديل الرسوم والدورة'}
             >
               <Edit3 className="w-4 h-4 shrink-0" />
             </button>
+
+            {isMishkatActive && onNavigateToBatches && (
+              <button
+                type="button"
+                onClick={onNavigateToBatches}
+                className="h-9 px-3 bg-[#FAF6F2] hover:bg-[#F2ECE6] text-theme-primary border border-[#E2D5CC] rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                title="استعراض الأرشيف المالي والشهور المغلقة في الدفعات"
+              >
+                <Layers className="w-4 h-4 shrink-0" />
+                <span>الدفعات السابقة</span>
+              </button>
+            )}
           </div>
 
-          <div className="bg-[#FAF7F5] dark:bg-stone-800 px-3.5 py-2 rounded-2xl border border-[#E2D5CC] dark:border-stone-700 flex items-center gap-2 shadow-2xs">
-            <Calendar className="w-3.5 h-3.5 text-[#8E5364] shrink-0" />
-            <span className="text-xs text-stone-500 dark:text-stone-400 font-bold whitespace-nowrap">
-              دورة التحصيل:
-            </span>
-            <select
-              value={selectedCycleFilter}
-              onChange={e => setSelectedCycleFilter(e.target.value)}
-              className="bg-transparent text-xs font-bold text-[#8E5364] dark:text-[#E8BDC8] outline-hidden cursor-pointer pr-1"
-              title="فلترة كشف التحصيل بحسب دورة الشهر"
-            >
-              <option value="all" className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
-                جميع الأشهر والدورات
-              </option>
-              {availableCycles.map(c => (
-                <option key={c} value={c} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
-                  {c}
+          {isMishkatActive ? (
+            <div className="bg-[#FAF7F5] dark:bg-stone-800 px-3.5 py-2 rounded-2xl border border-[#E2D5CC] dark:border-stone-700 flex items-center gap-2 shadow-2xs">
+              <Calendar className="w-3.5 h-3.5 text-[#8E5364] shrink-0" />
+              <span className="text-xs text-stone-500 dark:text-stone-400 font-bold whitespace-nowrap">
+                الدورة النشطة:
+              </span>
+              <span className="text-xs font-bold text-[#8E5364] dark:text-[#E8BDC8] whitespace-nowrap">
+                {mishkatCycleLabel}
+              </span>
+            </div>
+          ) : (
+            <div className="bg-[#FAF7F5] dark:bg-stone-800 px-3.5 py-2 rounded-2xl border border-[#E2D5CC] dark:border-stone-700 flex items-center gap-2 shadow-2xs">
+              <Calendar className="w-3.5 h-3.5 text-[#8E5364] shrink-0" />
+              <span className="text-xs text-stone-500 dark:text-stone-400 font-bold whitespace-nowrap">
+                دورة التحصيل:
+              </span>
+              <select
+                value={selectedCycleFilter}
+                onChange={e => setSelectedCycleFilter(e.target.value)}
+                className="bg-transparent text-xs font-bold text-[#8E5364] dark:text-[#E8BDC8] outline-hidden cursor-pointer pr-1"
+                title="فلترة كشف التحصيل بحسب دورة الشهر"
+              >
+                <option value="all" className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
+                  جميع الأشهر والدورات
                 </option>
-              ))}
-            </select>
-          </div>
+                {availableCycles.map(c => (
+                  <option key={c} value={c} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
 
@@ -983,18 +1317,38 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               {filteredStudents.map((st, idx) => {
                 const circle = circles.find(c => c.id === st.circleId);
                 const studentTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId)) || tracks[0];
-                const studentTrackFee = resolveTrackSubscriptionFee(studentTrack, todayHijriDay, effectiveFee).amount;
+                const mishkatFeeInfo = isMishkatActive
+                  ? resolveMishkatCycleFee(st.joinDate || st.createdAt, mishkatCycleCfg, defaultFee)
+                  : null;
+                const studentTrackFee = mishkatFeeInfo
+                  ? mishkatFeeInfo.amount
+                  : resolveTrackSubscriptionFee(studentTrack, todayHijriDay, effectiveFee).amount;
                 const sub = getStudentSubscriptions(st.id)[0];
 
-                const isExempt = Boolean(sub && (sub.status === 'exempt' || sub.paymentMethod === 'exempt'));
-                const reqAmount = sub ? (sub.requiredAmount ?? studentTrackFee) : studentTrackFee;
-                const paidAmount = isExempt ? 0 : (sub ? (sub.paidAmount ?? 0) : 0);
-                const isPaid = !isExempt && (sub?.status === 'paid' || (paidAmount >= reqAmount && reqAmount > 0));
-                const isOverdue = !isExempt && !isPaid && sub?.status === 'overdue';
-                const isPartial = !isExempt && !isPaid && !isOverdue && (sub?.status === 'partial' || (paidAmount > 0 && paidAmount < reqAmount));
-                const remainingAmount = isExempt || isPaid ? 0 : Math.max(0, reqAmount - paidAmount);
+                const isCancelled = sub?.status === 'cancelled_before_start';
+                const isWithdrawnUnpaid = sub?.status === 'withdrawn_unpaid';
+                const isExempt = !isCancelled && Boolean(sub && (sub.status === 'exempt' || sub.paymentMethod === 'exempt'));
+                const reqAmount = isCancelled || isExempt ? 0 : (sub ? (sub.requiredAmount ?? studentTrackFee) : studentTrackFee);
+                const paidAmount = isCancelled || isExempt ? 0 : (sub ? (sub.paidAmount ?? 0) : 0);
+                const isPaid = !isCancelled && !isExempt && (sub?.status === 'paid' || (paidAmount >= reqAmount && reqAmount > 0));
+                const isOverdue = !isCancelled && !isExempt && !isPaid && !isWithdrawnUnpaid && sub?.status === 'overdue';
+                const isPartial = !isCancelled && !isExempt && !isPaid && !isOverdue && !isWithdrawnUnpaid && (sub?.status === 'partial' || (paidAmount > 0 && paidAmount < reqAmount));
+                const remainingAmount = isCancelled || isExempt || isPaid ? 0 : Math.max(0, reqAmount - paidAmount);
+                const isArchivedRow = isStudentEffectivelyArchived(st, circles, tracks);
+                const isEditingAmounts = editingAmountRow?.studentId === st.id;
+                const isStatusMenuOpen = editingStatusStudentId === st.id;
 
-                const statusBadgeConfig = isPaid
+                const statusBadgeConfig = isCancelled
+                  ? {
+                      label: 'انسحبت قبل البدء (ملغاة)',
+                      className: 'bg-stone-100 text-stone-500 border-stone-200 dark:bg-stone-800 dark:text-stone-400 dark:border-stone-700'
+                    }
+                  : isWithdrawnUnpaid
+                  ? {
+                      label: 'منسحبة (غير مسددة)',
+                      className: 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3]'
+                    }
+                  : isPaid
                   ? {
                       label: 'مدفوع بالكامل',
                       className: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
@@ -1015,9 +1369,33 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       className: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
                     }
                   : {
-                      label: 'غير مدفوع / معلق',
-                      className: 'bg-stone-100 text-stone-700 border-stone-200 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
+                      label: 'متبقي / غير مدفوع',
+                      className: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
                     };
+
+                const submitInlineAmountEdit = () => {
+                  if (!editingAmountRow) return;
+                  const nextReq = Math.max(0, Number(editingAmountRow.required) || 0);
+                  const nextPaid = Math.max(0, Number(editingAmountRow.paid) || 0);
+                  const currentStatus = sub?.status;
+                  const nextStatus: PaymentStatus =
+                    currentStatus === 'cancelled_before_start' && nextReq === 0 && nextPaid === 0
+                      ? 'cancelled_before_start'
+                      : currentStatus === 'exempt' && nextReq === 0 && nextPaid === 0
+                      ? 'exempt'
+                      : nextPaid >= nextReq && nextReq > 0
+                      ? 'paid'
+                      : nextPaid > 0
+                      ? 'partial'
+                      : currentStatus === 'withdrawn_unpaid'
+                      ? 'withdrawn_unpaid'
+                      : 'pending';
+                  void handleQuickInlineSubscriptionSave(st.id, {
+                    status: nextStatus,
+                    requiredAmount: nextReq,
+                    paidAmount: nextPaid
+                  });
+                };
 
                 return (
                   <tr key={st.id} className="hover:bg-stone-50/50 dark:hover:bg-stone-800/30 transition">
@@ -1038,27 +1416,141 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     <td className="p-3.5 text-stone-500">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{circle?.name || 'غير محدد'}</span>
-                        {isStudentEffectivelyArchived(st, circles, tracks) && (
-                          <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                            مؤرشفة
+                        {isArchivedRow && (
+                          <span className="px-2 py-0.5 rounded-md text-[9px] font-bold bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3]">
+                            {isMishkatActive ? 'منسحبة / مؤرشفة (مستحقة السداد)' : 'مؤرشفة'}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="p-3.5 font-mono">{isExempt ? `0 ${currency} (إعفاء)` : `${reqAmount} ${currency}`}</td>
-                    <td className="p-3.5 font-mono font-bold text-emerald-600">{paidAmount} {currency}</td>
+                    <td className="p-3.5 font-mono">
+                      {isEditingAmounts ? (
+                        <input
+                          type="number"
+                          min={0}
+                          value={editingAmountRow.required}
+                          onChange={e => setEditingAmountRow({ ...editingAmountRow, required: e.target.value })}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') submitInlineAmountEdit();
+                            if (e.key === 'Escape') setEditingAmountRow(null);
+                          }}
+                          className="w-20 px-2 py-1 rounded-lg border border-[#8E5364] bg-white text-xs font-bold tabular-nums"
+                          aria-label="المبلغ المطلوب"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingAmountRow({
+                              studentId: st.id,
+                              required: String(reqAmount),
+                              paid: String(paidAmount)
+                            })
+                          }
+                          title="انقري لتعديل المطلوب والمسدد مباشرة"
+                          className="text-right hover:underline decoration-dashed underline-offset-4 cursor-pointer"
+                        >
+                          <div>
+                            {isCancelled
+                              ? `0 ${currency} (ملغاة)`
+                              : isExempt
+                              ? `0 ${currency} (إعفاء)`
+                              : `${reqAmount} ${currency}`}
+                          </div>
+                          {isMishkatActive && mishkatFeeInfo && !isExempt && !isCancelled && (
+                            <span className="block text-[9px] font-sans font-bold text-stone-400 mt-0.5">
+                              {mishkatFeeInfo.label}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </td>
+                    <td className="p-3.5 font-mono font-bold text-emerald-600">
+                      {isEditingAmounts ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            autoFocus
+                            value={editingAmountRow.paid}
+                            onChange={e => setEditingAmountRow({ ...editingAmountRow, paid: e.target.value })}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') submitInlineAmountEdit();
+                              if (e.key === 'Escape') setEditingAmountRow(null);
+                            }}
+                            className="w-20 px-2 py-1 rounded-lg border border-[#8E5364] bg-white text-xs font-bold text-stone-900 tabular-nums"
+                            aria-label="المبلغ المسدد"
+                          />
+                          <button
+                            type="button"
+                            onClick={submitInlineAmountEdit}
+                            title="حفظ المبلغ"
+                            className="p-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingAmountRow(null)}
+                            title="إلغاء"
+                            className="p-1 rounded-lg bg-stone-100 text-stone-500 hover:bg-stone-200 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingAmountRow({
+                              studentId: st.id,
+                              required: String(reqAmount),
+                              paid: String(paidAmount)
+                            })
+                          }
+                          title="انقري لتعديل المبلغ المسدد مباشرة"
+                          className="hover:underline decoration-dashed underline-offset-4 cursor-pointer"
+                        >
+                          {paidAmount} {currency}
+                        </button>
+                      )}
+                    </td>
                     <td className={`p-3.5 font-mono font-bold ${remainingAmount > 0 ? 'text-rose-600' : 'text-stone-400'}`}>
                       {remainingAmount} {currency}
                     </td>
-                    <td className="p-3.5">
+                    <td className="p-3.5 relative">
                       <button
                         type="button"
-                        onClick={() => handleOpenPayment(st.id)}
-                        title="انقري لتعديل حالة الاشتراك أو بيانات السداد"
+                        onClick={() => setEditingStatusStudentId(prev => (prev === st.id ? null : st.id))}
+                        title="انقري لاختيار حالة السداد مباشرة"
                         className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition cursor-pointer hover:opacity-85 active:scale-95 ${statusBadgeConfig.className}`}
                       >
                         {statusBadgeConfig.label}
                       </button>
+
+                      {isStatusMenuOpen && (
+                        <div className="absolute right-3 top-11 z-30 w-48 bg-white dark:bg-stone-900 rounded-2xl border border-[#E2D5CC] shadow-xl p-1.5 space-y-1">
+                          {(
+                            [
+                              { status: 'paid', label: 'مدفوع', badge: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' },
+                              { status: 'pending', label: 'متبقي', badge: 'bg-rose-50 text-rose-700 hover:bg-rose-100' },
+                              { status: 'withdrawn_unpaid', label: 'منسحبة (غير مسددة)', badge: 'bg-[#FDF6F2] text-[#9A5643] hover:bg-[#F7E9E1]' },
+                              { status: 'cancelled_before_start', label: 'انسحبت قبل البدء (ملغاة)', badge: 'bg-stone-100 text-stone-600 hover:bg-stone-200' },
+                              { status: 'exempt', label: 'معفاة', badge: 'bg-purple-50 text-purple-700 hover:bg-purple-100' }
+                            ] as const
+                          ).map(opt => (
+                            <button
+                              key={opt.status}
+                              type="button"
+                              onClick={() => void handleQuickInlineSubscriptionSave(st.id, { status: opt.status })}
+                              className={`w-full text-right px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer flex items-center justify-between ${opt.badge}`}
+                            >
+                              <span>{opt.label}</span>
+                              {sub?.status === opt.status && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="p-3.5 text-center">
                       <div className="flex items-center justify-center">
@@ -1129,8 +1621,10 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   </span>
                   <span className="text-[11px] font-bold text-stone-500">
                     المتبقي:{' '}
-                    <strong className={selectedSub.status === 'exempt' || selectedSub.status === 'paid' ? 'text-emerald-600 font-mono' : 'text-rose-600 font-mono'}>
-                      {selectedSub.status === 'exempt'
+                    <strong className={selectedSub.status === 'exempt' || selectedSub.status === 'paid' || selectedSub.status === 'cancelled_before_start' ? 'text-emerald-600 font-mono' : 'text-rose-600 font-mono'}>
+                      {selectedSub.status === 'cancelled_before_start'
+                        ? `0 ${currency} (ملغاة)`
+                        : selectedSub.status === 'exempt'
                         ? `0 ${currency} (إعفاء)`
                         : selectedSub.status === 'paid'
                         ? `0 ${currency}`
@@ -1195,6 +1689,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       setSelectedSub({
                         ...selectedSub,
                         status: 'exempt',
+                        requiredAmount: 0,
                         paidAmount: 0,
                         paymentMethod: 'exempt'
                       });
@@ -1209,13 +1704,15 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     <span>معفاة / منحة دراسية</span>
                   </button>
 
-                  {/* خيار 4: غير مدفوع / معلق */}
+                  {/* خيار 4: متبقي / غير مدفوع */}
                   <button
                     type="button"
                     onClick={() => {
+                      const req = Number(selectedSub.requiredAmount || defaultFee) || defaultFee;
                       setSelectedSub({
                         ...selectedSub,
                         status: 'pending',
+                        requiredAmount: req,
                         paidAmount: 0,
                         paymentMethod: selectedSub.paymentMethod === 'exempt' ? 'bank_transfer' : (selectedSub.paymentMethod || 'bank_transfer')
                       });
@@ -1227,10 +1724,55 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     }`}
                   >
                     <span className="w-2 h-2 rounded-full bg-current" />
-                    <span>غير مدفوع / معلق</span>
+                    <span>متبقي / غير مدفوع</span>
                   </button>
 
-                  {/* خيار 5: متأخر عن السداد */}
+                  {/* خيار 5: منسحبة (غير مسددة) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const req = Number(selectedSub.requiredAmount || defaultFee) || defaultFee;
+                      setSelectedSub({
+                        ...selectedSub,
+                        status: 'withdrawn_unpaid',
+                        requiredAmount: req,
+                        paidAmount: 0,
+                        paymentMethod: selectedSub.paymentMethod === 'exempt' ? 'bank_transfer' : (selectedSub.paymentMethod || 'bank_transfer')
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                      selectedSub.status === 'withdrawn_unpaid'
+                        ? 'bg-[#9A5643] text-white border-[#9A5643] shadow-xs ring-2 ring-[#9A5643]/30'
+                        : 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3] hover:bg-[#F7E9E1]'
+                    }`}
+                  >
+                    <span className="w-2 h-2 rounded-full bg-current" />
+                    <span>منسحبة (غير مسددة)</span>
+                  </button>
+
+                  {/* خيار 6: انسحبت قبل البدء (ملغاة) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSub({
+                        ...selectedSub,
+                        status: 'cancelled_before_start',
+                        requiredAmount: 0,
+                        paidAmount: 0,
+                        paymentMethod: selectedSub.paymentMethod === 'exempt' ? 'bank_transfer' : (selectedSub.paymentMethod || 'bank_transfer')
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                      selectedSub.status === 'cancelled_before_start'
+                        ? 'bg-stone-600 text-white border-stone-600 shadow-xs ring-2 ring-stone-500/30'
+                        : 'bg-stone-100 text-stone-500 border-stone-200 hover:bg-stone-200'
+                    }`}
+                  >
+                    <span className="w-2 h-2 rounded-full bg-current" />
+                    <span>انسحبت قبل البدء (ملغاة)</span>
+                  </button>
+
+                  {/* خيار 7: متأخر عن السداد */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1256,6 +1798,11 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     تم تفعيل الإعفاء / المنحة الدراسية للطالبة وتصفير الرصيد المتبقي تلقائياً.
                   </p>
                 )}
+                {selectedSub.status === 'cancelled_before_start' && (
+                  <p className="text-[11px] text-stone-600 bg-stone-100 px-2.5 py-1.5 rounded-xl border border-stone-200 font-medium">
+                    تم اعتماد الانسحاب قبل البدء (ملغاة) وتصفير المطلوب والمتبقي دون احتساب أي مديونية على الدفعة.
+                  </p>
+                )}
               </div>
 
               {/* 2. الحقول التفاعلية للمبالغ وطريقة الدفع ورقم الإيصال والملاحظات */}
@@ -1270,13 +1817,19 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       const req = Math.max(0, Number(e.target.value) || 0);
                       const paid = Number(selectedSub.paidAmount ?? 0);
                       const isEx = selectedSub.status === 'exempt';
+                      const isCan = selectedSub.status === 'cancelled_before_start';
+                      const isWithdrawnUnp = selectedSub.status === 'withdrawn_unpaid';
                       const isOv = selectedSub.status === 'overdue';
-                      const nextStatus = isEx
+                      const nextStatus: PaymentStatus = isCan
+                        ? 'cancelled_before_start'
+                        : isEx
                         ? 'exempt'
                         : paid >= req && req > 0
                         ? 'paid'
                         : paid > 0
                         ? 'partial'
+                        : isWithdrawnUnp
+                        ? 'withdrawn_unpaid'
                         : isOv
                         ? 'overdue'
                         : 'pending';
@@ -1299,13 +1852,19 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       const paid = Math.max(0, Number(e.target.value) || 0);
                       const req = Number(selectedSub.requiredAmount ?? defaultFee);
                       const isEx = selectedSub.status === 'exempt' && paid === 0;
+                      const isCan = selectedSub.status === 'cancelled_before_start' && paid === 0;
+                      const isWithdrawnUnp = selectedSub.status === 'withdrawn_unpaid' && paid === 0;
                       const isOv = selectedSub.status === 'overdue' && paid === 0;
-                      const nextStatus = isEx
+                      const nextStatus: PaymentStatus = isCan
+                        ? 'cancelled_before_start'
+                        : isEx
                         ? 'exempt'
                         : paid >= req && req > 0
                         ? 'paid'
                         : paid > 0
                         ? 'partial'
+                        : isWithdrawnUnp
+                        ? 'withdrawn_unpaid'
                         : isOv
                         ? 'overdue'
                         : 'pending';
@@ -1403,10 +1962,10 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         </div>
       )}
 
-      {/* نافذة تعديل الرسوم العامة ودورة التحصيل */}
+      {/* نافذة تعديل الرسوم العامة ودورة التحصيل أو إعدادات دورة مشكاة الغيم */}
       {showFeeSettingsModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-stone-900 border border-[#E2D5CC] dark:border-stone-800 rounded-3xl w-full max-w-md p-6 space-y-4 shadow-2xl text-right animate-in fade-in" dir="rtl">
+          <div className="bg-white dark:bg-stone-900 border border-[#E2D5CC] dark:border-stone-800 rounded-3xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl text-right animate-in fade-in" dir="rtl">
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-[#FAF7F5] dark:bg-stone-800 text-[#8E5364] flex items-center justify-center">
@@ -1414,10 +1973,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-stone-800 dark:text-stone-100 font-quran">
-                    تعديل الرسوم والاشتراك المالي
+                    {isMishkatActive ? 'إعدادات دورة مشكاة الغيم والتسعير' : 'تعديل الرسوم والاشتراك المالي'}
                   </h3>
                   <p className="text-[11px] text-stone-500">
-                    ضبط الرسم الشهري المعتمد ودورة التحصيل في المقرأة
+                    {isMishkatActive
+                      ? 'تخصيص نطاق الدورة الحالية ومواعيد وقيم التسجيل المبكر والعام بالهجري'
+                      : 'ضبط الرسم الشهري المعتمد ودورة التحصيل في المقرأة'}
                   </p>
                 </div>
               </div>
@@ -1430,92 +1991,343 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               </button>
             </div>
 
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
-                  رسم الاشتراك المعتمد للطالبة ({editingCurrency})
-                </label>
-                <div className="relative">
+            {isMishkatActive ? (
+              <div className="space-y-4 text-xs">
+                <div>
+                  <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
+                    مسمى الدورة المالية الحالية
+                  </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="5"
-                    value={editingDefaultFee}
-                    onChange={e => setEditingDefaultFee(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2.5 font-mono text-sm font-bold text-stone-800 dark:text-stone-100 outline-hidden focus:border-[#8E5364]"
+                    type="text"
+                    value={editingMishkatCfg.cycleLabel}
+                    onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, cycleLabel: e.target.value })}
+                    placeholder="مثال: من ١٥ رجب إلى ١٥ شعبان ١٤٤٨هـ"
+                    className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-bold"
                   />
-                  <span className="absolute left-3 top-2.5 text-stone-400 font-bold">{editingCurrency}</span>
                 </div>
-                <p className="text-[11px] text-stone-400 mt-1">
-                  المبلغ المتوقع الإجمالي للطالبات النشطات = عدد الطالبات النشطات ({activeScopedStudents.length}) × {editingDefaultFee} = {(activeScopedStudents.length * editingDefaultFee).toLocaleString()} {editingCurrency}
-                </p>
-              </div>
 
-              <div>
-                <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
-                  اسم دورة التحصيل الحالية
-                </label>
-                <select
-                  value={normalizeSelectedOrCustomCycle(editingCycle)}
-                  onChange={e => setEditingCycle(e.target.value)}
-                  className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2.5 text-xs font-bold text-stone-800 dark:text-stone-100 outline-hidden focus:border-[#8E5364] cursor-pointer"
-                >
-                  {CANONICAL_HIJRI_MONTHS.map(monthName => {
-                    const cycleOption = `${monthName} ${activeHijriYear}هـ`;
-                    return (
-                      <option key={cycleOption} value={cycleOption} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
-                        {cycleOption}
-                      </option>
-                    );
-                  })}
-                  {knownCustomCycles.map(customOption => (
-                    <option key={customOption} value={customOption} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
-                      {customOption}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
-                  العملة المعتمدة
-                </label>
-                <input
-                  type="text"
-                  value={editingCurrency}
-                  onChange={e => setEditingCurrency(e.target.value)}
-                  className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-bold"
-                />
-              </div>
-
-              <div className="p-3 bg-[#FAF7F5] dark:bg-stone-800/60 rounded-2xl border border-[#E2D5CC] dark:border-stone-700/60 space-y-2.5">
-                <label className="flex items-start gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={applyToExisting}
-                    onChange={e => setApplyToExisting(e.target.checked)}
-                    className="accent-[#8E5364] rounded mt-0.5"
-                  />
-                  <div>
-                    <span className="text-[11px] text-stone-800 dark:text-stone-200 font-bold block">
-                      تطبيق الرسم الجديد فوراً على الطالبات غير المسدّدات ({activeScopedStudents.length} طالبة)
-                    </span>
-                    <span className="text-[10px] text-stone-500 block mt-0.5 leading-relaxed">
-                      يُطبّق تلقائياً التسعير النشط لكل مسار ويحافظ على أي مستحقات أو مدفوعات مسجلة مسبقاً دون تغيير.
-                    </span>
+                <div className="p-3 bg-[#FAF7F5] rounded-2xl border border-[#E2D5CC] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-stone-800">فترة الدورة النشطة (من — إلى)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingMishkatCfg(prev => ({
+                          ...prev,
+                          cycleLabel: formatMishkatCycleLabel({ ...prev, cycleLabel: '' })
+                        }))
+                      }
+                      className="text-[10px] font-bold text-theme-primary hover:underline cursor-pointer"
+                    >
+                      تحديث المسمى من التواريخ
+                    </button>
                   </div>
-                </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">يوم البداية</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.startDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, startDay: Number(e.target.value) || 1 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر البداية</label>
+                      <select
+                        value={editingMishkatCfg.startMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, startMonth: Number(e.target.value) || 7 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">يوم النهاية</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.endDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, endDay: Number(e.target.value) || 15 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر النهاية</label>
+                      <select
+                        value={editingMishkatCfg.endMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, endMonth: Number(e.target.value) || 8 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
 
-                <button
-                  type="button"
-                  disabled={isSavingFeeSettings}
-                  onClick={handleGenerateMissingCycleDues}
-                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
-                >
-                  توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط
-                </button>
+                {/* التسجيل المبكر */}
+                <div className="p-3 bg-[#FAF7F5] rounded-2xl border border-[#E2D5CC] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-stone-800">التسجيل المبكر</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingMishkatCfg.earlyPrice}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, earlyPrice: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-20 bg-white border border-stone-200 rounded-xl px-2.5 py-1 font-mono text-xs font-bold"
+                      />
+                      <span className="text-[11px] font-bold text-stone-500">{editingCurrency}</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">من يوم</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.earlyStartDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, earlyStartDay: Number(e.target.value) || 1 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر</label>
+                      <select
+                        value={editingMishkatCfg.earlyStartMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, earlyStartMonth: Number(e.target.value) || 7 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">إلى يوم</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.earlyEndDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, earlyEndDay: Number(e.target.value) || 14 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر</label>
+                      <select
+                        value={editingMishkatCfg.earlyEndMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, earlyEndMonth: Number(e.target.value) || 7 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* التسجيل العام */}
+                <div className="p-3 bg-[#FAF7F5] rounded-2xl border border-[#E2D5CC] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-stone-800">التسجيل العام</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingMishkatCfg.generalPrice}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, generalPrice: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-20 bg-white border border-stone-200 rounded-xl px-2.5 py-1 font-mono text-xs font-bold"
+                      />
+                      <span className="text-[11px] font-bold text-stone-500">{editingCurrency}</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">من يوم</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.generalStartDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, generalStartDay: Number(e.target.value) || 15 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر</label>
+                      <select
+                        value={editingMishkatCfg.generalStartMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, generalStartMonth: Number(e.target.value) || 7 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">إلى يوم</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editingMishkatCfg.generalEndDay}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, generalEndDay: Number(e.target.value) || 15 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-stone-500 mb-1">شهر</label>
+                      <select
+                        value={editingMishkatCfg.generalEndMonth}
+                        onChange={e => setEditingMishkatCfg({ ...editingMishkatCfg, generalEndMonth: Number(e.target.value) || 8 })}
+                        className="w-full bg-white border border-stone-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        {CANONICAL_HIJRI_MONTHS.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-stone-700 dark:text-stone-300 mb-1 font-bold">العملة المعتمدة</label>
+                  <input
+                    type="text"
+                    value={editingCurrency}
+                    onChange={e => setEditingCurrency(e.target.value)}
+                    className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+
+                <div className="p-3 bg-[#FAF7F5] rounded-2xl border border-[#E2D5CC] space-y-2.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyToExisting}
+                      onChange={e => setApplyToExisting(e.target.checked)}
+                      className="accent-[#8E5364] rounded mt-0.5"
+                    />
+                    <div>
+                      <span className="text-[11px] text-stone-800 font-bold block">
+                        تطبيق تسعيرة المبكر/العام فوراً على الطالبات غير المسدّدات ({activeScopedStudents.length} طالبة)
+                      </span>
+                      <span className="text-[10px] text-stone-500 block mt-0.5 leading-relaxed">
+                        يُحتسب تلقائياً بحسب تاريخ تسجيل كل طالبة مع حفظ السجلات المدفوعة أو المعفاة كما هي.
+                      </span>
+                    </div>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={isSavingFeeSettings}
+                    onClick={handleGenerateMissingCycleDues}
+                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                <div>
+                  <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
+                    رسم الاشتراك المعتمد للطالبة ({editingCurrency})
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min="0"
+                      step="5"
+                      value={editingDefaultFee}
+                      onChange={e => setEditingDefaultFee(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2.5 font-mono text-sm font-bold text-stone-800 dark:text-stone-100 outline-hidden focus:border-[#8E5364]"
+                    />
+                    <span className="absolute left-3 top-2.5 text-stone-400 font-bold">{editingCurrency}</span>
+                  </div>
+                  <p className="text-[11px] text-stone-400 mt-1">
+                    المبلغ المتوقع الإجمالي للطالبات النشطات = عدد الطالبات النشطات ({activeScopedStudents.length}) × {editingDefaultFee} = {(activeScopedStudents.length * editingDefaultFee).toLocaleString()} {editingCurrency}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
+                    اسم دورة التحصيل الحالية
+                  </label>
+                  <select
+                    value={normalizeSelectedOrCustomCycle(editingCycle)}
+                    onChange={e => setEditingCycle(e.target.value)}
+                    className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2.5 text-xs font-bold text-stone-800 dark:text-stone-100 outline-hidden focus:border-[#8E5364] cursor-pointer"
+                  >
+                    {CANONICAL_HIJRI_MONTHS.map(monthName => {
+                      const cycleOption = `${monthName} ${activeHijriYear}هـ`;
+                      return (
+                        <option key={cycleOption} value={cycleOption} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
+                          {cycleOption}
+                        </option>
+                      );
+                    })}
+                    {knownCustomCycles.map(customOption => (
+                      <option key={customOption} value={customOption} className="bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100">
+                        {customOption}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-stone-700 dark:text-stone-300 mb-1.5 font-bold">
+                    العملة المعتمدة
+                  </label>
+                  <input
+                    type="text"
+                    value={editingCurrency}
+                    onChange={e => setEditingCurrency(e.target.value)}
+                    className="w-full bg-[#FAF7F5] dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+
+                <div className="p-3 bg-[#FAF7F5] dark:bg-stone-800/60 rounded-2xl border border-[#E2D5CC] dark:border-stone-700/60 space-y-2.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyToExisting}
+                      onChange={e => setApplyToExisting(e.target.checked)}
+                      className="accent-[#8E5364] rounded mt-0.5"
+                    />
+                    <div>
+                      <span className="text-[11px] text-stone-800 dark:text-stone-200 font-bold block">
+                        تطبيق الرسم الجديد فوراً على الطالبات غير المسدّدات ({activeScopedStudents.length} طالبة)
+                      </span>
+                      <span className="text-[10px] text-stone-500 block mt-0.5 leading-relaxed">
+                        يُطبّق تلقائياً التسعير النشط لكل مسار ويحافظ على أي مستحقات أو مدفوعات مسجلة مسبقاً دون تغيير.
+                      </span>
+                    </div>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={isSavingFeeSettings}
+                    onClick={handleGenerateMissingCycleDues}
+                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    توليد مستحقات الدورة الحالية للطالبات غير المرصودات فقط
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex gap-2 pt-3 border-t border-stone-100 dark:border-stone-800">
               <button

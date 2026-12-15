@@ -17,7 +17,10 @@ import {
   CriterionItem,
   defaultMasteryGuideConfig,
   isStudentEffectivelyArchived,
-  isSaqaaTrack
+  isMishkatBatchArchivedStudent,
+  deduplicateStudentsByName,
+  isSaqaaTrack,
+  isMishkatTrack
 } from '../types';
 import {
   CircleIconPicker,
@@ -34,6 +37,7 @@ import {
   CANONICAL_HIJRI_MONTHS,
   DEFAULT_TRACK_AUTO_PRICING,
   formatCohortCycleSpan,
+  formatHijriDateRangeLabel,
   resolveTrackSubscriptionFee,
   toArabicDigits,
   toWesternDigits
@@ -160,6 +164,10 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const [cascadeArchiveYear, setCascadeArchiveYear] = useState<string>('1448');
   const [cascadeArchivePlanId, setCascadeArchivePlanId] = useState<string>('');
   const [cascadeArchiveAll, setCascadeArchiveAll] = useState<boolean>(true);
+  const [cascadeArchiveCreateBatch, setCascadeArchiveCreateBatch] = useState<boolean>(true);
+  const [cascadeArchiveBatchName, setCascadeArchiveBatchName] = useState<string>('');
+  const [cascadeArchiveStartHijri, setCascadeArchiveStartHijri] = useState<string>('');
+  const [cascadeArchiveEndHijri, setCascadeArchiveEndHijri] = useState<string>('');
   const [cascadeRestoreTarget, setCascadeRestoreTarget] = useState<Circle | null>(null);
   const [isCascadeSubmitting, setIsCascadeSubmitting] = useState<boolean>(false);
 
@@ -234,11 +242,26 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       globalSelectedTrackId !== 'all' &&
       isSaqaaTrack(tracks.find(t => t.id === globalSelectedTrackId))
   );
+  const isMishkatGlobalFilter = Boolean(
+    globalSelectedTrackId &&
+      globalSelectedTrackId !== 'all' &&
+      isMishkatTrack(tracks.find(t => t.id === globalSelectedTrackId))
+  );
   const displayedActiveTracks = isSaqaaGlobalFilter
     ? activeTracks.filter(t => t.id === globalSelectedTrackId || isSaqaaTrack(t))
+    : isMishkatGlobalFilter
+    ? activeTracks.filter(t => t.id === globalSelectedTrackId || isMishkatTrack(t))
     : activeTracks;
+  const displayedArchivedTracks = isMishkatGlobalFilter
+    ? archivedTracks.filter(t => t.id === globalSelectedTrackId || isMishkatTrack(t))
+    : archivedTracks;
 
-  const currentTrack = tracks.find(t => t.id === selectedTrackId) || displayedActiveTracks[0] || activeTracks[0] || tracks[0];
+  const currentTrack =
+    displayedActiveTracks.find(t => t.id === selectedTrackId) ||
+    displayedActiveTracks[0] ||
+    tracks.find(t => t.id === selectedTrackId) ||
+    activeTracks[0] ||
+    tracks[0];
   const isCurrentSaqaa = isSaqaaTrack(currentTrack);
 
   const getTrackCohorts = (trackObj?: Track | null): TrackCohortItem[] => {
@@ -290,7 +313,23 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     ? currentTrackCohorts.filter(c => (c.status || 'active') === cohortStatusTab)
     : [];
 
-  const allTrackCircles = circles.filter(c => c.trackId === currentTrack?.id && !c.isArchived);
+  const archivedMishkatBatchIds = React.useMemo(
+    () =>
+      new Set(
+        (settings?.mishkatBatches || [])
+          .filter(b => b.status === 'archived')
+          .map(b => b.id)
+      ),
+    [settings?.mishkatBatches]
+  );
+
+  const allTrackCircles = circles.filter(c => {
+    if (c.trackId !== currentTrack?.id || c.isArchived) return false;
+    if (isMishkatTrack(currentTrack) && c.batchId && archivedMishkatBatchIds.has(c.batchId)) {
+      return false;
+    }
+    return true;
+  });
   const trackCircles = isCurrentSaqaa
     ? allTrackCircles.filter(circle => {
         if (selectedCohortId) {
@@ -307,7 +346,15 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     : allTrackCircles;
 
   const archivedTrackCircles = circles.filter(c => c.trackId === currentTrack?.id && c.isArchived);
-  const trackStudents = students.filter(s => s.trackId === currentTrack?.id && s.status === 'active' && !s.archived);
+  const trackStudents = deduplicateStudentsByName(
+    students.filter(s => {
+      if (s.trackId !== currentTrack?.id) return false;
+      if (isMishkatTrack(currentTrack)) {
+        return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+      }
+      return s.status === 'active' && !s.archived;
+    })
+  );
 
   const teachers = users.filter(u => u.role === 'teacher' || u.role === 'leader');
   const supervisors = users.filter(u => u.role === 'supervisor' || u.role === 'leader');
@@ -743,20 +790,39 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       ? (toWesternDigits(activeTrackPlan.hijriYear).replace(/[^\d]/g, '') || String(fallbackYear))
       : String(fallbackYear);
 
+    const circleTrack = tracks.find(t => t.id === circle.trackId);
+    const isMishkat = isMishkatTrack(circleTrack);
+    const rangeStart = (activeTrackPlan?.startDateHijri || '').trim();
+    const rangeEnd = (activeTrackPlan?.endDateHijri || '').trim();
+    const defaultStartText = rangeStart
+      ? (rangeStart.includes('14') ? rangeStart : `${rangeStart} ${defaultYear}هـ`)
+      : `٥ ${defaultMonth} ${defaultYear}هـ`;
+    const defaultEndText = rangeEnd
+      ? (rangeEnd.includes('14') ? rangeEnd : `${rangeEnd} ${defaultYear}هـ`)
+      : `١ ${CANONICAL_HIJRI_MONTHS[Math.min(11, Math.max(0, CANONICAL_HIJRI_MONTHS.indexOf(defaultMonth as any) + 1))]} ${defaultYear}هـ`;
+
     setCascadeArchiveMonth(defaultMonth);
     setCascadeArchiveYear(defaultYear);
     setCascadeArchivePlanId(activeTrackPlan?.id || '');
     setCascadeArchiveAll(true);
+    setCascadeArchiveCreateBatch(isMishkat);
+    setCascadeArchiveBatchName(`دفعة ${defaultMonth} ${toArabicDigits(defaultYear)}هـ`);
+    setCascadeArchiveStartHijri(defaultStartText);
+    setCascadeArchiveEndHijri(defaultEndText);
     setCascadeArchiveTarget(circle);
   };
 
   const cascadeArchivePreview = React.useMemo(() => {
     if (!cascadeArchiveTarget) return null;
+    const derivedRangeLabel = formatHijriDateRangeLabel(cascadeArchiveStartHijri, cascadeArchiveEndHijri);
     return computeCircleCascadeTargets(
       cascadeArchiveTarget,
       {
         hijriMonthName: cascadeArchiveMonth,
         hijriYear: cascadeArchiveYear,
+        cycleLabel: derivedRangeLabel || undefined,
+        startDateHijri: cascadeArchiveStartHijri || undefined,
+        endDateHijri: cascadeArchiveEndHijri || undefined,
         targetPlanId: cascadeArchivePlanId || undefined
       },
       {
@@ -773,6 +839,8 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     cascadeArchiveTarget,
     cascadeArchiveMonth,
     cascadeArchiveYear,
+    cascadeArchiveStartHijri,
+    cascadeArchiveEndHijri,
     cascadeArchivePlanId,
     students,
     monthlyPlans,
@@ -789,11 +857,26 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     setIsCascadeSubmitting(true);
     try {
       const targetId = cascadeArchiveTarget.id;
+      const derivedRangeLabel = formatHijriDateRangeLabel(cascadeArchiveStartHijri, cascadeArchiveEndHijri);
+      const circleTrack = tracks.find(t => t.id === cascadeArchiveTarget.trackId);
+      const isMishkat = isMishkatTrack(circleTrack);
       await cascadeArchiveCircle(targetId, {
         hijriMonthName: cascadeArchiveMonth,
         hijriYear: cascadeArchiveYear,
+        cycleLabel: derivedRangeLabel || undefined,
+        startDateHijri: cascadeArchiveStartHijri || undefined,
+        endDateHijri: cascadeArchiveEndHijri || undefined,
         targetPlanId: cascadeArchivePlanId || undefined,
-        cascadeAll: cascadeArchiveAll
+        cascadeAll: cascadeArchiveAll,
+        batchArchive: isMishkat
+          ? {
+              createBatchRecord: cascadeArchiveCreateBatch,
+              batchName: cascadeArchiveBatchName.trim() || undefined,
+              startDateHijri: cascadeArchiveStartHijri.trim() || undefined,
+              endDateHijri: cascadeArchiveEndHijri.trim() || undefined,
+              cycleLabel: derivedRangeLabel || undefined
+            }
+          : undefined
       });
       if (selectedCircleId === targetId) {
         setSelectedCircleId(null);
@@ -859,7 +942,15 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
   const activeCircle = selectedCircleId ? circles.find(c => c.id === selectedCircleId) : null;
   const activeCircleStudents = activeCircle
-    ? students.filter(s => s.circleId === activeCircle.id && !isStudentEffectivelyArchived(s, circles, tracks))
+    ? deduplicateStudentsByName(
+        students.filter(s => {
+          if (s.circleId !== activeCircle.id) return false;
+          if (isMishkatTrack(currentTrack)) {
+            return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+          }
+          return !isStudentEffectivelyArchived(s, circles, tracks);
+        })
+      )
     : [];
   const archivedCircleStudents = activeCircle
     ? students.filter(s => s.circleId === activeCircle.id && isStudentEffectivelyArchived(s, circles, tracks))
@@ -873,15 +964,19 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         <div>
           <div className="flex items-center gap-2 mb-1">
             <Layers className="w-5 h-5 text-[#8E5364]" />
-            <h2 className="text-xl font-bold text-stone-900 font-quran">المسارات والحلقات القرآنية</h2>
+            <h2 className="text-xl font-bold text-stone-900 font-quran">
+              {isMishkatGlobalFilter ? 'الحلقات — مشكاة الغيم' : 'المسارات والحلقات القرآنية'}
+            </h2>
           </div>
           <p className="text-xs text-stone-500">
-            إدارة مسارات الحفظ المعتمدة، والحلقات الفرعية، وتوزيع الطالبات وحذف أو أرشفة واستعادة الحلقات
+            {isMishkatGlobalFilter
+              ? 'إدارة حلقات مشكاة الغيم وتوزيع الطالبات وأرشفة واستعادة الحلقات'
+              : 'إدارة مسارات الحفظ المعتمدة، والحلقات الفرعية، وتوزيع الطالبات وحذف أو أرشفة واستعادة الحلقات'}
           </p>
         </div>
 
         <div className="flex flex-nowrap items-center gap-2 shrink-0 self-start sm:self-auto">
-          {(archivedTracks.length > 0 || archivedTrackCircles.length > 0) && (
+          {(displayedArchivedTracks.length > 0 || archivedTrackCircles.length > 0) && (
             <button
               type="button"
               onClick={() => setShowArchived(!showArchived)}
@@ -897,7 +992,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
             </button>
           )}
 
-          {hasFullAccess(currentUser) && (
+          {hasFullAccess(currentUser) && !isMishkatGlobalFilter && (
             <button
               type="button"
               onClick={() => handleOpenTrackModal()}
@@ -920,50 +1015,52 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         </div>
       </div>
 
-      {/* Track Selection Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {displayedActiveTracks.map((track) => (
-          <button
-            key={track.id}
-            onClick={() => { 
-              setSelectedTrackId(track.id); 
-              setSelectedCircleId(null); 
-              setSelectedCohortId(null);
-              setGlobalSelectedTrackId(track.id);
-            }}
-            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
-              selectedTrackId === track.id
-                ? 'bg-[#8E5364] text-white shadow-xs'
-                : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
-            }`}
-          >
-            <RenderEntityIcon
-              icon={track.icon}
-              className="text-sm"
-              sproutClassName={`w-4 h-4 ${selectedTrackId === track.id ? 'text-white' : 'text-[#96503E]'}`}
-              inverted={selectedTrackId === track.id}
-            />
-            <span>{(track.name || '').replace(/[🪴🤎]/g, '').trim()}</span>
-            {track.logoUrl ? (
-              <img
-                src={track.logoUrl}
-                alt={track.name}
-                className="w-5 h-5 rounded-md object-contain bg-white p-0.5 border border-stone-200 shrink-0"
-              />
-            ) : (track.textLogo || track.logoText)?.trim() ? (
+      {/* Track Selection Tabs (hidden in strict Mishkat single-track mode) */}
+      {!isMishkatGlobalFilter && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {displayedActiveTracks.map((track) => (
+            <button
+              key={track.id}
+              onClick={() => { 
+                setSelectedTrackId(track.id); 
+                setSelectedCircleId(null); 
+                setSelectedCohortId(null);
+                setGlobalSelectedTrackId(track.id);
+              }}
+              className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 ${
+                selectedTrackId === track.id
+                  ? 'bg-[#8E5364] text-white shadow-xs'
+                  : 'bg-white text-stone-700 hover:bg-[#FAF6F2] border border-[#E8DFD8]'
+              }`}
+            >
               <RenderEntityIcon
-                icon={(track.textLogo || track.logoText || '').trim()}
+                icon={track.icon}
+                className="text-sm"
+                sproutClassName={`w-4 h-4 ${selectedTrackId === track.id ? 'text-white' : 'text-[#96503E]'}`}
                 inverted={selectedTrackId === track.id}
               />
-            ) : null}
-            <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-              selectedTrackId === track.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
-            }`}>
-              {circles.filter(c => c.trackId === track.id && !c.isArchived).length} حلقات
-            </span>
-          </button>
-        ))}
-      </div>
+              <span>{(track.name || '').replace(/[🪴🤎]/g, '').trim()}</span>
+              {track.logoUrl ? (
+                <img
+                  src={track.logoUrl}
+                  alt={track.name}
+                  className="w-5 h-5 rounded-md object-contain bg-white p-0.5 border border-stone-200 shrink-0"
+                />
+              ) : (track.textLogo || track.logoText)?.trim() ? (
+                <RenderEntityIcon
+                  icon={(track.textLogo || track.logoText || '').trim()}
+                  inverted={selectedTrackId === track.id}
+                />
+              ) : null}
+              <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                selectedTrackId === track.id ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'
+              }`}>
+                {circles.filter(c => c.trackId === track.id && !c.isArchived).length} حلقات
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Track Overview Card */}
       {currentTrack && (
@@ -1279,7 +1376,15 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {trackCircles.map((circle) => {
-              const cStudents = students.filter(s => s.circleId === circle.id && s.status === 'active' && !s.archived);
+              const cStudents = deduplicateStudentsByName(
+                students.filter(s => {
+                  if (s.circleId !== circle.id) return false;
+                  if (isMishkatTrack(currentTrack)) {
+                    return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+                  }
+                  return s.status === 'active' && !s.archived;
+                })
+              );
               const isSelected = selectedCircleId === circle.id;
               const avgCircleScore = cStudents.length > 0
                 ? Math.round(cStudents.reduce((acc, s) => acc + (allStudentScores[s.id]?.finalPercentage || 0), 0) / cStudents.length)
@@ -1425,7 +1530,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
             </span>
           </div>
 
-          {archivedTrackCircles.length === 0 && archivedTracks.length === 0 ? (
+          {archivedTrackCircles.length === 0 && displayedArchivedTracks.length === 0 ? (
             <p className="text-xs text-stone-500 text-center py-4">لا توجد عناصر مؤرشفة حالياً.</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1455,7 +1560,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 </div>
               ))}
 
-              {archivedTracks.map(t => (
+              {displayedArchivedTracks.map(t => (
                 <div key={t.id} className="p-4 bg-white rounded-2xl border border-stone-200 flex items-center justify-between">
                   <div>
                     <div className="flex items-center gap-2">
@@ -3184,7 +3289,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     onChange={e => setCircleForm({ ...circleForm, trackId: e.target.value })}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {tracks.filter(t => !t.isArchived).map(t => (
+                    {displayedActiveTracks.map(t => (
                       <option key={t.id} value={t.id}>{(t.name || '').replace(/[🪴🤎]/g, '').trim()}</option>
                     ))}
                   </select>
@@ -3397,7 +3502,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                   }}
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                 >
-                  {tracks.filter(t => !t.isArchived).map(t => {
+                  {displayedActiveTracks.map(t => {
                     const currentCircle = circles.find(c => c.id === studentToCopy.circleId);
                     const isCurrentTrack = t.id === (studentToCopy.trackId || currentCircle?.trackId);
                     return (
@@ -3543,6 +3648,88 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 </div>
               )}
 
+              {isMishkatTrack(tracks.find(t => t.id === cascadeArchiveTarget.trackId)) && (
+                <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E2D5CC] space-y-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cascadeArchiveCreateBatch}
+                      onChange={e => setCascadeArchiveCreateBatch(e.target.checked)}
+                      className="mt-0.5 rounded accent-[#8E5364]"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-stone-900">
+                        حفظ الأرشفة كدفعة مكتملة ومجمدة في قسم «الدفعات»
+                      </div>
+                      <div className="text-[11px] text-stone-500 mt-0.5">
+                        تُحفظ الحلقة وطالباتها ودرجاتها ومدفوعاتها داخل الدفعة المحددة وتختفي تماماً من القوائم النشطة.
+                      </div>
+                    </div>
+                  </label>
+
+                  {cascadeArchiveCreateBatch && (
+                    <div className="space-y-2.5 pt-1 border-t border-[#EFE7E0]">
+                      <div>
+                        <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                          اسم الدفعة في الأرشيف (لدمج الحلقات المتعددة اكتبي نفس الاسم أو اختاريه)
+                        </label>
+                        <input
+                          type="text"
+                          value={cascadeArchiveBatchName}
+                          onChange={e => setCascadeArchiveBatchName(e.target.value)}
+                          placeholder="مثال: وللقرآن تبذل النفائس (22)"
+                          className="w-full px-3 py-1.5 rounded-xl border border-[#E2D5CC] bg-white text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                        />
+                        {(settings?.mishkatBatches || []).filter(b => b.status === 'archived').length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-1.5">
+                            {(settings?.mishkatBatches || [])
+                              .filter(b => b.status === 'archived')
+                              .slice(0, 4)
+                              .map(b => (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCascadeArchiveBatchName(b.name);
+                                    if (b.startDateHijri) setCascadeArchiveStartHijri(b.startDateHijri);
+                                    if (b.endDateHijri) setCascadeArchiveEndHijri(b.endDateHijri);
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-white hover:bg-[#FAF6F2] text-[#8E5364] border border-[#E2D5CC] text-[10px] font-bold cursor-pointer"
+                                >
+                                  دمج مع: {b.name}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 mb-1">تاريخ البداية الهجري</label>
+                          <input
+                            type="text"
+                            value={cascadeArchiveStartHijri}
+                            onChange={e => setCascadeArchiveStartHijri(e.target.value)}
+                            placeholder="٥ جمادى الآخر ١٤٤٨هـ"
+                            className="w-full px-3 py-1.5 rounded-xl border border-[#E2D5CC] bg-white text-xs focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 mb-1">تاريخ النهاية الهجري</label>
+                          <input
+                            type="text"
+                            value={cascadeArchiveEndHijri}
+                            onChange={e => setCascadeArchiveEndHijri(e.target.value)}
+                            placeholder="١ رجب ١٤٤٨هـ"
+                            className="w-full px-3 py-1.5 rounded-xl border border-[#E2D5CC] bg-white text-xs focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Toggle full cascade vs circle only */}
               <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FAF6F2] border border-[#E2D5CC] cursor-pointer">
                 <input
@@ -3553,10 +3740,10 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 />
                 <div className="space-y-0.5">
                   <div className="text-xs font-bold text-stone-900">
-                    أرشفة شاملة لكل سجلات شهر {cascadeArchivePreview.cycleLabel}
+                    أرشفة شاملة لكل سجلات فترة {cascadeArchivePreview.cycleLabel}
                   </div>
                   <div className="text-[11px] text-stone-600 leading-relaxed">
-                    نقل الخطط والاختبارات والواجبات والتحديات إلى «المؤرشفة» وقفل سجلات التسميع والحضور لهذا الشهر دون حذف أي درجة أو ملف إنجاز.
+                    نقل الخطط والاختبارات والواجبات والتحديات إلى «المؤرشفة» وقفل سجلات التسميع والحضور لهذه الفترة دون حذف أي درجة أو ملف إنجاز.
                   </div>
                 </div>
               </label>

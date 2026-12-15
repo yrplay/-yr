@@ -205,7 +205,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Filter students and circles based on selected track
   const displayedStudents = selectedTrackId
-    ? students.filter(s => s.trackId === selectedTrackId)
+    ? students.filter(s => {
+        const circleTrackId = circles.find(c => c.id === s.circleId)?.trackId;
+        return (s.trackId || circleTrackId) === selectedTrackId;
+      })
     : students;
 
   const displayedCircles = selectedTrackId

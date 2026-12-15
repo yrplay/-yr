@@ -5,11 +5,12 @@ import {
   AlertCircle, Shield, Award, Check, RotateCcw, Trash2,
   Scale, SlidersHorizontal, AlertTriangle
 } from 'lucide-react';
-import { GradingItemConfig, TrackGradingConfig } from '../types';
+import { GradingItemConfig, isMishkatTrack, TrackGradingConfig } from '../types';
 
 export const GradingSystemView: React.FC = () => {
   const {
-    gradingConfigs, tracks, updateGradingConfig, currentUser, showToast
+    gradingConfigs, tracks, updateGradingConfig, currentUser, showToast,
+    selectedTrackId: globalSelectedTrackId
   } = useApp();
 
   const getTrackConfig = (trackId: string): TrackGradingConfig => {
@@ -52,11 +53,39 @@ export const GradingSystemView: React.FC = () => {
     };
   };
 
-  const [selectedTrackId, setSelectedTrackId] = useState<string>(tracks[0]?.id || 't-1');
-  const [configState, setConfigState] = useState<TrackGradingConfig>(() => getTrackConfig(tracks[0]?.id || 't-1'));
+  const globalTrackObj =
+    globalSelectedTrackId && globalSelectedTrackId !== 'all'
+      ? tracks.find(t => t.id === globalSelectedTrackId) || null
+      : null;
+  const isMishkatMode = isMishkatTrack(globalTrackObj);
+  const visibleTracks = isMishkatMode && globalTrackObj
+    ? tracks.filter(t => t.id === globalTrackObj.id || isMishkatTrack(t))
+    : tracks;
+
+  const [selectedTrackId, setSelectedTrackId] = useState<string>(
+    (globalSelectedTrackId && globalSelectedTrackId !== 'all' ? globalSelectedTrackId : '') ||
+      visibleTracks[0]?.id ||
+      't-1'
+  );
+  const [configState, setConfigState] = useState<TrackGradingConfig>(() =>
+    getTrackConfig(
+      (globalSelectedTrackId && globalSelectedTrackId !== 'all' ? globalSelectedTrackId : '') ||
+        visibleTracks[0]?.id ||
+        't-1'
+    )
+  );
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const currentTrackIdRef = React.useRef(selectedTrackId);
+
+  React.useEffect(() => {
+    if (globalSelectedTrackId && globalSelectedTrackId !== 'all' && globalSelectedTrackId !== selectedTrackId) {
+      setSelectedTrackId(globalSelectedTrackId);
+      currentTrackIdRef.current = globalSelectedTrackId;
+      setIsDirty(false);
+      setConfigState(getTrackConfig(globalSelectedTrackId));
+    }
+  }, [globalSelectedTrackId]);
 
   // Sync state cleanly without clobbering in-progress user changes
   React.useEffect(() => {
@@ -283,7 +312,7 @@ export const GradingSystemView: React.FC = () => {
 
       {/* Track Selection Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {tracks.map(t => (
+        {visibleTracks.map(t => (
           <button
             key={t.id}
             type="button"

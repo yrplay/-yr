@@ -89,12 +89,14 @@ const downscaleSealImageForStorage = (dataUrl: string, maxDim = 480): Promise<st
 
 interface StudentPortfolioViewProps {
   initialStudentId?: string;
+  initialCycleLabel?: string;
   onSelectStudent?: (studentId: string) => void;
   onNavigateToSection?: (section: string) => void;
 }
 
 export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   initialStudentId,
+  initialCycleLabel,
   onNavigateToSection
 }) => {
   const {
@@ -168,9 +170,12 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     [activeCurrentCycleLabel, tracks, activeHijriYear, archiveScopeCollections]
   );
 
-  const [selectedPortfolioScope, setSelectedPortfolioScope] = useState<string>(() =>
-    isInitialStudentArchived ? resolveScopeForTargetStudent(initialTargetStudent) : 'active_current'
-  );
+  const [selectedPortfolioScope, setSelectedPortfolioScope] = useState<string>(() => {
+    if (initialCycleLabel && initialCycleLabel.trim() && initialCycleLabel.trim() !== activeCurrentCycleLabel.trim()) {
+      return `cycle:${initialCycleLabel.trim()}`;
+    }
+    return isInitialStudentArchived ? resolveScopeForTargetStudent(initialTargetStudent) : 'active_current';
+  });
   const [studentFilterMode, setStudentFilterMode] = useState<'all' | 'active' | 'archived'>(
     isInitialStudentArchived ? 'archived' : 'all'
   );
@@ -180,31 +185,43 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       const target = students.find(s => s.id === initialStudentId);
       if (target) {
         const archived = isStudentEffectivelyArchived(target, circles, tracks);
-        setSelectedPortfolioScope(archived ? resolveScopeForTargetStudent(target) : 'active_current');
+        if (initialCycleLabel && initialCycleLabel.trim() && initialCycleLabel.trim() !== activeCurrentCycleLabel.trim()) {
+          setSelectedPortfolioScope(`cycle:${initialCycleLabel.trim()}`);
+        } else {
+          setSelectedPortfolioScope(archived ? resolveScopeForTargetStudent(target) : 'active_current');
+        }
         setStudentFilterMode(archived ? 'archived' : 'all');
         setSelectedStudentId(target.id);
       }
     }
-  }, [initialStudentId, students, circles, tracks, resolveScopeForTargetStudent]);
+  }, [initialStudentId, initialCycleLabel, activeCurrentCycleLabel, students, circles, tracks, resolveScopeForTargetStudent]);
 
   const trackScopedStudents = React.useMemo(() => {
-    return deduplicateStudentsByName(
-      students.filter(s => {
-        if (!selectedTrackId || selectedTrackId === 'all') return true;
-        const circle = circles.find(c => c.id === s.circleId);
-        const stTrackId = s.trackId || circle?.trackId;
-        return stTrackId === selectedTrackId;
-      })
-    );
-  }, [students, circles, selectedTrackId]);
+    const filtered = students.filter(s => {
+      if (!selectedTrackId || selectedTrackId === 'all') return true;
+      const circle = circles.find(c => c.id === s.circleId);
+      const stTrackId = s.trackId || circle?.trackId;
+      return stTrackId === selectedTrackId;
+    });
+    const deduped = deduplicateStudentsByName(filtered);
+    if (initialStudentId && !deduped.some(s => s.id === initialStudentId)) {
+      const exactTarget = filtered.find(s => s.id === initialStudentId) || students.find(s => s.id === initialStudentId);
+      if (exactTarget) {
+        return [exactTarget, ...deduped];
+      }
+    }
+    return deduped;
+  }, [students, circles, selectedTrackId, initialStudentId]);
 
-  const historicalCycleOptions = React.useMemo(
-    () =>
-      collectHistoricalHijriCycles(trackScopedStudents, archiveScopeCollections, selectedTrackId).filter(
-        label => label !== activeCurrentCycleLabel
-      ),
-    [trackScopedStudents, archiveScopeCollections, selectedTrackId, activeCurrentCycleLabel]
-  );
+  const historicalCycleOptions = React.useMemo(() => {
+    const base = collectHistoricalHijriCycles(trackScopedStudents, archiveScopeCollections, selectedTrackId).filter(
+      label => label !== activeCurrentCycleLabel
+    );
+    if (initialCycleLabel && initialCycleLabel.trim() && initialCycleLabel.trim() !== activeCurrentCycleLabel.trim() && !base.includes(initialCycleLabel.trim())) {
+      return [initialCycleLabel.trim(), ...base];
+    }
+    return base;
+  }, [trackScopedStudents, archiveScopeCollections, selectedTrackId, activeCurrentCycleLabel, initialCycleLabel]);
 
   const trackScopedPlans = React.useMemo(() => {
     if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
@@ -251,15 +268,23 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const archivedStudentsCount = monthScopedArchivedList.length;
 
   const availableStudents = React.useMemo(() => {
+    let base: typeof trackScopedStudents;
     if (studentFilterMode === 'archived') {
-      return monthScopedArchivedList;
+      base = monthScopedArchivedList;
+    } else if (studentFilterMode === 'active') {
+      base = activeList;
+    } else {
+      // في العرض المدمج: الطالبات النشطات + المؤرشفات اللاتي ينتمين للشهر الهجري / الدورة المحددة فقط
+      base = [...activeList, ...monthScopedArchivedList];
     }
-    if (studentFilterMode === 'active') {
-      return activeList;
+    if (initialStudentId && !base.some(s => s.id === initialStudentId)) {
+      const exactTarget = trackScopedStudents.find(s => s.id === initialStudentId);
+      if (exactTarget) {
+        return [exactTarget, ...base];
+      }
     }
-    // في العرض المدمج: الطالبات النشطات + المؤرشفات اللاتي ينتمين للشهر الهجري / الدورة المحددة فقط
-    return [...activeList, ...monthScopedArchivedList];
-  }, [activeList, monthScopedArchivedList, studentFilterMode]);
+    return base;
+  }, [activeList, monthScopedArchivedList, studentFilterMode, initialStudentId, trackScopedStudents]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || availableStudents[0]?.id || students[0]?.id || ''

@@ -4,15 +4,22 @@ import {
   LayoutDashboard, Layers, Users, Calendar, CheckSquare,
   BookOpenCheck, Sparkles, Trophy, FileText, Sliders,
   UserCheck, BarChart3, UserCog, Settings, X, History,
-  CreditCard, ClipboardList
+  CreditCard, ClipboardList, Award
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
-import { hasFullAccess, isSaqaaTrack } from '../types';
+import {
+  hasFullAccess,
+  isMishkatTrack,
+  isSaqaaTrack,
+  isMishkatBatchArchivedStudent,
+  deduplicateStudentsByName
+} from '../types';
 import { computeUnreadStaffChatCount, markStaffChatSeenNow } from '../utils/staffNotifications';
 
 export type ViewType =
   | 'dashboard'
   | 'tracks_circles'
+  | 'batches'
   | 'track_detail'
   | 'students'
   | 'subscriptions'
@@ -56,6 +63,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? tracks.find(t => t.id === selectedTrackId) || null
       : null;
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+
+  const mishkatArchivedBatchIds = new Set(
+    (settings?.mishkatBatches || [])
+      .filter(b => b.status === 'archived')
+      .map(b => b.id)
+  );
+  const mishkatCircleIds = new Set(
+    isMishkatMode && selectedTrackObj
+      ? circles
+          .filter(c => c.trackId === selectedTrackObj.id && !c.isArchived && !(c.batchId && mishkatArchivedBatchIds.has(c.batchId)))
+          .map(c => c.id)
+      : []
+  );
+  const tracksCirclesBadge = isMishkatMode && selectedTrackObj
+    ? circles.filter(c => !c.isArchived && !(c.batchId && mishkatArchivedBatchIds.has(c.batchId)) && c.trackId === selectedTrackObj.id).length
+    : circles.length;
+  const studentsBadge = isMishkatMode && selectedTrackObj
+    ? deduplicateStudentsByName(
+        students.filter(
+          s =>
+            !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches) &&
+            (s.trackId === selectedTrackObj.id || (s.circleId && mishkatCircleIds.has(s.circleId)))
+        )
+      ).length
+    : students.length;
+  const mishkatBatchesCount = Array.isArray(settings?.mishkatBatches) ? settings.mishkatBatches.length : 0;
 
   const computedUnreadCount =
     currentView === 'staff-attendance'
@@ -66,10 +100,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const rawMenuItems: { id: ViewType; label: string; icon: any; badge?: string | number; accent?: string; adminOnly?: boolean }[] = [
     { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-    { id: 'tracks_circles', label: 'المسارات والحلقات', icon: Layers, badge: circles.length },
-    { id: 'subscriptions', label: 'الاشتراكات والمالية', icon: CreditCard, adminOnly: true },
-    { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: students.length },
-    { id: 'monthly_plans', label: 'الخطط الشهرية والمقرر', icon: Calendar },
+    {
+      id: 'tracks_circles',
+      label: isMishkatMode ? 'الحلقات' : 'المسارات والحلقات',
+      icon: Layers,
+      badge: tracksCirclesBadge
+    },
+    ...(isMishkatMode
+      ? [
+          {
+            id: 'batches' as ViewType,
+            label: 'الدفعات',
+            icon: Award,
+            badge: mishkatBatchesCount > 0 ? mishkatBatchesCount : undefined
+          }
+        ]
+      : []),
+    {
+      id: 'subscriptions',
+      label: isMishkatMode ? 'الاشتراكات' : 'الاشتراكات والمالية',
+      icon: CreditCard,
+      adminOnly: true
+    },
+    { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
+    {
+      id: 'monthly_plans',
+      label: isMishkatMode ? 'خطط الطالبات' : 'الخطط الشهرية والمقرر',
+      icon: Calendar
+    },
     {
       id: 'attendance',
       label: isSaqaaMode ? 'الحضور والتحضير المبكر (البطاقة اليومية)' : 'الحضور والتحضير المبكر',
@@ -101,6 +159,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const canAccessStaffProfiles = hasAdminAccess || !!currentUser?.permissions?.canAccessStaff || !!currentUser?.permissions?.canManageUsers;
   const menuItems = rawMenuItems.filter(item => {
     if (isSaqaaMode && item.id === 'atqini') return false;
+    if (item.id === 'batches' && !isMishkatMode) return false;
     if (item.id === 'subscriptions') return canAccessFinances;
     if (item.id === 'staff') return canAccessStaffProfiles;
     if (item.adminOnly) return hasAdminAccess;
