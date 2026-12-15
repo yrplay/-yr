@@ -87,14 +87,16 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const [copyTargetCircleId, setCopyTargetCircleId] = useState<string>('');
 
   const handleOpenCopyModal = (student: any) => {
-    const activeTracks = tracks.filter(t => !t.isArchived);
+    const activeTracks = (globalSelectedTrackId && globalSelectedTrackId !== 'all')
+      ? tracks.filter(t => !t.isArchived && t.id === globalSelectedTrackId)
+      : tracks.filter(t => !t.isArchived);
     const currentCircle = circles.find(c => c.id === student.circleId);
-    const sourceTrackId = student.trackId || currentCircle?.trackId || '';
+    const sourceTrackId = currentCircle?.trackId || student.trackId || '';
     const otherTracks = activeTracks.filter(t => t.id !== sourceTrackId);
     const defaultTrack = otherTracks[0] || activeTracks[0];
     const defaultTrackId = defaultTrack?.id || '';
     const trackCircles = circles.filter(c => !c.isArchived && (!defaultTrackId || c.trackId === defaultTrackId));
-    const defaultCircleId = trackCircles[0]?.id || circles.find(c => !c.isArchived)?.id || '';
+    const defaultCircleId = trackCircles[0]?.id || '';
 
     setStudentToCopy(student);
     setCopyTargetTrackId(defaultTrackId);
@@ -238,31 +240,21 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const activeTracks = tracks.filter(t => !t.isArchived);
   const archivedTracks = tracks.filter(t => t.isArchived);
 
-  const isSaqaaGlobalFilter = Boolean(
-    globalSelectedTrackId &&
-      globalSelectedTrackId !== 'all' &&
-      isSaqaaTrack(tracks.find(t => t.id === globalSelectedTrackId))
-  );
-  const isMishkatGlobalFilter = Boolean(
-    globalSelectedTrackId &&
-      globalSelectedTrackId !== 'all' &&
-      isMishkatTrack(tracks.find(t => t.id === globalSelectedTrackId))
-  );
-  const displayedActiveTracks = isSaqaaGlobalFilter
-    ? activeTracks.filter(t => t.id === globalSelectedTrackId || isSaqaaTrack(t))
-    : isMishkatGlobalFilter
-    ? activeTracks.filter(t => t.id === globalSelectedTrackId || isMishkatTrack(t))
+  const hasGlobalTrackFilter = Boolean(globalSelectedTrackId && globalSelectedTrackId !== 'all');
+  const globalFilterTrackObj = hasGlobalTrackFilter
+    ? tracks.find(t => t.id === globalSelectedTrackId) || null
+    : null;
+  const isMishkatGlobalFilter = isMishkatTrack(globalFilterTrackObj);
+  const displayedActiveTracks = hasGlobalTrackFilter
+    ? activeTracks.filter(t => t.id === globalSelectedTrackId)
     : activeTracks;
-  const displayedArchivedTracks = isMishkatGlobalFilter
-    ? archivedTracks.filter(t => t.id === globalSelectedTrackId || isMishkatTrack(t))
+  const displayedArchivedTracks = hasGlobalTrackFilter
+    ? archivedTracks.filter(t => t.id === globalSelectedTrackId)
     : archivedTracks;
 
-  const currentTrack =
-    displayedActiveTracks.find(t => t.id === selectedTrackId) ||
-    displayedActiveTracks[0] ||
-    tracks.find(t => t.id === selectedTrackId) ||
-    activeTracks[0] ||
-    tracks[0];
+  const currentTrack = hasGlobalTrackFilter
+    ? (displayedActiveTracks.find(t => t.id === selectedTrackId) || displayedActiveTracks[0] || displayedArchivedTracks[0])
+    : (displayedActiveTracks.find(t => t.id === selectedTrackId) || displayedActiveTracks[0] || tracks.find(t => t.id === selectedTrackId) || tracks[0]);
   const isCurrentSaqaa = isSaqaaTrack(currentTrack);
 
   const getTrackCohorts = (trackObj?: Track | null): TrackCohortItem[] => {
@@ -354,7 +346,9 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const archivedTrackCircles = circles.filter(isCircleArchivedInCurrentTrack);
   const trackStudents = deduplicateStudentsByName(
     students.filter(s => {
-      if (s.trackId !== currentTrack?.id) return false;
+      const sCircle = s.circleId ? circles.find(c => c.id === s.circleId) : undefined;
+      const effectiveTrackId = sCircle?.trackId || s.trackId;
+      if (effectiveTrackId !== currentTrack?.id) return false;
       if (isMishkatTrack(currentTrack)) {
         return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
       }
@@ -669,7 +663,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   };
 
   const handleOpenCircleModal = (circle?: Circle) => {
-    const defaultTrackId = currentTrack?.id || activeTracks[0]?.id || tracks[0]?.id || '';
+    const defaultTrackId = currentTrack?.id || (hasGlobalTrackFilter ? (globalSelectedTrackId || '') : (activeTracks[0]?.id || tracks[0]?.id || ''));
     const defaultTrackObj = tracks.find(t => t.id === defaultTrackId);
     const defaultCohorts = getTrackCohorts(defaultTrackObj);
     const defaultCohortId = selectedCohortId || defaultCohorts[0]?.id || '';
@@ -719,7 +713,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     const teacher = users.find(u => u.id === circleForm.teacherId);
     const supervisor = users.find(u => u.id === circleForm.supervisorId);
 
-    const trackId = circleForm.trackId || currentTrack?.id || activeTracks[0]?.id || tracks[0]?.id || 't-1';
+    const trackId = circleForm.trackId || currentTrack?.id || (hasGlobalTrackFilter ? (globalSelectedTrackId || '') : (activeTracks[0]?.id || tracks[0]?.id || 't-1'));
     const targetTrackObj = tracks.find(t => t.id === trackId);
     const targetCohorts = getTrackCohorts(targetTrackObj);
     const matchedCohort = targetCohorts.find(c => c.id === circleForm.cohortId);
@@ -1058,8 +1052,8 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         </div>
       </div>
 
-      {/* Track Selection Tabs (hidden in strict Mishkat single-track mode) */}
-      {!isMishkatGlobalFilter && (
+      {/* Track Selection Tabs (hidden when a specific track is selected in the top bar) */}
+      {!hasGlobalTrackFilter && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {displayedActiveTracks.map((track) => (
             <button

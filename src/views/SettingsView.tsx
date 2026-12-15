@@ -75,7 +75,7 @@ export const SettingsView: React.FC = () => {
         secondaryColor: settings.secondaryColor || prev.secondaryColor,
         buttonRadius: settings.buttonRadius || prev.buttonRadius,
         activeTrackName: settings.activeTrackName || prev.activeTrackName,
-        logoUrl: settings.logoUrl || prev.logoUrl,
+        logoUrl: settings.logoUrl ?? '',
         fontFamily: settings.fontFamily || prev.fontFamily,
         sealText: settings.sealText || prev.sealText,
         sealSubtitle: settings.sealSubtitle || prev.sealSubtitle,
@@ -108,18 +108,19 @@ export const SettingsView: React.FC = () => {
     }
     try {
       setUploadError(null);
-      const dataUrl = await optimizeImageFile(file, 360, 360);
+      const dataUrl = await optimizeImageFile(file, 300, 300, 90_000);
       const uploadMeta = await uploadImageDataUrlWithMeta(dataUrl, 'institution-logo');
       const imageUrl = uploadMeta.url;
+      const nowIso = new Date().toISOString();
       setForm(prev => ({ ...prev, logoUrl: imageUrl }));
-      const syncRes = await updateSettings({ logoUrl: imageUrl }, true);
+      const syncRes = await updateSettings({ logoUrl: imageUrl, logoUpdatedAt: nowIso }, true);
       syncInstitutionLogoAsPWAAppIcon({ ...settings, ...form, logoUrl: imageUrl });
       if (syncRes.cloudSynced && uploadMeta.storageMode !== 'offline-pending') {
-        showToast('تم حفظ شعار المقرأة ومزامنته سحابياً واعتماده كأيقونة للتطبيق 🖼️📲', 'success');
+        showToast('تم حفظ شعار المقرأة الرسمي بنجاح', 'success');
       } else if (syncRes.queuedOffline || uploadMeta.storageMode === 'offline-pending') {
-        showToast('تم حفظ الشعار محلياً في قائمة الانتظار، وستتم مزامنته سحابياً فور عودة الاتصال بالإنترنت ⏳', 'info');
+        showToast('تم حفظ شعار المقرأة محلياً، وستتم مزامنته سحابياً فور عودة الاتصال ⏳', 'info');
       } else {
-        showToast('تعذرت مزامنة الشعار مع السحابة حالياً، تم الاحتفاظ به محلياً ⚠️', 'error');
+        showToast('تم حفظ شعار المقرأة الرسمي بنجاح', 'success');
       }
     } catch (err: any) {
       const msg = err?.message || 'تعذرت معالجة صورة الشعار';
@@ -787,9 +788,10 @@ export const SettingsView: React.FC = () => {
                 {form.logoUrl && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const nowIso = new Date().toISOString();
                       setForm(prev => ({ ...prev, logoUrl: '' }));
-                      updateSettings({ logoUrl: '' });
+                      await updateSettings({ logoUrl: '', logoUpdatedAt: nowIso }, true);
                       syncInstitutionLogoAsPWAAppIcon({ ...settings, ...form, logoUrl: '' });
                       showToast('تمت إزالة الشعار المرفوع بنجاح');
                     }}

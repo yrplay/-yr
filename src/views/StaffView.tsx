@@ -13,7 +13,12 @@ import {
   UserPermissions,
   defaultPermissionsByRole,
   hasFullAccess,
-  isTechnicalDeveloper
+  isTechnicalDeveloper,
+  isMishkatTrack,
+  isSaqaaTrack,
+  isMishkatBatchArchivedStudent,
+  isStudentEffectivelyArchived,
+  deduplicateStudentsByName
 } from '../types';
 import { IslamicIconPicker, renderUserAvatarBadge } from '../components/IslamicIconLibrary';
 import {
@@ -23,6 +28,13 @@ import {
   getDefaultTasksForUser
 } from '../utils/staffHelpers';
 import { optimizeImageFile } from '../utils/imageOptimizer';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedCircles,
+  getTrackScopedStudents,
+  getTrackScopedStaff,
+  getStaffCirclesInTrack
+} from '../services/trackScope';
 
 const PERMISSION_ITEMS: {
   key: keyof UserPermissions;
@@ -124,11 +136,17 @@ const PERMISSION_ITEMS: {
   }
 ];
 
-export const StaffView: React.FC = () => {
+interface StaffViewProps {
+  sectionFilter?: 'all' | 'teachers' | 'supervisors';
+}
+
+export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) => {
   const {
     users,
     circles,
+    students,
     tracks,
+    selectedTrackId,
     currentUser,
     createUser,
     updateUser,
@@ -137,6 +155,35 @@ export const StaffView: React.FC = () => {
     updateSettings,
     showToast
   } = useApp();
+
+  const selectedTrackObj = React.useMemo(
+    () =>
+      selectedTrackId && selectedTrackId !== 'all'
+        ? tracks.find(t => t.id === selectedTrackId) || null
+        : null,
+    [selectedTrackId, tracks]
+  );
+
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const mishkatTrack = React.useMemo(
+    () =>
+      isMishkatTrack(selectedTrackObj)
+        ? selectedTrackObj
+        : tracks.find(t => isMishkatTrack(t)) || null,
+    [selectedTrackObj, tracks]
+  );
+  const effectiveMishkatMode =
+    isMishkatMode || sectionFilter === 'teachers' || sectionFilter === 'supervisors';
+
+  const mishkatArchivedBatchIds = React.useMemo(
+    () =>
+      new Set(
+        (settings?.mishkatBatches || [])
+          .filter(b => b.status === 'archived')
+          .map(b => b.id)
+      ),
+    [settings?.mishkatBatches]
+  );
 
   const activeCirclesOnly = React.useMemo(
     () =>
@@ -151,12 +198,75 @@ export const StaffView: React.FC = () => {
     [circles, tracks]
   );
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const effectiveTrackId =
+    activeTrackId ||
+    ((sectionFilter === 'teachers' || sectionFilter === 'supervisors') && mishkatTrack
+      ? mishkatTrack.id
+      : null);
+
+  const scopedCircles = React.useMemo(
+    () => getTrackScopedCircles({ circles, tracks, activeTrackId: effectiveTrackId, settings }),
+    [circles, tracks, effectiveTrackId, settings]
+  );
+
+  const scopedCircleIdSet = React.useMemo(
+    () => new Set(scopedCircles.map(c => c.id)),
+    [scopedCircles]
+  );
+
+  const activeScopedStudents = React.useMemo(
+    () =>
+      getTrackScopedStudents({
+        students,
+        circles,
+        tracks,
+        activeTrackId: effectiveTrackId,
+        settings
+      }),
+    [students, circles, tracks, effectiveTrackId, settings]
+  );
+
+  const getAssignedCirclesForUser = React.useCallback(
+    (user: User) => getStaffCirclesInTrack(user, scopedCircles),
+    [scopedCircles]
+  );
+
+  const displayedUsers = React.useMemo(() => {
+    if (!effectiveTrackId && sectionFilter === 'all') {
+      return users;
+    }
+
+    const scopedStaff = getTrackScopedStaff({
+      users,
+      scopedCircles,
+      allCircles: circles,
+      activeTrackId: effectiveTrackId,
+      includeFullAccessAdmins: sectionFilter === 'all'
+    });
+
+    if (sectionFilter === 'teachers') {
+      return scopedStaff.filter(u => u.role === 'teacher');
+    }
+    if (sectionFilter === 'supervisors') {
+      return scopedStaff.filter(u => u.role === 'supervisor');
+    }
+    return scopedStaff;
+  }, [
+    effectiveTrackId,
+    sectionFilter,
+    users,
+    circles,
+    scopedCircles
+  ]);
+
   // Default to the original table view ('table')
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
 
   // Add / Edit Staff Modal State
   const [staffModalOpen, setStaffModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<User | null>(null);
+  const [preservedExternalCircleIds, setPreservedExternalCircleIds] = useState<string[]>([]);
   const [teacherToDelete, setTeacherToDelete] = useState<User | null>(null);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
   const [saveFeedbackBanner, setSaveFeedbackBanner] = useState<{
@@ -407,6 +517,15 @@ export const StaffView: React.FC = () => {
       }
 
       setEditingStaff(user);
+      const visibleScopedCircleIds = (user.circleIds || []).filter(id =>
+        scopedCircleIdSet.has(id)
+      );
+      const externalCircleIds = effectiveTrackId
+        ? (user.circleIds || []).filter(
+            id => !scopedCircleIdSet.has(id) && circles.some(c => c.id === id)
+          )
+        : [];
+      setPreservedExternalCircleIds(externalCircleIds);
       setStaffForm({
         name: user.name,
         role: user.role,
@@ -416,16 +535,18 @@ export const StaffView: React.FC = () => {
         avatarIcon: user.avatarIcon || 'mushaf',
         avatarColor: user.avatarColor || '#ad4e00',
         signatureUrl: user.signatureUrl || '',
-        circleIds: (user.circleIds || []).filter(id => activeCirclesOnly.some(c => c.id === id)),
+        circleIds: visibleScopedCircleIds,
         passcode: user.passcode || ''
       });
     } else {
       setEditingStaff(null);
+      setPreservedExternalCircleIds([]);
       const autoGeneratedPin = Math.floor(1000 + Math.random() * 9000).toString();
+      const defaultNewRole: UserRole = sectionFilter === 'supervisors' ? 'supervisor' : 'teacher';
       setStaffForm({
         name: '',
-        role: 'teacher',
-        title: 'معلمة حلقة قرآنية',
+        role: defaultNewRole,
+        title: defaultNewRole === 'supervisor' ? 'مشرفة حلقات' : 'معلمة حلقة قرآنية',
         email: '',
         phone: '05',
         avatarIcon: 'mushaf',
@@ -491,6 +612,9 @@ export const StaffView: React.FC = () => {
     const cleanCircleIds = Array.isArray(staffForm.circleIds)
       ? staffForm.circleIds.filter(Boolean).map(String)
       : [];
+    const mergedCircleIds = effectiveTrackId
+      ? Array.from(new Set([...preservedExternalCircleIds, ...cleanCircleIds]))
+      : cleanCircleIds;
     const cleanAvatarIcon = (staffForm.avatarIcon || '').trim() || 'mushaf';
     const cleanAvatarColor = (staffForm.avatarColor || '').trim() || '#ad4e00';
     const cleanSignatureUrl = typeof staffForm.signatureUrl === 'string' ? staffForm.signatureUrl : '';
@@ -517,8 +641,8 @@ export const StaffView: React.FC = () => {
           phone: cleanPhone,
           passcode: cleanPasscode,
           pin: cleanPasscode,
-          circleIds: cleanCircleIds,
-          assignedCircles: cleanCircleIds,
+          circleIds: mergedCircleIds,
+          assignedCircles: mergedCircleIds,
           icon: cleanAvatarIcon,
           avatarIcon: cleanAvatarIcon,
           avatarColor: cleanAvatarColor,
@@ -543,7 +667,7 @@ export const StaffView: React.FC = () => {
         showToast(successMsg, 'success', 6000);
       } else {
         const newStaffId = `u-${Date.now()}`;
-        const createPayload: Partial<User> = {
+        const createPayload: Partial<User> & { trackId?: string } = {
           id: newStaffId,
           name: cleanName,
           role: cleanRole,
@@ -552,8 +676,8 @@ export const StaffView: React.FC = () => {
           phone: cleanPhone,
           passcode: cleanPasscode,
           pin: cleanPasscode,
-          circleIds: cleanCircleIds,
-          assignedCircles: cleanCircleIds,
+          circleIds: mergedCircleIds,
+          assignedCircles: mergedCircleIds,
           icon: cleanAvatarIcon,
           avatarIcon: cleanAvatarIcon,
           avatarColor: cleanAvatarColor,
@@ -563,7 +687,8 @@ export const StaffView: React.FC = () => {
           workingHours: getDefaultWorkingHoursForRole(cleanRole) || '',
           monthlySalary: getDefaultMonthlySalaryForRole(cleanRole) ?? 0,
           tasks: getDefaultTasksForUser({ id: newStaffId, role: cleanRole }) || [],
-          leaderPrivateNotes: ''
+          leaderPrivateNotes: '',
+          ...(effectiveTrackId ? { trackId: effectiveTrackId } : {})
         };
         const created = await Promise.race([
           createUser(createPayload),
@@ -637,10 +762,49 @@ export const StaffView: React.FC = () => {
   };
 
   // Summary counts for the 4 top KPI cards
-  const totalStaffCount = users.length;
-  const teachersCount = users.filter(u => u.role === 'teacher').length;
-  const supervisorsCount = users.filter(u => u.role === 'supervisor').length;
-  const approvedSignaturesCount = users.filter(u => !!u.signatureUrl).length;
+  const totalStaffCount = displayedUsers.length;
+  const teachersCount = displayedUsers.filter(u => u.role === 'teacher').length;
+  const supervisorsCount = displayedUsers.filter(u => u.role === 'supervisor').length;
+  const approvedSignaturesCount = displayedUsers.filter(u => !!u.signatureUrl).length;
+
+  const assignedScopedCircleIdSet = React.useMemo(() => {
+    const ids = new Set<string>();
+    displayedUsers.forEach(u => {
+      getAssignedCirclesForUser(u).forEach(c => ids.add(c.id));
+    });
+    return ids;
+  }, [displayedUsers, getAssignedCirclesForUser]);
+
+  const scopedStudentsInAssignedCirclesCount = React.useMemo(
+    () =>
+      activeScopedStudents.filter(
+        s => !!s.circleId && assignedScopedCircleIdSet.has(s.circleId)
+      ).length,
+    [activeScopedStudents, assignedScopedCircleIdSet]
+  );
+
+  const pageTitle =
+    sectionFilter === 'teachers'
+      ? 'المعلمات'
+      : sectionFilter === 'supervisors'
+      ? 'المشرفات'
+      : effectiveMishkatMode
+      ? 'معلمات ومشرفات مشكاة الغيم'
+      : 'المعلمات والمشرفات';
+
+  const pageBadge = effectiveMishkatMode
+    ? 'مشكاة الغيم للحفظ الحر'
+    : 'إدارة الكادر والصلاحيات';
+
+  const pageSubtitle =
+    sectionFilter === 'teachers'
+      ? 'سجل معلمات الحلقات النشطة في مسار مشكاة الغيم للحفظ الحر، إحصائيات حلقاتهن، الصلاحيات، والرموز السرية'
+      : sectionFilter === 'supervisors'
+      ? 'سجل مشرفات الحلقات النشطة في مسار مشكاة الغيم للحفظ الحر، متابعة حلقاتهن، الصلاحيات، والرموز السرية'
+      : 'إدارة بيانات المعلمات والمشرفات، الرموز السرية للدخول (PIN)، الصلاحيات، إسناد الحلقات، والتواقيع المعتمدة للشهادات';
+
+  const addButtonLabel =
+    sectionFilter === 'supervisors' ? 'إضافة مشرفة جديدة' : 'إضافة معلمة جديدة';
 
   return (
     <div className="space-y-6" dir="rtl">
@@ -648,14 +812,12 @@ export const StaffView: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-[#E8DFD8] shadow-2xs">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-stone-900 font-quran">المعلمات والمشرفات</h2>
+            <h2 className="text-xl font-bold text-stone-900 font-quran">{pageTitle}</h2>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
-              إدارة الكادر والصلاحيات
+              {pageBadge}
             </span>
           </div>
-          <p className="text-xs text-stone-500 mt-1">
-            إدارة بيانات المعلمات والمشرفات، الرموز السرية للدخول (PIN)، الصلاحيات، إسناد الحلقات، والتواقيع المعتمدة للشهادات
-          </p>
+          <p className="text-xs text-stone-500 mt-1">{pageSubtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
@@ -692,7 +854,7 @@ export const StaffView: React.FC = () => {
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white text-xs font-bold transition shadow-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>إضافة معلمة جديدة</span>
+            <span>{addButtonLabel}</span>
           </button>
         </div>
       </div>
@@ -724,63 +886,181 @@ export const StaffView: React.FC = () => {
         </div>
       )}
 
-      {/* 2. Original 4 Summary Cards */}
+      {/* 2. Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
-          <div className="flex items-center justify-between text-stone-500 mb-2">
-            <span className="text-xs font-semibold">إجمالي الكادر المسجل</span>
-            <div className="w-8 h-8 rounded-xl bg-[#FBF1F3] text-[#8E5364] flex items-center justify-center">
-              <Users className="w-4 h-4" />
+        {sectionFilter === 'teachers' ? (
+          <>
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">معلمات مشكاة الغيم</span>
+                <div className="w-8 h-8 rounded-xl bg-[#FBF1F3] text-[#8E5364] flex items-center justify-center">
+                  <UserCheck className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{teachersCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">معلمات الحلقات النشطات فقط</div>
             </div>
-          </div>
-          <div className="text-2xl font-bold text-stone-900">{totalStaffCount}</div>
-          <div className="text-[11px] text-stone-400 mt-1">قائدة، ومشرفات، ومعلمات حلقات</div>
-        </div>
 
-        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
-          <div className="flex items-center justify-between text-stone-500 mb-2">
-            <span className="text-xs font-semibold">معلمات الحلقات</span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-              <UserCheck className="w-4 h-4" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">حلقات مشكاة المسندة</span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{assignedScopedCircleIdSet.size}</div>
+              <div className="text-[11px] text-stone-400 mt-1">من أصل {scopedCircles.length} حلقة نشطة</div>
             </div>
-          </div>
-          <div className="text-2xl font-bold text-stone-900">{teachersCount}</div>
-          <div className="text-[11px] text-stone-400 mt-1">موزعات على المسارات المعتمدة</div>
-        </div>
 
-        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
-          <div className="flex items-center justify-between text-stone-500 mb-2">
-            <span className="text-xs font-semibold">المشرفات المتابعات</span>
-            <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
-              <Shield className="w-4 h-4" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">طالبات المعلمات النشطات</span>
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{scopedStudentsInAssignedCirclesCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">في حلقات مشكاة الغيم فقط</div>
             </div>
-          </div>
-          <div className="text-2xl font-bold text-stone-900">{supervisorsCount}</div>
-          <div className="text-[11px] text-stone-400 mt-1">متابعة التحضير والإنجاز اليومي</div>
-        </div>
 
-        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
-          <div className="flex items-center justify-between text-stone-500 mb-2">
-            <span className="text-xs font-semibold">التواقيع المعتمدة للشهادات</span>
-            <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
-              <FileSignature className="w-4 h-4" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">التواقيع المعتمدة</span>
+                <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
+                  <FileSignature className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{approvedSignaturesCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">تظهر تلقائياً في شهادات الطالبات</div>
             </div>
-          </div>
-          <div className="text-2xl font-bold text-stone-900">{approvedSignaturesCount}</div>
-          <div className="text-[11px] text-stone-400 mt-1">تظهر تلقائياً في شهادات الطالبات</div>
-        </div>
+          </>
+        ) : sectionFilter === 'supervisors' ? (
+          <>
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">مشرفات مشكاة الغيم</span>
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <Shield className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{supervisorsCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">متابعة حلقات مشكاة الغيم فقط</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">الحلقات تحت الإشراف</span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{assignedScopedCircleIdSet.size}</div>
+              <div className="text-[11px] text-stone-400 mt-1">من أصل {scopedCircles.length} حلقة نشطة</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">طالبات الإشراف النشطات</span>
+                <div className="w-8 h-8 rounded-xl bg-[#FBF1F3] text-[#8E5364] flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{scopedStudentsInAssignedCirclesCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">في حلقات مشكاة الغيم فقط</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">التواقيع المعتمدة</span>
+                <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
+                  <FileSignature className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{approvedSignaturesCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">تظهر تلقائياً في شهادات الطالبات</div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">إجمالي الكادر المسجل</span>
+                <div className="w-8 h-8 rounded-xl bg-[#FBF1F3] text-[#8E5364] flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{totalStaffCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">قائدة، ومشرفات، ومعلمات حلقات</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">معلمات الحلقات</span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <UserCheck className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{teachersCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">موزعات على المسارات المعتمدة</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">المشرفات المتابعات</span>
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <Shield className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{supervisorsCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">متابعة التحضير والإنجاز اليومي</div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
+              <div className="flex items-center justify-between text-stone-500 mb-2">
+                <span className="text-xs font-semibold">التواقيع المعتمدة للشهادات</span>
+                <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
+                  <FileSignature className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-2xl font-bold text-stone-900">{approvedSignaturesCount}</div>
+              <div className="text-[11px] text-stone-400 mt-1">تظهر تلقائياً في شهادات الطالبات</div>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* 3. Original Table ("بيانات الكادر التعليمي والإداري") or Cards View */}
-      {viewMode === 'table' ? (
+      {/* 3. Table or Cards View */}
+      {displayedUsers.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-[#E8DFD8] p-10 text-center space-y-3 shadow-2xs">
+          <div className="w-12 h-12 rounded-2xl bg-[#FAF5F2] border border-[#E5D3CA] text-[#9A5643] flex items-center justify-center mx-auto">
+            {sectionFilter === 'supervisors' ? <Shield className="w-6 h-6" /> : <UserCheck className="w-6 h-6" />}
+          </div>
+          <h3 className="text-sm font-bold text-stone-800">
+            {sectionFilter === 'supervisors'
+              ? 'لا توجد مشرفات مسندات لحلقات مشكاة الغيم حالياً'
+              : sectionFilter === 'teachers'
+              ? 'لا توجد معلمات مسندات لحلقات مشكاة الغيم حالياً'
+              : 'لا توجد سجلات مطابقة في هذا القسم'}
+          </h3>
+          <p className="text-xs text-stone-500 max-w-md mx-auto">
+            يمكنكِ إضافة {sectionFilter === 'supervisors' ? 'مشرفة' : 'معلمة'} جديدة وإسناد حلقات مسار مشكاة الغيم إليها مباشرة.
+          </p>
+        </div>
+      ) : viewMode === 'table' ? (
         <div className="bg-white rounded-3xl border border-[#E8DFD8] shadow-2xs overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-stone-100 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Table className="w-4 h-4 text-[#8E5364]" />
-              <h3 className="font-bold text-stone-900 text-sm">بيانات الكادر التعليمي والإداري</h3>
+              <h3 className="font-bold text-stone-900 text-sm">
+                {sectionFilter === 'teachers'
+                  ? 'بيانات معلمات مشكاة الغيم'
+                  : sectionFilter === 'supervisors'
+                  ? 'بيانات مشرفات مشكاة الغيم'
+                  : 'بيانات الكادر التعليمي والإداري'}
+              </h3>
             </div>
             <span className="text-[11px] text-stone-400">
-              إجمالي السجلات: {users.length}
+              إجمالي السجلات: {displayedUsers.length}
             </span>
           </div>
 
@@ -788,17 +1068,25 @@ export const StaffView: React.FC = () => {
             <table className="w-full text-right text-xs border-collapse">
               <thead className="bg-[#FAF7F5] border-b border-stone-200 text-stone-600">
                 <tr>
-                  <th className="py-3.5 px-4 font-bold">المعلمة / المشرفة</th>
+                  <th className="py-3.5 px-4 font-bold">
+                    {sectionFilter === 'teachers'
+                      ? 'المعلمة'
+                      : sectionFilter === 'supervisors'
+                      ? 'المشرفة'
+                      : 'المعلمة / المشرفة'}
+                  </th>
                   <th className="py-3.5 px-4 font-bold">الصفة والدور</th>
                   <th className="py-3.5 px-4 font-bold">البريد الإلكتروني (اسم المستخدم)</th>
                   <th className="py-3.5 px-4 font-bold">الجوال</th>
                   <th className="py-3.5 px-4 font-bold">الرمز السري للدخول (PIN)</th>
-                  <th className="py-3.5 px-4 font-bold">الحلقات المسندة</th>
+                  <th className="py-3.5 px-4 font-bold">
+                    {effectiveMishkatMode ? 'حلقات مشكاة الغيم' : 'الحلقات المسندة'}
+                  </th>
                   <th className="py-3.5 px-4 font-bold text-center">التوقيع</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {users.map(user => {
+                {displayedUsers.map(user => {
                   const isDevAccount =
                     user.role === 'developer' ||
                     user.id === 'u-dev' ||
@@ -806,10 +1094,11 @@ export const StaffView: React.FC = () => {
                   const isCurrentDev = currentUser?.role === 'developer' || isTechnicalDeveloper(currentUser);
                   const isDevProtected = isDevAccount && !isCurrentDev;
 
-                  const assignedCircles =
-                    user.role === 'supervisor'
-                      ? activeCirclesOnly.filter(c => c.supervisorId === user.id || user.circleIds?.includes(c.id))
-                      : activeCirclesOnly.filter(c => c.teacherId === user.id || user.circleIds?.includes(c.id));
+                  const assignedCircles = getAssignedCirclesForUser(user);
+                  const assignedCircleIdSetForUser = new Set(assignedCircles.map(c => c.id));
+                  const userStudentsCount = activeScopedStudents.filter(
+                    s => !!s.circleId && assignedCircleIdSetForUser.has(s.circleId)
+                  ).length;
 
                   const roleInfo = roleLabels[user.role] || roleLabels.teacher;
 
@@ -892,18 +1181,25 @@ export const StaffView: React.FC = () => {
                       <td className="py-3.5 px-4">
                         {hasFullAccess(user) ? (
                           <span className="text-[11px] font-semibold text-stone-500">
-                            جميع الحلقات والمسارات
+                            {effectiveMishkatMode ? 'جميع حلقات مشكاة الغيم' : 'جميع الحلقات والمسارات'}
                           </span>
                         ) : assignedCircles.length > 0 ? (
-                          <div className="flex flex-wrap gap-1">
-                            {assignedCircles.map(c => (
-                              <span
-                                key={c.id}
-                                className="px-2 py-0.5 rounded-lg bg-stone-100 border border-stone-200 text-[10px] font-bold text-stone-700"
-                              >
-                                {(c.name || '').replace(/[🪴🤎]/g, '').trim()}
-                              </span>
-                            ))}
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap gap-1">
+                              {assignedCircles.map(c => (
+                                <span
+                                  key={c.id}
+                                  className="px-2 py-0.5 rounded-lg bg-stone-100 border border-stone-200 text-[10px] font-bold text-stone-700"
+                                >
+                                  {(c.name || '').replace(/[🪴🤎]/g, '').trim()}
+                                </span>
+                              ))}
+                            </div>
+                            {effectiveMishkatMode && (
+                              <div className="text-[10px] font-semibold text-[#8E5364]">
+                                {assignedCircles.length} حلقة • {userStudentsCount} طالبة
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="text-[11px] text-stone-400">غير معين</span>
@@ -968,7 +1264,7 @@ export const StaffView: React.FC = () => {
       ) : (
         /* Cards View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {users.map(user => {
+          {displayedUsers.map(user => {
             const isDevAccount =
               user.role === 'developer' ||
               user.id === 'u-dev' ||
@@ -976,10 +1272,11 @@ export const StaffView: React.FC = () => {
             const isCurrentDev = currentUser?.role === 'developer' || isTechnicalDeveloper(currentUser);
             const isDevProtected = isDevAccount && !isCurrentDev;
 
-            const assignedCircles =
-              user.role === 'supervisor'
-                ? activeCirclesOnly.filter(c => c.supervisorId === user.id || user.circleIds?.includes(c.id))
-                : activeCirclesOnly.filter(c => c.teacherId === user.id || user.circleIds?.includes(c.id));
+            const assignedCircles = getAssignedCirclesForUser(user);
+            const assignedCircleIdSetForUser = new Set(assignedCircles.map(c => c.id));
+            const userStudentsCount = activeScopedStudents.filter(
+              s => !!s.circleId && assignedCircleIdSetForUser.has(s.circleId)
+            ).length;
 
             const roleInfo = roleLabels[user.role] || roleLabels.teacher;
 
@@ -1070,12 +1367,17 @@ export const StaffView: React.FC = () => {
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-stone-700 flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5 text-[#8E5364]" />
-                        <span>الحلقات المسندة:</span>
+                        <span>{effectiveMishkatMode ? 'حلقات مشكاة الغيم:' : 'الحلقات المسندة:'}</span>
                       </span>
+                      {effectiveMishkatMode && !hasFullAccess(user) && assignedCircles.length > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FBF1F3] text-[#8E5364] border border-[#E8D5D8]">
+                          {userStudentsCount} طالبة
+                        </span>
+                      )}
                     </div>
                     {hasFullAccess(user) ? (
                       <div className="px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-semibold text-stone-600">
-                        جميع الحلقات والمسارات
+                        {effectiveMishkatMode ? 'جميع حلقات مشكاة الغيم' : 'جميع الحلقات والمسارات'}
                       </div>
                     ) : assignedCircles.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
@@ -1167,7 +1469,11 @@ export const StaffView: React.FC = () => {
             <div className="flex items-center justify-between border-b border-stone-100 pb-4">
               <div>
                 <h3 className="text-base sm:text-lg font-bold text-stone-900 font-quran">
-                  {editingStaff ? `تعديل بيانات: ${editingStaff.name}` : 'إضافة معلمة جديدة'}
+                  {editingStaff
+                    ? `تعديل بيانات: ${editingStaff.name}`
+                    : sectionFilter === 'supervisors'
+                    ? 'إضافة مشرفة جديدة'
+                    : 'إضافة معلمة جديدة'}
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
                   تخصيص الصفة والمنصب، المسمى الوظيفي، البريد، والرمز السري للدخول (PIN)
@@ -1330,10 +1636,12 @@ export const StaffView: React.FC = () => {
               {staffForm.role !== 'leader' && staffForm.role !== 'owner' && staffForm.role !== 'developer' && (
                 <div className="p-4 rounded-2xl bg-[#FAF8F6] border border-[#EFE8E2] space-y-2.5">
                   <label className="block text-xs font-bold text-stone-800">
-                    الحلقات المسندة ({staffForm.circleIds.length} محددة):
+                    {effectiveMishkatMode
+                      ? `حلقات مشكاة الغيم المسندة (${staffForm.circleIds.length} محددة):`
+                      : `الحلقات المسندة (${staffForm.circleIds.length} محددة):`}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-1">
-                    {activeCirclesOnly.map(circle => {
+                    {scopedCircles.map(circle => {
                       const isSelected = staffForm.circleIds.includes(circle.id);
                       return (
                         <button
@@ -1410,6 +1718,8 @@ export const StaffView: React.FC = () => {
                       ? 'جاري الحفظ في السحابة...'
                       : editingStaff
                       ? 'حفظ التعديلات'
+                      : sectionFilter === 'supervisors'
+                      ? 'إضافة المشرفة ونسخ البيانات'
                       : 'إضافة المعلمة ونسخ البيانات'}
                   </span>
                 </button>

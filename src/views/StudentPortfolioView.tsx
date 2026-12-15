@@ -19,6 +19,13 @@ import {
   isArchivedStudentInMonthOrCycle,
   resolveActiveCycleLabel
 } from '../services/monthScopedArchivedFilter';
+import {
+  normalizeActiveTrackId,
+  studentBelongsToTrack,
+  resolveStudentTrackId,
+  getTrackScopedPlans,
+  examBelongsToTrack
+} from '../services/trackScope';
 
 const CERTIFICATE_DEFAULTS_STORAGE_KEY = 'ghaith_certificate_defaults_v1';
 
@@ -180,10 +187,12 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     isInitialStudentArchived ? 'archived' : 'all'
   );
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
   useEffect(() => {
     if (initialStudentId) {
       const target = students.find(s => s.id === initialStudentId);
-      if (target) {
+      if (target && studentBelongsToTrack(target, circles, activeTrackId)) {
         const archived = isStudentEffectivelyArchived(target, circles, tracks);
         if (initialCycleLabel && initialCycleLabel.trim() && initialCycleLabel.trim() !== activeCurrentCycleLabel.trim()) {
           setSelectedPortfolioScope(`cycle:${initialCycleLabel.trim()}`);
@@ -194,24 +203,19 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         setSelectedStudentId(target.id);
       }
     }
-  }, [initialStudentId, initialCycleLabel, activeCurrentCycleLabel, students, circles, tracks, resolveScopeForTargetStudent]);
+  }, [initialStudentId, initialCycleLabel, activeCurrentCycleLabel, students, circles, tracks, activeTrackId, resolveScopeForTargetStudent]);
 
   const trackScopedStudents = React.useMemo(() => {
-    const filtered = students.filter(s => {
-      if (!selectedTrackId || selectedTrackId === 'all') return true;
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      return stTrackId === selectedTrackId;
-    });
+    const filtered = students.filter(s => studentBelongsToTrack(s, circles, activeTrackId));
     const deduped = deduplicateStudentsByName(filtered);
     if (initialStudentId && !deduped.some(s => s.id === initialStudentId)) {
-      const exactTarget = filtered.find(s => s.id === initialStudentId) || students.find(s => s.id === initialStudentId);
+      const exactTarget = filtered.find(s => s.id === initialStudentId);
       if (exactTarget) {
         return [exactTarget, ...deduped];
       }
     }
     return deduped;
-  }, [students, circles, selectedTrackId, initialStudentId]);
+  }, [students, circles, activeTrackId, initialStudentId]);
 
   const historicalCycleOptions = React.useMemo(() => {
     const base = collectHistoricalHijriCycles(trackScopedStudents, archiveScopeCollections, selectedTrackId).filter(
@@ -223,10 +227,10 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     return base;
   }, [trackScopedStudents, archiveScopeCollections, selectedTrackId, activeCurrentCycleLabel, initialCycleLabel]);
 
-  const trackScopedPlans = React.useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
-    return monthlyPlans.filter(p => !p.trackId || p.trackId === selectedTrackId);
-  }, [monthlyPlans, selectedTrackId]);
+  const trackScopedPlans = React.useMemo(
+    () => getTrackScopedPlans({ plans: monthlyPlans, circles, activeTrackId }),
+    [monthlyPlans, circles, activeTrackId]
+  );
 
   const selectedPortfolioMonthScope = React.useMemo(() => {
     if (selectedPortfolioScope === 'active_current') {
@@ -235,19 +239,21 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     if (selectedPortfolioScope.startsWith('cycle:')) {
       return buildScopeFromCycleFilter(selectedPortfolioScope.slice(6), tracks, activeHijriYear);
     }
-    const plan = monthlyPlans.find(p => p.id === selectedPortfolioScope);
+    const plan = trackScopedPlans.find(p => p.id === selectedPortfolioScope)
+      || (!activeTrackId ? monthlyPlans.find(p => p.id === selectedPortfolioScope) : undefined);
     if (plan) {
       return buildScopeFromMonthlyPlan(plan, tracks, activeHijriYear);
     }
     return buildScopeFromCycleFilter(activeCurrentCycleLabel, tracks, activeHijriYear);
-  }, [selectedPortfolioScope, activeCurrentCycleLabel, tracks, activeHijriYear, monthlyPlans]);
+  }, [selectedPortfolioScope, activeCurrentCycleLabel, tracks, activeHijriYear, trackScopedPlans, activeTrackId, monthlyPlans]);
 
   const activeScopeDisplayLabel = React.useMemo(() => {
     if (selectedPortfolioScope === 'active_current') return activeCurrentCycleLabel;
     if (selectedPortfolioScope.startsWith('cycle:')) return selectedPortfolioScope.slice(6);
-    const plan = monthlyPlans.find(p => p.id === selectedPortfolioScope);
+    const plan = trackScopedPlans.find(p => p.id === selectedPortfolioScope)
+      || (!activeTrackId ? monthlyPlans.find(p => p.id === selectedPortfolioScope) : undefined);
     return plan ? `${plan.title} (${plan.hijriMonth})` : activeCurrentCycleLabel;
-  }, [selectedPortfolioScope, activeCurrentCycleLabel, monthlyPlans]);
+  }, [selectedPortfolioScope, activeCurrentCycleLabel, trackScopedPlans, activeTrackId, monthlyPlans]);
 
   const activeList = React.useMemo(
     () => trackScopedStudents.filter(s => !isStudentEffectivelyArchived(s, circles, tracks)),
@@ -286,19 +292,25 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     return base;
   }, [activeList, monthScopedArchivedList, studentFilterMode, initialStudentId, trackScopedStudents]);
 
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    initialStudentId || availableStudents[0]?.id || students[0]?.id || ''
-  );
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
+    if (initialStudentId && availableStudents.some(s => s.id === initialStudentId)) return initialStudentId;
+    return availableStudents[0]?.id || '';
+  });
 
   useEffect(() => {
-    if (availableStudents.length > 0 && !availableStudents.some(s => s.id === selectedStudentId)) {
+    if (availableStudents.length === 0) {
+      if (selectedStudentId !== '') setSelectedStudentId('');
+      return;
+    }
+    if (!availableStudents.some(s => s.id === selectedStudentId)) {
       setSelectedStudentId(availableStudents[0].id);
     }
   }, [availableStudents, selectedStudentId]);
 
   const student = availableStudents.find(s => s.id === selectedStudentId) || availableStudents[0] || null;
   const circle = circles.find(c => c.id === student?.circleId);
-  const track = tracks.find(t => t.id === student?.trackId) || tracks[0];
+  const studentTrackId = resolveStudentTrackId(student, circles) || activeTrackId || undefined;
+  const track = (studentTrackId ? tracks.find(t => t.id === studentTrackId) : undefined) || tracks[0];
   const score = student ? allStudentScores[student.id] : undefined;
   const isSelectedStudentArchived = student ? isStudentEffectivelyArchived(student, circles, tracks) : false;
   const hasSelectedStudentAbsenceWarning = student
@@ -311,31 +323,35 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       )
     : false;
 
-  // Active student plan with reliable fallback
+  // Active student plan strictly scoped to the student's track
+  const studentTrackPlans = getTrackScopedPlans({
+    plans: monthlyPlans,
+    circles,
+    activeTrackId: studentTrackId || null
+  });
   const activeStudentPlan = studentPlans.find(sp => sp.studentId === student?.id && sp.status === 'active')
     || studentPlans.find(sp => sp.studentId === student?.id)
-    || monthlyPlans.find(mp => mp.trackId === student?.trackId)
-    || monthlyPlans[0];
+    || studentTrackPlans[0]
+    || null;
 
-  const currentPlan = monthlyPlans.find(p => p.id === (activeStudentPlan as any)?.monthlyPlanId) || monthlyPlans[0];
+  const currentPlan = studentTrackPlans.find(p => p.id === (activeStudentPlan as any)?.monthlyPlanId) || studentTrackPlans[0] || null;
 
   // Specific student records
   const studentAtqini = studentAtqiniSubmissions.filter(a => a.studentId === student?.id);
   const studentChallenges = studentChallengeSubmissions.filter(c => c.studentId === student?.id);
   const studentExams = studentExamResults.filter(e => e.studentId === student?.id);
-  const studentTrackId = student?.trackId || circle?.trackId;
   const scopePlan =
     selectedPortfolioScope !== 'active_current' && !selectedPortfolioScope.startsWith('cycle:')
-      ? monthlyPlans.find(p => p.id === selectedPortfolioScope)
+      ? trackScopedPlans.find(p => p.id === selectedPortfolioScope)
       : undefined;
-  const effectiveScopePlan = scopePlan || currentPlan;
+  const effectiveScopePlan = scopePlan || currentPlan || undefined;
 
   const trackExams = studentExams.filter(result => {
     const ex = monthlyExams.find(m => m.id === result.examId);
-    return !ex?.trackId || !studentTrackId || ex.trackId === studentTrackId;
+    return examBelongsToTrack(ex, circles, monthlyPlans, studentTrackId || null);
   });
 
-  const examMatchesPlan = (examId: string, plan?: typeof currentPlan) => {
+  const examMatchesPlan = (examId: string, plan?: typeof currentPlan | null) => {
     if (!plan) return false;
     const ex = monthlyExams.find(m => m.id === examId);
     if (!ex) return false;
@@ -359,9 +375,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       ? planMatchedExams
       : activeTrackExams.length > 0
         ? activeTrackExams
-        : trackExams.length > 0
-          ? trackExams
-          : studentExams;
+        : trackExams;
 
   const isConcreteExamResult = (r: typeof studentExams[number]) =>
     (r.status === 'examined' || (!r.status && typeof r.score === 'number')) &&
@@ -376,11 +390,14 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
     return bTime - aTime;
   })[0];
 
+  const trackScopedExamDefs = monthlyExams.filter(ex =>
+    examBelongsToTrack(ex, circles, monthlyPlans, studentTrackId || null)
+  );
   const studentExamDef =
-    monthlyExams.find(ex => ex.id === studentExam?.examId) ||
-    monthlyExams.find(ex => (!ex.trackId || !studentTrackId || ex.trackId === studentTrackId) && examMatchesPlan(ex.id, effectiveScopePlan)) ||
-    monthlyExams.find(ex => (!ex.trackId || !studentTrackId || ex.trackId === studentTrackId) && !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)) ||
-    monthlyExams[0];
+    trackScopedExamDefs.find(ex => ex.id === studentExam?.examId) ||
+    trackScopedExamDefs.find(ex => examMatchesPlan(ex.id, effectiveScopePlan)) ||
+    trackScopedExamDefs.find(ex => !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)) ||
+    trackScopedExamDefs[0];
   const examMaxScore = studentExamDef?.maxScore || score?.examRawMax || 100;
 
   const effectiveExamStatus: ExamResultStatus | 'unrecorded' = !studentExam
@@ -786,7 +803,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       // 4. Update exam status, score & synced teacher notes accurately
       await saveExamResult({
         studentId: student.id,
-        examId: studentExam?.examId || studentExamDef?.id || monthlyExams[0]?.id || 'exam-1',
+        examId: studentExam?.examId || studentExamDef?.id || trackScopedExamDefs[0]?.id || '',
         status: quickEditForm.examStatus,
         score:
           quickEditForm.examStatus === 'postponed' || quickEditForm.examStatus === 'exempt'

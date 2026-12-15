@@ -17,6 +17,12 @@ import {
   isMishkatTrack
 } from '../types';
 import { summarizeDailyPageProgress } from '../services/recitationProgress';
+import {
+  normalizeActiveTrackId,
+  stripTrackThemeSuffix,
+  studentBelongsToTrack,
+  getTrackScopedPlans
+} from '../services/trackScope';
 
 // قيم العداد التدريجي الموحد (0.25 ربع وجه لكل ضغطة) لجميع الأقسام الثلاثة
 const NEW_MEM_STEPS = Array.from({ length: 41 }, (_, i) => Number((i * 0.25).toFixed(2))); // 0 إلى 10.0 بزيادة 0.25
@@ -164,22 +170,18 @@ export const MonthlyPlansView: React.FC = () => {
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const isMishkatMode = isMishkatTrack(selectedTrackObj);
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
   const availablePlans = useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return monthlyPlans;
-    return monthlyPlans.filter(p => {
-      if (isMishkatMode) {
+    const scoped = getTrackScopedPlans({ plans: monthlyPlans, circles, activeTrackId });
+    if (isMishkatMode) {
+      return scoped.filter(p => {
         const title = (p.title || '').trim();
-        if (title.includes('سقاء الغيم') || title.includes('إتقان')) return false;
-        return p.trackId === selectedTrackId;
-      }
-      if (p.trackId === selectedTrackId) return true;
-      if (!p.trackId && p.circleId) {
-        const circle = circles.find(c => c.id === p.circleId);
-        return circle?.trackId === selectedTrackId;
-      }
-      return false;
-    });
-  }, [monthlyPlans, selectedTrackId, circles, isMishkatMode]);
+        return !title.includes('سقاء الغيم') && !title.includes('إتقان');
+      });
+    }
+    return scoped;
+  }, [monthlyPlans, circles, activeTrackId, isMishkatMode]);
 
   const activePlansList = useMemo(
     () => availablePlans.filter(p => !isPlanHistoricalOrArchived(p, availablePlans)),
@@ -196,7 +198,7 @@ export const MonthlyPlansView: React.FC = () => {
   );
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
-    activePlansList[0]?.id || availablePlans[0]?.id || monthlyPlans[0]?.id || 'mp-1'
+    activePlansList[0]?.id || availablePlans[0]?.id || ''
   );
   const currentPlan = displayedPlans.find(p => p.id === selectedPlanId) || displayedPlans[0] || null;
   const isCurrentPlanHistorical = useMemo(
@@ -213,12 +215,7 @@ export const MonthlyPlansView: React.FC = () => {
   }, [settings?.mishkatBatches]);
 
   const availableStudents = useMemo(() => {
-    const trackScoped = students.filter(s => {
-      if (!selectedTrackId || selectedTrackId === 'all') return true;
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      return stTrackId === selectedTrackId;
-    });
+    const trackScoped = students.filter(s => studentBelongsToTrack(s, circles, activeTrackId));
 
     if (!isCurrentPlanHistorical) {
       // خطة الشهر الحالي النشطة: إخفاء جميع الطالبات المؤرشفات أو التابعات لحلقات/دفعات مؤرشفة ومنع تكرار الاسم المنسوخ
@@ -239,19 +236,27 @@ export const MonthlyPlansView: React.FC = () => {
         studentPlans.some(sp => sp.studentId === s.id && sp.monthlyPlanId === currentPlan?.id)
     );
     return deduplicateStudentsByName(archivedOrInPlan.length > 0 ? archivedOrInPlan : trackScoped);
-  }, [students, circles, tracks, selectedTrackId, isCurrentPlanHistorical, isMishkatMode, settings?.mishkatBatches, studentPlans, currentPlan]);
+  }, [students, circles, tracks, activeTrackId, isCurrentPlanHistorical, isMishkatMode, settings?.mishkatBatches, studentPlans, currentPlan]);
 
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(availableStudents[0]?.id || students[0]?.id || 's-1');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(availableStudents[0]?.id || '');
   const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState(false);
 
   React.useEffect(() => {
-    if (displayedPlans.length > 0 && !displayedPlans.some(p => p.id === selectedPlanId)) {
+    if (displayedPlans.length === 0) {
+      if (selectedPlanId !== '') setSelectedPlanId('');
+      return;
+    }
+    if (!displayedPlans.some(p => p.id === selectedPlanId)) {
       setSelectedPlanId(displayedPlans[0].id);
     }
   }, [displayedPlans, selectedPlanId]);
 
   React.useEffect(() => {
-    if (availableStudents.length > 0 && !availableStudents.some(s => s.id === selectedStudentId)) {
+    if (availableStudents.length === 0) {
+      if (selectedStudentId !== '') setSelectedStudentId('');
+      return;
+    }
+    if (!availableStudents.some(s => s.id === selectedStudentId)) {
       setSelectedStudentId(availableStudents[0].id);
     }
   }, [availableStudents, selectedStudentId]);
@@ -277,7 +282,7 @@ export const MonthlyPlansView: React.FC = () => {
     thursdayChallengeEnabled: boolean;
   }>({
     title: '',
-    trackId: (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1'),
+    trackId: activeTrackId || tracks[0]?.id || 't-1',
     hijriMonth: 'ربيع الآخر - جمادى الأولى',
     hijriYear: '1446',
     startDateHijri: '٣٠ ربيع الآخر',
@@ -718,7 +723,7 @@ export const MonthlyPlansView: React.FC = () => {
         thursdayChallengeEnabled: plan.thursdayChallengeEnabled ?? !isPlanSaqaa
       });
     } else {
-      const targetTrackId = (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1');
+      const targetTrackId = activeTrackId || tracks[0]?.id || 't-1';
       const targetTrack = tracks.find(t => t.id === targetTrackId);
       const isTargetSaqaa = isSaqaaTrack(targetTrack);
       setEditingPlan(null);
@@ -758,14 +763,11 @@ export const MonthlyPlansView: React.FC = () => {
     if (!currentPlan) return;
     const planIdToDelete = currentPlan.id;
     const remainingPlans = availablePlans.filter(p => p.id !== planIdToDelete);
-    const fallbackAllPlans = monthlyPlans.filter(p => p.id !== planIdToDelete);
-    const pool = remainingPlans.length > 0 ? remainingPlans : fallbackAllPlans;
+    const pool = activeTrackId ? remainingPlans : monthlyPlans.filter(p => p.id !== planIdToDelete);
     const nextActivePlan = pool.find(p => !isPlanHistoricalOrArchived(p, pool)) || pool[0];
 
     setDeletePlanConfirmOpen(false);
-    if (nextActivePlan) {
-      setSelectedPlanId(nextActivePlan.id);
-    }
+    setSelectedPlanId(nextActivePlan?.id || '');
     await deleteMonthlyPlan(planIdToDelete);
   };
 
@@ -2105,9 +2107,9 @@ export const MonthlyPlansView: React.FC = () => {
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {(isMishkatMode && selectedTrackObj ? tracks.filter(t => t.id === selectedTrackObj.id) : tracks.filter(t => !t.isArchived)).map(t => (
+                    {(selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => (
                       <option key={t.id} value={t.id}>
-                        {(t.name || '').replace(/[🪴🤎]/g, '').trim()}
+                        {stripTrackThemeSuffix(t.name, t)}
                       </option>
                     ))}
                   </select>

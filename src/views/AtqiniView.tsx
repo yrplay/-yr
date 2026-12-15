@@ -19,6 +19,11 @@ import {
   buildScopeFromHijriDate,
   isArchivedStudentInMonthOrCycle
 } from '../services/monthScopedArchivedFilter';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedAtqini,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 export const AtqiniView: React.FC = () => {
   const {
@@ -34,14 +39,12 @@ export const AtqiniView: React.FC = () => {
   const [assignmentTab, setAssignmentTab] = useState<'active' | 'archived'>('active');
   const [showArchivedStudents, setShowArchivedStudents] = useState(false);
 
-  const trackScopedAssignments = React.useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return atqiniAssignments;
-    return atqiniAssignments.filter(a => {
-      const resolvedTrackId =
-        a.trackId || (a.circleId ? circles.find(c => c.id === a.circleId)?.trackId : undefined);
-      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
-    });
-  }, [atqiniAssignments, selectedTrackId, circles]);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  const trackScopedAssignments = React.useMemo(
+    () => getTrackScopedAtqini({ assignments: atqiniAssignments, circles, activeTrackId }),
+    [atqiniAssignments, activeTrackId, circles]
+  );
 
   const activeAssignments = React.useMemo(
     () => trackScopedAssignments.filter(a => !isAtqiniAssignmentArchived(a)),
@@ -56,8 +59,18 @@ export const AtqiniView: React.FC = () => {
   const availableAssignments = assignmentTab === 'archived' ? archivedAssignments : activeAssignments;
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(
-    activeAssignments[0]?.id || atqiniAssignments[0]?.id || ''
+    activeAssignments[0]?.id || ''
   );
+
+  React.useEffect(() => {
+    if (availableAssignments.length === 0) {
+      if (selectedAssignmentId !== '') setSelectedAssignmentId('');
+      return;
+    }
+    if (!availableAssignments.some(a => a.id === selectedAssignmentId)) {
+      setSelectedAssignmentId(availableAssignments[0].id);
+    }
+  }, [availableAssignments, selectedAssignmentId]);
 
   const currentAssignment =
     availableAssignments.find(a => a.id === selectedAssignmentId) ||
@@ -118,13 +131,8 @@ export const AtqiniView: React.FC = () => {
   );
 
   const trackScopedStudents = React.useMemo(() => {
-    return students.filter(s => {
-      if (!selectedTrackId || selectedTrackId === 'all') return true;
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      return stTrackId === selectedTrackId;
-    });
-  }, [students, circles, selectedTrackId]);
+    return students.filter(s => studentBelongsToTrack(s, circles, activeTrackId));
+  }, [students, circles, activeTrackId]);
 
   const monthScopedArchivedStudents = React.useMemo(
     () =>
@@ -651,10 +659,7 @@ export const AtqiniView: React.FC = () => {
     if (editingAssignment) {
       await updateAtqiniAssignment(editingAssignment.id, assignmentForm);
     } else {
-      const targetTrackId =
-        selectedTrackId && selectedTrackId !== 'all'
-          ? selectedTrackId
-          : currentAssignment?.trackId || tracks[0]?.id || 't-1';
+      const targetTrackId = activeTrackId || currentAssignment?.trackId || tracks[0]?.id || 't-1';
       const created = await createAtqiniAssignment({
         ...assignmentForm,
         trackId: targetTrackId
@@ -679,7 +684,7 @@ export const AtqiniView: React.FC = () => {
         publishedDate: new Date().toISOString().split('T')[0],
         dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
         maxScore: 10,
-        trackId: tracks[0]?.id || 't-1'
+        trackId: activeTrackId || tracks[0]?.id || 't-1'
       });
     }
     showToast('تمت استعادة الواجبات التجويدية النموذجية بنجاح ✨');

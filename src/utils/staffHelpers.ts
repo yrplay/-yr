@@ -8,6 +8,7 @@ import {
   StaffProfileConfig,
   StaffChatMessage,
   PinnedStaffAnnouncement,
+  DashboardHeroConfig,
   hasFullAccess
 } from '../types';
 import { formatHijriDate } from './hijriDate';
@@ -220,6 +221,136 @@ export const writeLocalWelcomeMessages = (map: Record<string, string>): void => 
   try {
     localStorage.setItem(WELCOME_MESSAGES_LOCAL_KEY, JSON.stringify(map));
   } catch {}
+};
+
+export const DASHBOARD_HERO_LOCAL_KEY = 'ghaith_dashboard_hero_v1';
+export const DEFAULT_HERO_SUBTITLE =
+  'لوحة قيادة المقرأة، متابعة الحلقات، التحضير والإنجاز، ورصد التحديات والاختبارات المعتمدة';
+
+export const getDefaultHeroWorkspaceRoleLabel = (
+  user: Pick<User, 'id' | 'role' | 'name' | 'title' | 'email'> | null | undefined
+): string => {
+  if (!user) return 'الإدارة العامة';
+  const roleStr = String(user.role || '').trim().toLowerCase();
+  const email = (user.email || '').trim().toLowerCase();
+  if (roleStr === 'developer' || roleStr === 'tech' || email === 'yr.play.com@gmail.com') {
+    return 'الدعم التقني';
+  }
+  if (
+    roleStr === 'owner' ||
+    roleStr === 'leader' ||
+    roleStr === 'admin' ||
+    isExactOwnerReefa(user) ||
+    isExactFounderOmar(user) ||
+    hasFullAccess(user)
+  ) {
+    return 'الإدارة العامة';
+  }
+  if (roleStr === 'supervisor') {
+    return 'الإشراف';
+  }
+  return 'التعليم والحلقات';
+};
+
+export const getDefaultHeroWorkspaceText = (
+  user: Pick<User, 'id' | 'role' | 'name' | 'title' | 'email'> | null | undefined
+): string => `منصة غيث الغيم الإدارية • مساحة عملك: ${getDefaultHeroWorkspaceRoleLabel(user)}`;
+
+export const getDefaultHeroGreeting = (
+  user: Pick<User, 'name'> | null | undefined
+): string => {
+  const rawName = (user?.name || '').trim();
+  const cleanName = rawName
+    .replace(/^(?:أ\.?\s*|أ\/\s*|أستاذة\s+|أستاذ\s+)/, '')
+    .trim();
+  return cleanName ? `مرحباً أ. ${cleanName}` : 'مرحباً بكِ في منصة غيث الغيم الإدارية';
+};
+
+export const readLocalDashboardHeroConfigs = (): Record<string, DashboardHeroConfig> => {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DASHBOARD_HERO_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+};
+
+export const writeLocalDashboardHeroConfigs = (map: Record<string, DashboardHeroConfig>): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DASHBOARD_HERO_LOCAL_KEY, JSON.stringify(map));
+  } catch {}
+};
+
+export const getHeroBannerAliasKeys = (
+  targetUser: Pick<User, 'id' | 'role' | 'name' | 'title' | 'email'> | null | undefined,
+  extraKey?: string
+): string[] => {
+  if (!targetUser) return extraKey ? [extraKey] : ['u-owner'];
+  const cleanEmail = (targetUser.email || '').trim().toLowerCase();
+  const cleanName = (targetUser.name || '').trim();
+  const keys = [targetUser.id, extraKey, cleanEmail].filter((k): k is string => Boolean(k));
+  if (isExactOwnerReefa(targetUser) || targetUser.role === 'owner') {
+    keys.push('u-owner', 'reef@ghaym.org', 'ريفة المنصوري');
+  } else if (isExactFounderOmar(targetUser)) {
+    keys.push('u-omar', 'u-founder-omar', 'omar@ghaym.org', 'أ. عمر عبدالرحمن');
+  } else if (targetUser.role !== 'teacher' && targetUser.role !== 'supervisor' && cleanName) {
+    keys.push(cleanName);
+  }
+  return Array.from(new Set(keys));
+};
+
+export const resolveUserHeroBannerConfig = (
+  targetUser: User | null | undefined,
+  settings?: InstitutionSettings | null
+): {
+  workspaceLine: string;
+  greetingHeading: string;
+  subtitle: string;
+  defaultWorkspaceLine: string;
+  defaultGreetingHeading: string;
+  defaultSubtitle: string;
+  isCustomized: boolean;
+} => {
+  const defaultWorkspaceLine = getDefaultHeroWorkspaceText(targetUser);
+  const defaultGreetingHeading = getDefaultHeroGreeting(targetUser);
+  const defaultSubtitle = DEFAULT_HERO_SUBTITLE;
+
+  const keys = getHeroBannerAliasKeys(targetUser);
+  const cloudMap = settings?.dashboardHeroConfigs || {};
+  const localMap = readLocalDashboardHeroConfigs();
+
+  let bestEntry: DashboardHeroConfig | null = null;
+  let bestTime = -1;
+
+  for (const map of [localMap, cloudMap]) {
+    for (const key of keys) {
+      const entry = map[key];
+      if (!entry || typeof entry !== 'object') continue;
+      const t = Date.parse(entry.updatedAt || '') || 0;
+      if (!bestEntry || t >= bestTime) {
+        bestEntry = entry;
+        bestTime = t;
+      }
+    }
+  }
+
+  const customWorkspace = bestEntry?.workspaceLine?.trim() || '';
+  const customGreeting = bestEntry?.greetingHeading?.trim() || '';
+  const customSubtitle = bestEntry?.subtitle?.trim() || '';
+
+  return {
+    workspaceLine: customWorkspace || defaultWorkspaceLine,
+    greetingHeading: customGreeting || defaultGreetingHeading,
+    subtitle: customSubtitle || defaultSubtitle,
+    defaultWorkspaceLine,
+    defaultGreetingHeading,
+    defaultSubtitle,
+    isCustomized: Boolean(customWorkspace || customGreeting || customSubtitle)
+  };
 };
 
 /**

@@ -169,7 +169,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       ? tracks.find(t => t.id === selectedTrackId)
       : null;
     if (selected && isMishkatTrack(selected)) return selected;
-    return tracks.find(t => isMishkatTrack(t)) || tracks[0] || null;
+    return tracks.find(t => isMishkatTrack(t)) || null;
   }, [tracks, selectedTrackId]);
 
   const mishkatTrackId = mishkatTrack?.id || 't-1';
@@ -205,10 +205,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
   const mishkatStudents = useMemo(
     () =>
-      students.filter(
-        s => s.trackId === mishkatTrackId || (s.circleId && mishkatCircleIds.has(s.circleId))
-      ),
-    [students, mishkatTrackId, mishkatCircleIds]
+      students.filter(s => {
+        const assignedCircle = s.circleId ? circles.find(c => c.id === s.circleId) : undefined;
+        if (assignedCircle) {
+          return assignedCircle.trackId === mishkatTrackId;
+        }
+        return s.trackId === mishkatTrackId;
+      }),
+    [students, circles, mishkatTrackId]
   );
 
   const mishkatPlans = useMemo(

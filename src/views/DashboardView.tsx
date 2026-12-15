@@ -3,15 +3,21 @@ import { useApp } from '../context/AppContext';
 import { ViewType } from '../components/Sidebar';
 import {
   Users, Layers, Award, CheckCircle2, AlertTriangle,
-  TrendingUp, Calendar, Sparkles, BookOpen, Clock,
-  UserCheck, UserCog, Plus, ChevronLeft, History, Eye, EyeOff, Star, Send,
-  PenLine, X, ListTodo, CheckSquare, Square, AlertCircle, FileText, ClipboardList
+  TrendingUp, Calendar, Clock,
+  UserCheck, ChevronLeft, History, Star, Send,
+  PenLine, X, ListTodo, CheckSquare, Square, AlertCircle, FileText, RotateCcw
 } from 'lucide-react';
 import { AuditLogModal } from '../components/AuditLogModal';
-import { hasFullAccess, User, StaffWelcomeConfig, StaffTaskItem } from '../types';
+import { hasFullAccess, User, StaffWelcomeConfig, StaffTaskItem, DashboardHeroConfig, isMishkatTrack } from '../types';
 import { formatHijriDate, formatHijriShort, getTodayISO } from '../utils/hijriDate';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
+import {
+  normalizeActiveTrackId,
+  stripTrackThemeSuffix,
+  getTrackScopedCircles,
+  getTrackScopedStudents
+} from '../services/trackScope';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
@@ -26,6 +32,13 @@ import {
   resolveUserWelcomeConfig,
   readLocalWelcomeMessages,
   writeLocalWelcomeMessages,
+  resolveUserHeroBannerConfig,
+  getDefaultHeroWorkspaceText,
+  getDefaultHeroGreeting,
+  DEFAULT_HERO_SUBTITLE,
+  readLocalDashboardHeroConfigs,
+  writeLocalDashboardHeroConfigs,
+  getHeroBannerAliasKeys,
   LOGIN_WELCOME_DURATION_MS,
   readLocalStaffProfiles,
   writeLocalStaffProfiles,
@@ -42,13 +55,12 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
-  onOpenQuickModal,
   onSelectStudent
 }) => {
   const {
     users, students, circles, tracks, attendanceRecords, dailyRecords,
-    allStudentScores, settings, auditLogs, selectedTrackId, setSelectedTrackId,
-    updateSettings, updateUser, currentUser, isPrivacyMode, togglePrivacyMode, showToast
+    allStudentScores, settings, auditLogs, selectedTrackId,
+    updateSettings, updateUser, currentUser, isPrivacyMode, showToast
   } = useApp();
 
   const privacyBlurClass = isPrivacyMode
@@ -57,9 +69,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const [auditModalOpen, setAuditModalOpen] = useState(false);
 
-  const isLeaderOrAdmin = hasFullAccess(currentUser) || canManageAllWelcomeMessages(currentUser);
+  const effectiveCurrentUser = currentUser || users[0];
+  const isLeaderOrAdmin = hasFullAccess(effectiveCurrentUser) || canManageAllWelcomeMessages(effectiveCurrentUser);
 
-  const currentLoginToastConfig = resolveUserWelcomeConfig(currentUser, settings);
+  const currentLoginToastConfig = resolveUserWelcomeConfig(effectiveCurrentUser, settings);
+  const resolvedHeroConfig = resolveUserHeroBannerConfig(effectiveCurrentUser, settings);
   const canCurrentUserEditWelcome = isLeaderOrAdmin || !!currentLoginToastConfig.canEditOwnWelcome;
 
   // Populate the dropdown with ALL registered accounts from the staff roster without filtering anyone out:
@@ -77,42 +91,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return [...users].sort((a, b) => rolePriority(a) - rolePriority(b));
   }, [users]);
 
-  // Simple Login Welcome Toast Customization Modal State
+  const resolveModalTargetUser = (targetId: string): User | undefined => {
+    if (!isLeaderOrAdmin) return effectiveCurrentUser;
+    return (
+      users.find(u => u.id === targetId) ||
+      (targetId === 'u-omar' || targetId === 'u-founder-omar'
+        ? users.find(u => isExactFounderOmar(u))
+        : undefined) ||
+      (targetId === 'u-owner'
+        ? users.find(u => isExactOwnerReefa(u))
+        : undefined) ||
+      (targetId === effectiveCurrentUser?.id ? effectiveCurrentUser : allRegisteredAccountsForWelcome[0] || effectiveCurrentUser)
+    );
+  };
+
+  // Hero Banner & Login Welcome Toast Customization Modal State
   const [editBannerModalOpen, setEditBannerModalOpen] = useState(false);
-  const [selectedTargetUserId, setSelectedTargetUserId] = useState<string>(currentUser?.id || allRegisteredAccountsForWelcome[0]?.id || 'u-owner');
+  const [selectedTargetUserId, setSelectedTargetUserId] = useState<string>(effectiveCurrentUser?.id || allRegisteredAccountsForWelcome[0]?.id || 'u-owner');
+  const [heroWorkspaceInput, setHeroWorkspaceInput] = useState(resolvedHeroConfig.workspaceLine);
+  const [heroGreetingInput, setHeroGreetingInput] = useState(resolvedHeroConfig.greetingHeading);
+  const [heroSubtitleInput, setHeroSubtitleInput] = useState(resolvedHeroConfig.subtitle);
+  const [heroResetFeedback, setHeroResetFeedback] = useState(false);
   const [loginToastTextInput, setLoginToastTextInput] = useState(currentLoginToastConfig.welcomeTitle);
   const [targetCanEditOwnWelcome, setTargetCanEditOwnWelcome] = useState<boolean>(!!currentLoginToastConfig.canEditOwnWelcome);
 
   const loadTargetUserIntoModal = (targetId: string) => {
     setSelectedTargetUserId(targetId);
-    const targetUserObj =
-      users.find(u => u.id === targetId) ||
-      (targetId === currentUser?.id ? currentUser : allRegisteredAccountsForWelcome[0] || currentUser);
+    const targetUserObj = resolveModalTargetUser(targetId);
     const cfg = resolveUserWelcomeConfig(targetUserObj, settings);
+    const heroCfg = resolveUserHeroBannerConfig(targetUserObj, settings);
+    setHeroWorkspaceInput(heroCfg.workspaceLine);
+    setHeroGreetingInput(heroCfg.greetingHeading);
+    setHeroSubtitleInput(heroCfg.subtitle);
+    setHeroResetFeedback(false);
     setLoginToastTextInput(cfg.welcomeTitle);
     setTargetCanEditOwnWelcome(!!cfg.canEditOwnWelcome);
   };
 
   const handleOpenWelcomeModal = () => {
     if (!canCurrentUserEditWelcome) return;
-    const initialTargetId = currentUser?.id || allRegisteredAccountsForWelcome[0]?.id || 'u-owner';
+    const initialTargetId = effectiveCurrentUser?.id || allRegisteredAccountsForWelcome[0]?.id || 'u-owner';
     loadTargetUserIntoModal(initialTargetId);
     setEditBannerModalOpen(true);
   };
 
-  const handleSaveLoginToastText = (e: React.FormEvent) => {
+  const handleResetHeroBannerDefaults = () => {
+    const targetUserObj = resolveModalTargetUser(selectedTargetUserId);
+    setHeroWorkspaceInput(getDefaultHeroWorkspaceText(targetUserObj));
+    setHeroGreetingInput(getDefaultHeroGreeting(targetUserObj));
+    setHeroSubtitleInput(DEFAULT_HERO_SUBTITLE);
+    setHeroResetFeedback(true);
+  };
+
+  const handleSaveBannerAndWelcome = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetUserObj =
-      isLeaderOrAdmin
-        ? (users.find(u => u.id === selectedTargetUserId) ||
-            (selectedTargetUserId === 'u-omar' || selectedTargetUserId === 'u-founder-omar'
-              ? users.find(u => isExactFounderOmar(u))
-              : undefined) ||
-            (selectedTargetUserId === 'u-owner'
-              ? users.find(u => isExactOwnerReefa(u))
-              : undefined) ||
-            currentUser)
-        : currentUser;
+    const targetUserObj = resolveModalTargetUser(selectedTargetUserId);
 
     const fallbackText = targetUserObj
       ? `مرحباً بك ${targetUserObj.name} (${getStaffDropdownRoleBadge(targetUserObj)})`
@@ -120,24 +153,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const cleanTitle = loginToastTextInput.trim() || fallbackText;
     const nowIso = new Date().toISOString();
 
+    const defaultWorkspace = getDefaultHeroWorkspaceText(targetUserObj);
+    const defaultGreeting = getDefaultHeroGreeting(targetUserObj);
+    const defaultSubtitle = DEFAULT_HERO_SUBTITLE;
+
+    const cleanWorkspace = heroWorkspaceInput.trim();
+    const cleanGreeting = heroGreetingInput.trim();
+    const cleanSubtitle = heroSubtitleInput.trim();
+
+    const heroEntry: DashboardHeroConfig = {
+      workspaceLine: !cleanWorkspace || cleanWorkspace === defaultWorkspace ? '' : cleanWorkspace,
+      greetingHeading: !cleanGreeting || cleanGreeting === defaultGreeting ? '' : cleanGreeting,
+      subtitle: !cleanSubtitle || cleanSubtitle === defaultSubtitle ? '' : cleanSubtitle,
+      updatedAt: nowIso
+    };
+
     // Immediately close modal and display green confirmation toast
     setEditBannerModalOpen(false);
-    showToast('تم حفظ نص الترحيب بنجاح', 'success', LOGIN_WELCOME_DURATION_MS);
+    showToast('تم حفظ نصوص الواجهة والترحيب بنجاح', 'success', LOGIN_WELCOME_DURATION_MS);
 
     if (targetUserObj) {
       const isTargetAdmin = canManageAllWelcomeMessages(targetUserObj);
       const nextCanEdit = isTargetAdmin ? true : targetCanEditOwnWelcome;
       const cleanEmail = (targetUserObj.email || '').trim().toLowerCase();
-      const cleanName = (targetUserObj.name || '').trim();
-
-      const aliasKeys = [targetUserObj.id, selectedTargetUserId, cleanEmail].filter(Boolean);
-      if (isExactOwnerReefa(targetUserObj) || targetUserObj.role === 'owner') {
-        aliasKeys.push('u-owner', 'reef@ghaym.org', 'ريفة المنصوري');
-      } else if (isExactFounderOmar(targetUserObj)) {
-        aliasKeys.push('u-omar', 'u-founder-omar', 'omar@ghaym.org', 'أ. عمر عبدالرحمن');
-      } else if (targetUserObj.role !== 'teacher' && targetUserObj.role !== 'supervisor' && cleanName) {
-        aliasKeys.push(cleanName);
-      }
+      const aliasKeys = getHeroBannerAliasKeys(targetUserObj, selectedTargetUserId);
 
       const nextWelcomeMessages: Record<string, string> = {
         ...readLocalWelcomeMessages(),
@@ -145,6 +184,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       };
       const nextStaffConfigs: Record<string, StaffWelcomeConfig> = {
         ...(settings.staffWelcomeConfigs || {})
+      };
+      const nextDashboardHeroConfigs: Record<string, DashboardHeroConfig> = {
+        ...readLocalDashboardHeroConfigs(),
+        ...(settings.dashboardHeroConfigs || {})
       };
 
       const configEntry: StaffWelcomeConfig = {
@@ -158,14 +201,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       for (const key of aliasKeys) {
         nextWelcomeMessages[key] = cleanTitle;
         nextStaffConfigs[key] = configEntry;
+        nextDashboardHeroConfigs[key] = heroEntry;
       }
 
       writeLocalWelcomeMessages(nextWelcomeMessages);
+      writeLocalDashboardHeroConfigs(nextDashboardHeroConfigs);
 
       void updateSettings(
         {
           welcomeMessages: nextWelcomeMessages,
-          staffWelcomeConfigs: nextStaffConfigs
+          staffWelcomeConfigs: nextStaffConfigs,
+          dashboardHeroConfigs: nextDashboardHeroConfigs
         },
         true
       ).catch(() => {});
@@ -197,28 +243,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           { merge: true }
         ).catch(() => {});
       }
+    } else {
+      const nextDashboardHeroConfigs: Record<string, DashboardHeroConfig> = {
+        ...readLocalDashboardHeroConfigs(),
+        ...(settings.dashboardHeroConfigs || {}),
+        [selectedTargetUserId || 'u-owner']: heroEntry
+      };
+      writeLocalDashboardHeroConfigs(nextDashboardHeroConfigs);
+      void updateSettings({ dashboardHeroConfigs: nextDashboardHeroConfigs }, true).catch(() => {});
     }
   };
 
   // Active track information
-  const currentTrack = tracks.find(t => t.id === selectedTrackId);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const currentTrack = activeTrackId ? tracks.find(t => t.id === activeTrackId) || null : null;
+  const isMishkatMode = isMishkatTrack(currentTrack);
 
-  // Filter students and circles based on selected track
-  const displayedStudents = selectedTrackId
-    ? students.filter(s => {
-        const circleTrackId = circles.find(c => c.id === s.circleId)?.trackId;
-        return (s.trackId || circleTrackId) === selectedTrackId;
-      })
-    : students;
-
-  const displayedCircles = selectedTrackId
-    ? circles.filter(c => !c.isArchived && c.trackId === selectedTrackId)
-    : circles.filter(c => !c.isArchived);
-
-  const activeStudents = displayedStudents.filter(s => s.status === 'active' && !s.archived);
-  const archivedStudentsCount = displayedStudents.filter(s => s.status === 'archived' || s.archived).length;
+  // Strict global track-scoped students and circles (excluding archived circles & archived Mishkat batches)
+  const displayedCircles = getTrackScopedCircles({
+    circles,
+    tracks,
+    activeTrackId,
+    settings
+  });
+  const activeStudents = getTrackScopedStudents({
+    students,
+    circles,
+    tracks,
+    activeTrackId,
+    settings
+  });
+  const displayedStudents = getTrackScopedStudents({
+    students,
+    circles,
+    tracks,
+    activeTrackId,
+    settings,
+    includeArchived: true
+  });
+  const activeStudentIdSet = new Set(activeStudents.map(s => s.id));
+  const archivedStudentsCount = displayedStudents.filter(s => !activeStudentIdSet.has(s.id) && (s.status === 'archived' || s.archived)).length;
   const totalStudents = activeStudents.length;
-  const totalAllActiveStudents = students.filter(s => s.status === 'active' && !s.archived).length;
 
   // Today attendance for displayed track (active students only)
   const today = getTodayISO();
@@ -230,7 +295,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const earlyPrepToday = todayAttendance.filter(a => a.earlyPrepCardSent).length;
 
   // Daily Staff Self Check-In & Assigned Tasks for currentUser (Today's Hijri Date strictly)
-  const effectiveCurrentUser = currentUser || users[0];
   const currentStaffProfile = effectiveCurrentUser
     ? resolveStaffProfile(effectiveCurrentUser, settings)
     : { workingHours: 'من 4:00 عصراً إلى 6:00 مساءً', monthlySalary: 1500, tasks: [], leaderPrivateNotes: '' };
@@ -352,7 +416,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       
-      {/* Welcome Banner (Exact Compact Hero Banner Layout) */}
+      {/* Welcome Banner (Compact Personalized Hero Banner) */}
       <div
         style={{
           backgroundColor: settings.primaryColor || '#8E5364'
@@ -360,48 +424,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         data-privacy="banner"
         className="relative overflow-hidden rounded-3xl p-5 sm:p-7 text-white shadow-md transition-all duration-300 privacy-exempt"
       >
-        <div className="relative z-10 max-w-2xl">
-          {/* Track Dropdown Selector in Badge Position */}
+        <div className="relative z-10">
+          {/* Top Subtle Role-Based Workspace Line + Hijri Calendar Badge */}
           <div className="flex flex-wrap items-center gap-2 mb-3">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/15 backdrop-blur text-xs font-medium border border-white/20">
-              <span className="font-bold text-white/95">{settings.name || 'مقرأة غيث الغيم'}</span>
-              <span className="text-white/40">•</span>
-              <span className="text-white/80 text-[11px]">المسار المعروض:</span>
-              <div className="relative inline-flex items-center gap-1.5 bg-black/25 hover:bg-black/40 text-white font-bold text-xs rounded-xl px-3 py-1 border border-white/30 transition shadow-2xs cursor-pointer">
-                <span>
-                  {currentTrack
-                    ? (currentTrack.name || '').replace(/[🪴🤎]/g, '').trim()
-                    : 'كافة المسارات'}
-                </span>
-                <span
-                  className={`privacy-count-digit text-[11px] font-bold text-amber-200 ${
-                    isPrivacyMode ? 'blur-[5px] select-none' : ''
-                  }`}
-                  style={isPrivacyMode ? { filter: 'blur(5px)', userSelect: 'none' } : undefined}
-                >
-                  ({isPrivacyMode ? '••' : activeStudents.length} طالبة)
-                </span>
-                <span className="text-[10px] text-white/75 mr-0.5">▾</span>
-                <select
-                  value={selectedTrackId || 'all'}
-                  onChange={e => setSelectedTrackId(e.target.value === 'all' ? null : e.target.value)}
-                  aria-label="المسار المعروض"
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                >
-                  <option value="all" className="bg-stone-800 text-white">
-                    {isPrivacyMode ? 'كافة المسارات (•• طالبة)' : `كافة المسارات (${totalAllActiveStudents} طالبة)`}
-                  </option>
-                  {tracks.filter(t => !t.isArchived).map(track => {
-                    const count = students.filter(s => s.trackId === track.id && s.status === 'active' && !s.archived).length;
-                    const cleanTrackName = (track.name || '').replace(/[🪴🤎]/g, '').trim();
-                    return (
-                      <option key={track.id} value={track.id} className="bg-stone-800 text-white">
-                        {isPrivacyMode ? `${cleanTrackName} (•• طالبة)` : `${cleanTrackName} (${count} طالبة)`}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+              {(() => {
+                const colonMarker = 'مساحة عملك:';
+                const idx = resolvedHeroConfig.workspaceLine.indexOf(colonMarker);
+                if (idx !== -1) {
+                  const prefix = resolvedHeroConfig.workspaceLine.slice(0, idx + colonMarker.length);
+                  const suffix = resolvedHeroConfig.workspaceLine.slice(idx + colonMarker.length).trim();
+                  return (
+                    <span>
+                      {prefix}{' '}
+                      {suffix && <strong className="text-white font-bold">{suffix}</strong>}
+                    </span>
+                  );
+                }
+                return <span className="font-bold text-white">{resolvedHeroConfig.workspaceLine}</span>;
+              })()}
             </div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 backdrop-blur text-xs font-bold text-white border border-white/20">
               <Calendar className="w-3.5 h-3.5 text-amber-200" />
@@ -411,96 +452,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <h2 className="text-lg sm:text-xl font-bold tracking-normal text-white">
-              مرحباً بكِ في منصة غيث الغيم الإدارية
+              {resolvedHeroConfig.greetingHeading}
             </h2>
             {canCurrentUserEditWelcome && (
               <button
                 type="button"
                 onClick={handleOpenWelcomeModal}
-                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 transition cursor-pointer flex items-center justify-center hover:scale-105 active:scale-95 shadow-2xs"
-                title={isLeaderOrAdmin ? 'تعديل نص ترحيب الدخول لكِ أو للمشرفات والمعلمات' : 'تعديل نص ترحيب الدخول'}
-                aria-label="تعديل نص ترحيب الدخول"
+                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 transition cursor-pointer flex items-center justify-center hover:scale-105 active:scale-95 shadow-2xs shrink-0"
+                title={isLeaderOrAdmin ? 'تعديل نصوص الواجهة وترحيب الدخول لكِ أو للمشرفات والمعلمات' : 'تعديل نصوص الواجهة وترحيب الدخول'}
+                aria-label="تعديل نصوص الواجهة وترحيب الدخول"
               >
                 <PenLine className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          <p className="text-white/85 text-xs sm:text-sm leading-relaxed mb-5">
-            لوحة قيادة المقرأة، متابعة الحلقات، التحضير والإنجاز، ورصد التحديات والاختبارات المعتمدة
+          <p className="text-white/85 text-xs sm:text-sm leading-relaxed">
+            {resolvedHeroConfig.subtitle}
           </p>
-          
-          {/* Quick Buttons Bar: Row 1 + Row 2 */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                onClick={() => onOpenQuickModal('student')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#744251] text-xs font-bold hover:bg-white/90 shadow-xs transition cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>إضافة طالبة</span>
-              </button>
-              <button
-                onClick={() => onNavigate('attendance')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur text-white text-xs font-medium hover:bg-white/25 border border-white/20 transition cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>رصد الحضور السريع</span>
-              </button>
-              <button
-                onClick={() => onNavigate('recitation')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur text-white text-xs font-medium hover:bg-white/25 border border-white/20 transition cursor-pointer"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>تسجيل التسميع</span>
-              </button>
-              <button
-                onClick={() => onNavigate('atqini')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur text-white text-xs font-medium hover:bg-white/25 border border-white/20 transition cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>واجبات «أتقني»</span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {(isLeaderOrAdmin || !!currentUser?.permissions?.canAccessStaff) && (
-                <button
-                  onClick={() => onNavigate('staff')}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur text-white text-xs font-medium hover:bg-white/25 border border-white/20 transition cursor-pointer"
-                  title="الوصول إلى قسم المعلمات والمشرفات وإدارة الحسابات"
-                >
-                  <UserCog className="w-3.5 h-3.5" />
-                  <span>المعلمات والمشرفات</span>
-                </button>
-              )}
-              <button
-                onClick={() => onNavigate('staff-attendance')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur text-white text-xs font-medium hover:bg-white/25 border border-white/20 transition cursor-pointer"
-                title="الوصول إلى تحضير ومهام الكادر"
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>تحضير ومهام الكادر</span>
-              </button>
-              <button
-                type="button"
-                onClick={togglePrivacyMode}
-                className={`flex items-center justify-center w-9 h-9 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs ${
-                  isPrivacyMode
-                    ? 'bg-amber-400 text-stone-900 border-amber-300 hover:bg-amber-300'
-                    : 'bg-white/15 backdrop-blur text-white border-white/25 hover:bg-white/25'
-                }`}
-                title={isPrivacyMode ? 'إلغاء وضع الخصوصية وإظهار الأرقام والأسماء' : 'تفعيل وضع الخصوصية وتمويه الأرقام الحساسة'}
-                aria-label="وضع الخصوصية"
-              >
-                {isPrivacyMode ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -804,18 +773,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="flex items-center justify-between">
           <h3 className="font-bold text-stone-900 text-sm flex items-center gap-2">
             <Layers className="w-4 h-4 text-[#8E5364]" />
-            <span>حلقات {currentTrack ? (currentTrack.name || '').replace(/[🪴🤎]/g, '').trim() : 'المقرأة'}:</span>
+            <span>حلقات {currentTrack ? stripTrackThemeSuffix(currentTrack.name, currentTrack) : 'المقرأة'}:</span>
           </h3>
           <div className="flex items-center gap-2">
             {hasFullAccess(currentUser) && (
               <>
                 <button
-                  onClick={() => onNavigate('staff')}
+                  onClick={() => onNavigate(isMishkatMode ? 'teachers' : 'staff')}
                   className="text-xs text-[#8E5364] font-bold hover:underline flex items-center gap-1 cursor-pointer"
-                  title="الانتقال إلى سجل المعلمات والمشرفات"
+                  title={isMishkatMode ? 'الانتقال إلى سجل المعلمات' : 'الانتقال إلى سجل المعلمات والمشرفات'}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>المعلمات والمشرفات</span>
+                  <span>{isMishkatMode ? 'المعلمات' : 'المعلمات والمشرفات'}</span>
                 </button>
                 <span className="text-stone-300">•</span>
               </>
@@ -824,14 +793,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => onNavigate('tracks_circles')}
               className="text-xs text-[#8E5364] font-bold hover:underline cursor-pointer"
             >
-              إدارة الحلقات والمسارات
+              {isMishkatMode ? 'إدارة الحلقات' : 'إدارة الحلقات والمسارات'}
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {displayedCircles.map((circle) => {
-            const circleStudents = students.filter(s => s.circleId === circle.id && s.status === 'active');
+            const circleStudents = activeStudents.filter(s => s.circleId === circle.id);
             const avgCircleScore = circleStudents.length > 0
               ? (circleStudents.reduce((acc, s) => acc + (allStudentScores[s.id]?.finalPercentage || 0), 0) / circleStudents.length).toFixed(1)
               : '0';
@@ -1054,14 +1023,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       </div>
 
-      {/* Simple Login Welcome Toast Customization Modal (No Goal Box, No Emojis) */}
+      {/* Hero Banner & Login Welcome Toast Customization Modal */}
       {editBannerModalOpen && canCurrentUserEditWelcome && (
         <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4" dir="rtl">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-[#E8DFD8] space-y-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-[#E8DFD8] space-y-4">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
               <h3 className="font-bold text-stone-900 text-base flex items-center gap-2 font-quran">
                 <PenLine className="w-4 h-4 text-[#9A5643] shrink-0" />
-                <span>تعديل نص ترحيب الدخول</span>
+                <span>تعديل نصوص الواجهة والترحيب</span>
               </h3>
               <button
                 type="button"
@@ -1072,13 +1041,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveLoginToastText} className="space-y-4">
+            <form onSubmit={handleSaveBannerAndWelcome} className="space-y-4">
               {/* 1. Target Selector Dropdown (Includes ALL Registered Accounts) */}
               {isLeaderOrAdmin && (
                 <div className="p-3.5 rounded-2xl bg-[#FDF6F2] border border-[#E5C3B3] space-y-2">
                   <label className="block text-xs font-bold text-[#7B3F30] flex items-center gap-1.5">
                     <UserCheck className="w-4 h-4 text-[#9A5643] shrink-0" />
-                    <span>تخصيص ترحيب الدخول لـ:</span>
+                    <span>تخصيص نصوص الواجهة والترحيب لـ:</span>
                   </label>
                   <select
                     value={selectedTargetUserId}
@@ -1099,7 +1068,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     return (
                       <div className="pt-2 border-t border-[#E5C3B3]/60 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-[#7B3F30]">
-                          صلاحية تعديل ترحيب الدخول:
+                          صلاحية تعديل النصوص والترحيب:
                         </span>
                         <button
                           type="button"
@@ -1125,8 +1094,82 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               )}
 
-              {/* 2. Custom Login Welcome Toast Text Input */}
-              <div>
+              {/* 2. All Three Editable Hero Banner Fields + Reset Button */}
+              <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-stone-800">
+                    نصوص بطاقة الواجهة الرئيسية
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetHeroBannerDefaults}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-stone-50 text-[#7B3F30] border border-[#E5C3B3] text-[11px] font-bold transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>استعادة النص الافتراضي</span>
+                  </button>
+                </div>
+
+                {heroResetFeedback && (
+                  <p className="text-[11px] font-medium text-[#7B3F30] bg-[#FDF6F2] px-2.5 py-1.5 rounded-lg border border-[#E5C3B3]/70">
+                    تمت استعادة النصوص الافتراضية المرتبطة بالدور الوظيفي، اضغطي «حفظ التعديلات» لتأكيدها.
+                  </p>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                    ١. سطر مساحة العمل العلوي (الشارة العلوية):
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={heroWorkspaceInput}
+                    onChange={e => {
+                      setHeroWorkspaceInput(e.target.value);
+                      if (heroResetFeedback) setHeroResetFeedback(false);
+                    }}
+                    placeholder="منصة غيث الغيم الإدارية • مساحة عملك: الإدارة العامة"
+                    className="w-full px-3.5 py-2 bg-white border border-stone-200 rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#9A5643]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                    ٢. عنوان الترحيب الرئيسي:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={heroGreetingInput}
+                    onChange={e => {
+                      setHeroGreetingInput(e.target.value);
+                      if (heroResetFeedback) setHeroResetFeedback(false);
+                    }}
+                    placeholder="مرحباً أ. ريفة المنصوري"
+                    className="w-full px-3.5 py-2 bg-white border border-stone-200 rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#9A5643]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                    ٣. النص الوصفي للمنصة:
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={heroSubtitleInput}
+                    onChange={e => {
+                      setHeroSubtitleInput(e.target.value);
+                      if (heroResetFeedback) setHeroResetFeedback(false);
+                    }}
+                    placeholder="لوحة قيادة المقرأة، متابعة الحلقات، التحضير والإنجاز، ورصد التحديات والاختبارات المعتمدة"
+                    className="w-full px-3.5 py-2 bg-white border border-stone-200 rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#9A5643] resize-none"
+                  />
+                </div>
+              </div>
+
+              {/* 3. Custom Login Welcome Toast Text Input */}
+              <div className="pt-1 border-t border-stone-100">
                 <label className="block text-xs font-bold text-stone-700 mb-1.5 flex items-center gap-1.5">
                   <PenLine className="w-3.5 h-3.5 text-[#9A5643] shrink-0" />
                   <span>نص إشعار ترحيب الدخول:</span>
@@ -1154,7 +1197,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   className="px-5 py-2 bg-[#9A5643] hover:bg-[#7B3F30] text-white text-xs font-bold rounded-xl shadow-2xs transition cursor-pointer flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>حفظ النص</span>
+                  <span>حفظ التعديلات</span>
                 </button>
               </div>
             </form>

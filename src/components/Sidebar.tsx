@@ -4,16 +4,18 @@ import {
   LayoutDashboard, Layers, Users, Calendar, CheckSquare,
   BookOpenCheck, Sparkles, Trophy, FileText, Sliders,
   UserCheck, BarChart3, UserCog, Settings, X, History,
-  CreditCard, ClipboardList, Award
+  CreditCard, ClipboardList, Award, ShieldCheck, LogOut
 } from 'lucide-react';
-import { PWAInstallButton } from './PWAInstallButton';
 import {
   hasFullAccess,
   isMishkatTrack,
-  isSaqaaTrack,
-  isMishkatBatchArchivedStudent,
-  deduplicateStudentsByName
+  isSaqaaTrack
 } from '../types';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedCircles,
+  getTrackScopedStudents
+} from '../services/trackScope';
 import { computeUnreadStaffChatCount, markStaffChatSeenNow } from '../utils/staffNotifications';
 
 export type ViewType =
@@ -33,6 +35,8 @@ export type ViewType =
   | 'portfolio'
   | 'reports'
   | 'staff'
+  | 'teachers'
+  | 'supervisors'
   | 'staff-attendance'
   | 'settings';
 
@@ -58,37 +62,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { circles, students, tracks, selectedTrackId, settings, isDarkMode, currentUser } = useApp();
   const primaryColor = settings?.primaryColor || '#8E5364';
   const hasAdminAccess = hasFullAccess(currentUser);
-  const selectedTrackObj =
-    selectedTrackId && selectedTrackId !== 'all'
-      ? tracks.find(t => t.id === selectedTrackId) || null
-      : null;
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const selectedTrackObj = activeTrackId
+    ? tracks.find(t => t.id === activeTrackId) || null
+    : null;
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const isMishkatMode = isMishkatTrack(selectedTrackObj);
 
-  const mishkatArchivedBatchIds = new Set(
-    (settings?.mishkatBatches || [])
-      .filter(b => b.status === 'archived')
-      .map(b => b.id)
-  );
-  const mishkatCircleIds = new Set(
-    isMishkatMode && selectedTrackObj
-      ? circles
-          .filter(c => c.trackId === selectedTrackObj.id && !c.isArchived && !(c.batchId && mishkatArchivedBatchIds.has(c.batchId)))
-          .map(c => c.id)
-      : []
-  );
-  const tracksCirclesBadge = isMishkatMode && selectedTrackObj
-    ? circles.filter(c => !c.isArchived && !(c.batchId && mishkatArchivedBatchIds.has(c.batchId)) && c.trackId === selectedTrackObj.id).length
-    : circles.length;
-  const studentsBadge = isMishkatMode && selectedTrackObj
-    ? deduplicateStudentsByName(
-        students.filter(
-          s =>
-            !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches) &&
-            (s.trackId === selectedTrackObj.id || (s.circleId && mishkatCircleIds.has(s.circleId)))
-        )
-      ).length
-    : students.length;
+  const tracksCirclesBadge = getTrackScopedCircles({
+    circles,
+    tracks,
+    activeTrackId,
+    settings
+  }).length;
+  const studentsBadge = getTrackScopedStudents({
+    students,
+    circles,
+    tracks,
+    activeTrackId,
+    settings
+  }).length;
   const mishkatBatchesCount = Array.isArray(settings?.mishkatBatches) ? settings.mishkatBatches.length : 0;
 
   const computedUnreadCount =
@@ -98,61 +91,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? externalUnreadCount
       : computeUnreadStaffChatCount(currentUser, settings);
 
-  const rawMenuItems: { id: ViewType; label: string; icon: any; badge?: string | number; accent?: string; adminOnly?: boolean }[] = [
-    { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-    {
-      id: 'tracks_circles',
-      label: isMishkatMode ? 'الحلقات' : 'المسارات والحلقات',
-      icon: Layers,
-      badge: tracksCirclesBadge
-    },
-    ...(isMishkatMode
-      ? [
-          {
-            id: 'batches' as ViewType,
-            label: 'الدفعات',
-            icon: Award,
-            badge: mishkatBatchesCount > 0 ? mishkatBatchesCount : undefined
-          }
-        ]
-      : []),
-    {
-      id: 'subscriptions',
-      label: isMishkatMode ? 'الاشتراكات' : 'الاشتراكات والمالية',
-      icon: CreditCard,
-      adminOnly: true
-    },
-    { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
-    {
-      id: 'monthly_plans',
-      label: isMishkatMode ? 'خطط الطالبات' : 'الخطط الشهرية والمقرر',
-      icon: Calendar
-    },
-    {
-      id: 'attendance',
-      label: isSaqaaMode ? 'الحضور والتحضير المبكر (البطاقة اليومية)' : 'الحضور والتحضير المبكر',
-      icon: CheckSquare
-    },
-    {
-      id: 'recitation',
-      label: isSaqaaMode ? 'بطاقة الإنجاز اليومية والتسميع' : 'سجل الحفظ والتسميع',
-      icon: BookOpenCheck
-    },
-    { id: 'atqini', label: 'واجبات «أتقني» للتجويد', icon: Sparkles, accent: 'text-[#9E5B6D]' },
-    { id: 'challenges', label: 'التحديات والمراجعة الثنائية', icon: Trophy },
-    { id: 'exams', label: 'الاختبارات الشهرية', icon: FileText },
-    { id: 'grading', label: 'نظام الدرجات والمعايير', icon: Sliders },
-    { id: 'portfolio', label: 'ملف الإنجاز الشهري', icon: UserCheck },
-    { id: 'reports', label: 'التقارير والإحصائيات', icon: BarChart3 },
-    { id: 'staff', label: 'المعلمات والمشرفات', icon: UserCog, adminOnly: true },
-    {
-      id: 'staff-attendance',
-      label: 'تحضير ومهام الكادر',
-      icon: ClipboardList,
-      badge: computedUnreadCount > 0 ? computedUnreadCount : undefined
-    },
-    { id: 'settings', label: 'الإعدادات والنسخ الاحتياطي', icon: Settings, adminOnly: true },
-  ];
+  const rawMenuItems: { id: ViewType; label: string; icon: any; badge?: string | number; accent?: string; adminOnly?: boolean }[] = isMishkatMode
+    ? [
+        { id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard },
+        { id: 'tracks_circles', label: 'الحلقات', icon: Layers, badge: tracksCirclesBadge },
+        {
+          id: 'batches',
+          label: 'الدفعات',
+          icon: Award,
+          badge: mishkatBatchesCount > 0 ? mishkatBatchesCount : undefined
+        },
+        { id: 'subscriptions', label: 'الاشتراكات', icon: CreditCard, adminOnly: true },
+        { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
+        { id: 'monthly_plans', label: 'خطط الطالبات', icon: Calendar },
+        { id: 'attendance', label: 'سجل الحضور', icon: CheckSquare },
+        { id: 'recitation', label: 'سجل الحفظ', icon: BookOpenCheck },
+        { id: 'atqini', label: 'واجبات التجويد', icon: Sparkles, accent: 'text-[#9E5B6D]' },
+        { id: 'challenges', label: 'التحديات', icon: Trophy },
+        { id: 'exams', label: 'الاختبارات', icon: FileText },
+        { id: 'grading', label: 'الدرجات', icon: Sliders },
+        { id: 'portfolio', label: 'ملف الإنجاز', icon: UserCheck },
+        { id: 'reports', label: 'التقارير', icon: BarChart3 },
+        { id: 'teachers', label: 'المعلمات', icon: UserCog, adminOnly: true },
+        { id: 'supervisors', label: 'المشرفات', icon: ShieldCheck, adminOnly: true },
+        {
+          id: 'staff-attendance',
+          label: 'مهام الكادر',
+          icon: ClipboardList,
+          badge: computedUnreadCount > 0 ? computedUnreadCount : undefined
+        },
+        { id: 'settings', label: 'الإعدادات', icon: Settings, adminOnly: true }
+      ]
+    : [
+        { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
+        {
+          id: 'tracks_circles',
+          label: 'المسارات والحلقات',
+          icon: Layers,
+          badge: tracksCirclesBadge
+        },
+        {
+          id: 'subscriptions',
+          label: 'الاشتراكات والمالية',
+          icon: CreditCard,
+          adminOnly: true
+        },
+        { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
+        {
+          id: 'monthly_plans',
+          label: 'الخطط الشهرية والمقرر',
+          icon: Calendar
+        },
+        {
+          id: 'attendance',
+          label: isSaqaaMode ? 'الحضور والتحضير المبكر (البطاقة اليومية)' : 'الحضور والتحضير المبكر',
+          icon: CheckSquare
+        },
+        {
+          id: 'recitation',
+          label: isSaqaaMode ? 'بطاقة الإنجاز اليومية والتسميع' : 'سجل الحفظ والتسميع',
+          icon: BookOpenCheck
+        },
+        { id: 'atqini', label: 'واجبات «أتقني» للتجويد', icon: Sparkles, accent: 'text-[#9E5B6D]' },
+        { id: 'challenges', label: 'التحديات والمراجعة الثنائية', icon: Trophy },
+        { id: 'exams', label: 'الاختبارات الشهرية', icon: FileText },
+        { id: 'grading', label: 'نظام الدرجات والمعايير', icon: Sliders },
+        { id: 'portfolio', label: 'ملف الإنجاز الشهري', icon: UserCheck },
+        { id: 'reports', label: 'التقارير والإحصائيات', icon: BarChart3 },
+        { id: 'staff', label: 'المعلمات والمشرفات', icon: UserCog, adminOnly: true },
+        {
+          id: 'staff-attendance',
+          label: 'تحضير ومهام الكادر',
+          icon: ClipboardList,
+          badge: computedUnreadCount > 0 ? computedUnreadCount : undefined
+        },
+        { id: 'settings', label: 'الإعدادات والنسخ الاحتياطي', icon: Settings, adminOnly: true },
+      ];
 
   // تخصيص الأقسام الإدارية والمالية والكادر بحسب الصلاحيات المخصصة والمسار النشط
   const canAccessFinances = hasAdminAccess || !!currentUser?.permissions?.canManageFinances;
@@ -160,8 +174,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const menuItems = rawMenuItems.filter(item => {
     if (isSaqaaMode && item.id === 'atqini') return false;
     if (item.id === 'batches' && !isMishkatMode) return false;
+    if ((item.id === 'teachers' || item.id === 'supervisors') && !isMishkatMode) return false;
     if (item.id === 'subscriptions') return canAccessFinances;
-    if (item.id === 'staff') return canAccessStaffProfiles;
+    if (item.id === 'staff' || item.id === 'teachers' || item.id === 'supervisors') return canAccessStaffProfiles;
     if (item.adminOnly) return hasAdminAccess;
     return true;
   });
@@ -185,9 +200,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         {/* Sidebar Header with Maqra'ah Logo & Name */}
-        <div className="flex items-center justify-between p-4 border-b border-[#EBE3DC]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-white border border-[#E0D0D4] flex items-center justify-center shadow-xs p-1 overflow-hidden shrink-0">
+        <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#EBE3DC]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-white border border-[#E0D0D4] flex items-center justify-center shadow-xs p-1 overflow-hidden shrink-0">
               {settings?.logoUrl ? (
                 <img
                   src={settings.logoUrl}
@@ -195,14 +210,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="w-full h-full object-contain"
                 />
               ) : (
-                <span className="text-theme-primary font-quran font-bold text-xs">غيث</span>
+                <span className="text-theme-primary font-quran font-bold text-sm">غيث</span>
               )}
             </div>
             <div className="min-w-0">
-              <span className="font-bold text-stone-800 font-quran text-sm block leading-tight truncate">
+              <span className="font-bold text-stone-900 font-quran text-base sm:text-lg block leading-tight truncate">
                 {settings?.name || 'مقرأة غيث الغيم'}
               </span>
-              <span className="text-[10px] text-stone-400 block truncate">
+              <span className="text-xs font-medium text-stone-500 block mt-0.5 truncate">
                 {settings?.subtitle || 'المقرأة القرآنية النموذجية'}
               </span>
             </div>
@@ -277,12 +292,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Dedicated PWA Install Banner */}
-        <PWAInstallButton variant="sidebar" />
-
-        {/* Direct Audit Trail Action */}
-        {onOpenAuditLog && (
-          <div className="px-3 pt-1">
+        {/* Bottom Sidebar Footer: Audit Trail & Clean Logout Action */}
+        <div className="p-3 border-t border-[#EBE3DC] space-y-2 bg-[#FCFAF8]">
+          {onOpenAuditLog && (
             <button
               type="button"
               onClick={() => {
@@ -299,8 +311,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 سجل الرقابة
               </span>
             </button>
-          </div>
-        )}
+          )}
+
+          {onLockSession && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onLockSession();
+              }}
+              className="w-full py-2.5 px-3.5 rounded-xl bg-[#FAF5F2] hover:bg-[#F2E6E2] text-[#7B3F30] border border-[#E5D3CA] text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-2xs active:scale-[0.98]"
+            >
+              <LogOut className="w-4 h-4 text-[#9A5643] shrink-0" />
+              <span>تسجيل خروج</span>
+            </button>
+          )}
+        </div>
       </aside>
     </>
   );

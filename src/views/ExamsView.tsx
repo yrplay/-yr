@@ -16,6 +16,12 @@ import {
   deduplicateStudentsByName
 } from '../types';
 import { formatHijriShort } from '../utils/hijriDate';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedExams,
+  getTrackScopedPlans,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 export const ExamsView: React.FC = () => {
   const {
@@ -24,16 +30,12 @@ export const ExamsView: React.FC = () => {
     quickModalAction, clearQuickModal, selectedTrackId, settings
   } = useApp();
 
-  const availableExams = React.useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return monthlyExams;
-    return monthlyExams.filter(ex => {
-      const resolvedTrackId =
-        ex.trackId ||
-        (ex.circleId ? circles.find(c => c.id === ex.circleId)?.trackId : undefined) ||
-        (ex.monthlyPlanId ? monthlyPlans.find(p => p.id === ex.monthlyPlanId)?.trackId : undefined);
-      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
-    });
-  }, [monthlyExams, selectedTrackId, circles, monthlyPlans]);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  const availableExams = React.useMemo(
+    () => getTrackScopedExams({ exams: monthlyExams, circles, plans: monthlyPlans, activeTrackId }),
+    [monthlyExams, activeTrackId, circles, monthlyPlans]
+  );
 
   const activeExamsList = React.useMemo(
     () => availableExams.filter(ex => !isExamHistoricalOrArchived(ex, monthlyExams, monthlyPlans)),
@@ -52,7 +54,7 @@ export const ExamsView: React.FC = () => {
   );
 
   const [selectedExamId, setSelectedExamId] = useState<string>(
-    activeExamsList[0]?.id || availableExams[0]?.id || monthlyExams[0]?.id || ''
+    activeExamsList[0]?.id || availableExams[0]?.id || ''
   );
 
   React.useEffect(() => {
@@ -81,8 +83,8 @@ export const ExamsView: React.FC = () => {
   // Exam Form State
   const [examForm, setExamForm] = useState({
     title: '',
-    trackId: tracks[0]?.id || 't-1',
-    monthlyPlanId: monthlyPlans[0]?.id || 'mp-1',
+    trackId: activeTrackId || tracks[0]?.id || 't-1',
+    monthlyPlanId: getTrackScopedPlans({ plans: monthlyPlans, circles, activeTrackId })[0]?.id || '',
     examDateHijri: '٢٥ جمادى الأولى',
     examDateGregorian: new Date().toISOString().split('T')[0],
     requiredPortion: 'سورة البقرة: من الآية ١ إلى الآية ٧٥',
@@ -139,13 +141,11 @@ export const ExamsView: React.FC = () => {
 
   const examStudentsList = React.useMemo(() => {
     const trackScoped = students.filter(s => {
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      if (selectedTrackId && selectedTrackId !== 'all') {
-        return stTrackId === selectedTrackId;
+      if (activeTrackId) {
+        return studentBelongsToTrack(s, circles, activeTrackId);
       }
       if (currentExam?.trackId && tracks.length > 1) {
-        return !stTrackId || stTrackId === currentExam.trackId;
+        return studentBelongsToTrack(s, circles, currentExam.trackId);
       }
       return true;
     });
@@ -188,11 +188,13 @@ export const ExamsView: React.FC = () => {
         notes: exam.notes || ''
       });
     } else {
+      const targetTrackId = activeTrackId || tracks[0]?.id || 't-1';
+      const trackPlans = getTrackScopedPlans({ plans: monthlyPlans, circles, activeTrackId: targetTrackId });
       setEditingExam(null);
       setExamForm({
         title: 'الاختبار الشهري التمكيني - جمادى الآخرة',
-        trackId: tracks[0]?.id || 't-1',
-        monthlyPlanId: monthlyPlans[0]?.id || 'mp-1',
+        trackId: targetTrackId,
+        monthlyPlanId: trackPlans[0]?.id || '',
         examDateHijri: '٢٥ جمادى الآخرة',
         examDateGregorian: new Date().toISOString().split('T')[0],
         requiredPortion: 'سورة البقرة: من الآية ٧٦ إلى ١٤١',
@@ -218,7 +220,7 @@ export const ExamsView: React.FC = () => {
 
   const handleDeleteCurrentExam = async () => {
     if (!currentExam) return;
-    const remaining = monthlyExams.filter(e => e.id !== currentExam.id);
+    const remaining = availableExams.filter(e => e.id !== currentExam.id);
     await deleteMonthlyExam(currentExam.id);
     setSelectedExamId(remaining[0]?.id || '');
     setDeleteConfirmOpen(false);

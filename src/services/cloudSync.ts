@@ -668,6 +668,19 @@ const buildMergedCorePayload = (remoteRaw: any, statePayload: any): Record<strin
     }
   }
 
+  const mergedDashboardHeroConfigs: Record<string, any> = {
+    ...(remoteSettings.dashboardHeroConfigs || {})
+  };
+  for (const [k, incCfg] of Object.entries(incomingSettings.dashboardHeroConfigs || {})) {
+    if (!incCfg || typeof incCfg !== 'object') continue;
+    const exCfg = mergedDashboardHeroConfigs[k];
+    const incTime = Date.parse((incCfg as any).updatedAt || '') || 0;
+    const exTime = exCfg ? (Date.parse(exCfg.updatedAt || '') || 0) : -1;
+    if (!exCfg || incTime >= exTime) {
+      mergedDashboardHeroConfigs[k] = { ...(exCfg || {}), ...(incCfg as any) };
+    }
+  }
+
   const remoteUsersList = Array.isArray(remoteData.users) ? remoteData.users : [];
   const incomingUsersList = Array.isArray(incomingState.users) ? incomingState.users : [];
 
@@ -742,6 +755,21 @@ const buildMergedCorePayload = (remoteRaw: any, statePayload: any): Record<strin
     incomingSettings.staffAttendanceRecords
   );
 
+  const remoteLogoTime = Date.parse(String(remoteSettings.logoUpdatedAt || '')) || 0;
+  const incomingLogoTime = Date.parse(String(incomingSettings.logoUpdatedAt || '')) || 0;
+  const resolvedLogoUrl =
+    remoteLogoTime > incomingLogoTime
+      ? remoteSettings.logoUrl ?? ''
+      : incomingLogoTime > remoteLogoTime
+      ? incomingSettings.logoUrl ?? ''
+      : incomingSettings.logoUrl !== undefined
+      ? incomingSettings.logoUrl
+      : remoteSettings.logoUrl ?? '';
+  const resolvedLogoUpdatedAt =
+    remoteLogoTime > incomingLogoTime
+      ? remoteSettings.logoUpdatedAt
+      : incomingSettings.logoUpdatedAt || remoteSettings.logoUpdatedAt;
+
   const finalPayload: Record<string, any> = {
     ...remoteData,
     ...incomingState,
@@ -749,8 +777,11 @@ const buildMergedCorePayload = (remoteRaw: any, statePayload: any): Record<strin
     settings: {
       ...remoteSettings,
       ...incomingSettings,
+      ...(resolvedLogoUrl !== undefined ? { logoUrl: resolvedLogoUrl } : {}),
+      ...(resolvedLogoUpdatedAt ? { logoUpdatedAt: resolvedLogoUpdatedAt } : {}),
       welcomeMessages: mergedWelcomeMessages,
       staffWelcomeConfigs: mergedStaffWelcomeConfigs,
+      dashboardHeroConfigs: mergedDashboardHeroConfigs,
       staffChatMessages: mergedStaffChatMessages,
       deletedStaffChatIds: mergedDeletedChatIds,
       ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
@@ -1553,6 +1584,9 @@ const executeCloudStatePushInternal = async (statePayload: any, opId: string): P
               nextSettingsPatch.staffOperations = deleteField();
             }
             masterWritePayload.settings = nextSettingsPatch;
+            if (!Array.isArray(latestRemote?.users) && Array.isArray(cleanedCore.users)) {
+              masterWritePayload.users = cleanedCore.users;
+            }
           } else if (cleanedCore[k] !== undefined) {
             masterWritePayload[k] = cleanedCore[k];
           }

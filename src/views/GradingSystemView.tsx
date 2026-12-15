@@ -58,9 +58,7 @@ export const GradingSystemView: React.FC = () => {
       ? tracks.find(t => t.id === globalSelectedTrackId) || null
       : null;
   const isMishkatMode = isMishkatTrack(globalTrackObj);
-  const visibleTracks = isMishkatMode && globalTrackObj
-    ? tracks.filter(t => t.id === globalTrackObj.id || isMishkatTrack(t))
-    : tracks;
+  const visibleTracks = globalTrackObj ? [globalTrackObj] : tracks;
 
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     (globalSelectedTrackId && globalSelectedTrackId !== 'all' ? globalSelectedTrackId : '') ||
@@ -229,7 +227,7 @@ export const GradingSystemView: React.FC = () => {
     .filter(i => i.includesInFinalGrade)
     .reduce((acc, i) => acc + (Number(i.weightPercentage) || 0), 0);
 
-  const selectedTrack = tracks.find(t => t.id === selectedTrackId) || tracks[0];
+  const selectedTrack = visibleTracks.find(t => t.id === selectedTrackId) || visibleTracks[0] || tracks[0];
 
   return (
     <div className="space-y-6">

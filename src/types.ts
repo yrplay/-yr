@@ -32,6 +32,13 @@ export interface StaffWelcomeConfig {
   updatedAt?: string;
 }
 
+export interface DashboardHeroConfig {
+  workspaceLine?: string;
+  greetingHeading?: string;
+  subtitle?: string;
+  updatedAt?: string;
+}
+
 export interface StaffTaskItem {
   id: string;
   title: string;
@@ -998,6 +1005,7 @@ export interface InstitutionSettings {
   supportPhone: string;
   securityEnabled: boolean;
   logoUrl?: string;
+  logoUpdatedAt?: string;
   primaryColor?: string;
   secondaryColor?: string;
   buttonRadius?: string;
@@ -1008,6 +1016,7 @@ export interface InstitutionSettings {
   animatedEmojis?: string[];
   welcomeMessages?: Record<string, string>;
   staffWelcomeConfigs?: Record<string, StaffWelcomeConfig>;
+  dashboardHeroConfigs?: Record<string, DashboardHeroConfig>;
   staffProfiles?: Record<string, StaffProfileConfig>;
   staffOperations?: Record<string, StaffProfileConfig>;
   staffAttendanceRecords?: Record<string, StaffAttendanceRecord>;

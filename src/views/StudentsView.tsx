@@ -16,6 +16,13 @@ import {
 } from '../types';
 import { formatHijriShort, getHijriParts, HijriJoinDateSelector } from '../utils/hijriDate';
 import { cleanTelegramUsername, triggerStudentTelegramAlert } from '../utils/telegramAlert';
+import {
+  normalizeActiveTrackId,
+  stripTrackThemeSuffix,
+  getTrackScopedCircles,
+  resolveStudentTrackId,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 interface StudentsViewProps {
   onSelectStudent: (studentId: string) => void;
@@ -132,14 +139,26 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     return false;
   };
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  React.useEffect(() => {
+    if (selectedCircleId !== 'all' && activeTrackId) {
+      const c = circles.find(item => item.id === selectedCircleId);
+      if (c && c.trackId !== activeTrackId) {
+        setSelectedCircleId('all');
+      }
+    }
+  }, [activeTrackId, circles, selectedCircleId]);
+
   const scopedStudents = students.filter(st => {
-    const circle = circles.find(c => c.id === st.circleId);
-    const stTrackId = st.trackId || circle?.trackId;
-    if (selectedTrackId && selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
+    if (!studentBelongsToTrack(st, circles, activeTrackId)) return false;
     if (isHistoricalMishkatStudent(st)) return false;
     if (selectedCircleId !== 'all' && st.circleId !== selectedCircleId) return false;
     return true;
   });
+  const baseTrackStudentsCount = activeTrackId
+    ? students.filter(st => studentBelongsToTrack(st, circles, activeTrackId) && !isHistoricalMishkatStudent(st)).length
+    : students.length;
   const activeScopedCount = deduplicateStudentsByName(
     scopedStudents.filter(st => !isStudentArchived(st))
   ).length;
@@ -176,8 +195,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   const handleOpenStudentModal = (student?: any) => {
     if (student) {
-      const circle = circles.find(c => c.id === student.circleId);
-      const currentTrackId = student.trackId || circle?.trackId || (selectedTrackId && selectedTrackId !== 'all' ? selectedTrackId : (tracks[0]?.id || 't-1'));
+      const currentTrackId = resolveStudentTrackId(student, circles) || activeTrackId || tracks[0]?.id || 't-1';
       setEditingStudent(student);
       setStudentForm({
         name: student.name,
@@ -197,8 +215,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         planApprovalStatus: student.planApprovalStatus || 'pending'
       });
     } else {
-      const defaultTrackId = (selectedTrackId && selectedTrackId !== 'all') ? selectedTrackId : (tracks[0]?.id || 't-1');
-      const availableCirclesInTrack = circles.filter(c => !c.isArchived && (!c.trackId || c.trackId === defaultTrackId));
+      const defaultTrackId = activeTrackId || tracks[0]?.id || 't-1';
+      const availableCirclesInTrack = getTrackScopedCircles({
+        circles,
+        tracks,
+        activeTrackId: defaultTrackId,
+        settings
+      });
       const todayHijri = getHijriParts();
       const todayHijriIso = `${todayHijri.year}-${String(todayHijri.month).padStart(2, '0')}-${String(todayHijri.day).padStart(2, '0')}`;
       setEditingStudent(null);
@@ -212,7 +235,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         age: '',
         referralSource: '',
         trackId: defaultTrackId,
-        circleId: availableCirclesInTrack[0]?.id || circles.find(c => !c.isArchived)?.id || circles[0]?.id || '',
+        circleId: availableCirclesInTrack[0]?.id || '',
         status: 'active',
         notes: '',
         joinDate: todayHijriIso,
@@ -246,7 +269,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     e.preventDefault();
     if (!studentForm.name.trim()) return;
     const circle = circles.find(c => c.id === studentForm.circleId);
-    const trackId = studentForm.trackId || circle?.trackId || tracks[0]?.id;
+    const trackId = studentForm.trackId || circle?.trackId || activeTrackId || tracks[0]?.id;
     const targetTrack = tracks.find(t => t.id === trackId);
     const isTargetSaqaa = isSaqaaTrack(targetTrack);
 
@@ -359,17 +382,21 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   };
 
   const handleOpenCopyModal = (student: any) => {
-    const activeTracks = tracks.filter(t => !t.isArchived);
-    const currentCircle = circles.find(c => c.id === student.circleId);
-    const sourceTrackId = student.trackId || currentCircle?.trackId || '';
+    const activeTracks = selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived);
+    const sourceTrackId = resolveStudentTrackId(student, circles) || '';
     const isStArchived = isStudentArchived(student);
     const otherTracks = activeTracks.filter(t => t.id !== sourceTrackId);
     const defaultTrack = isStArchived
       ? (activeTracks.find(t => t.id === sourceTrackId) || activeTracks[0])
       : (otherTracks[0] || activeTracks[0]);
     const defaultTrackId = defaultTrack?.id || '';
-    const trackCircles = circles.filter(c => !c.isArchived && (!defaultTrackId || c.trackId === defaultTrackId));
-    const defaultCircleId = trackCircles[0]?.id || circles.find(c => !c.isArchived)?.id || '';
+    const trackCircles = getTrackScopedCircles({
+      circles,
+      tracks,
+      activeTrackId: defaultTrackId || null,
+      settings
+    });
+    const defaultCircleId = trackCircles[0]?.id || '';
 
     setStudentToCopy(student);
     setCopyTargetTrackId(defaultTrackId);
@@ -552,13 +579,27 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-theme-primary"
             >
               <option value="all">
-                {selectedTrackId && selectedTrackId !== 'all'
-                  ? `حلقات المسار (${circles.filter(c => (selectedStatus === 'archived' && !isMishkatMode ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) && c.trackId === selectedTrackId).length})`
+                {activeTrackId
+                  ? `حلقات المسار (${circles.filter(c => {
+                      const cTrack = tracks.find(t => t.id === c.trackId);
+                      const isMishkatC = isMishkatTrack(cTrack);
+                      const isOpen = (selectedStatus === 'archived' && !isMishkatC)
+                        ? true
+                        : (!c.isArchived && !(isMishkatC && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
+                      return isOpen && c.trackId === activeTrackId;
+                    }).length})`
                   : `جميع الحلقات (${circles.filter(c => (selectedStatus === 'archived' ? true : !c.isArchived)).length})`
                 }
               </option>
               {circles
-                .filter(c => ((selectedStatus === 'archived' || selectedStatus === 'all') && !isMishkatMode ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) && (!selectedTrackId || selectedTrackId === 'all' || c.trackId === selectedTrackId))
+                .filter(c => {
+                  const cTrack = tracks.find(t => t.id === c.trackId);
+                  const isMishkatC = isMishkatTrack(cTrack);
+                  const isOpen = ((selectedStatus === 'archived' || selectedStatus === 'all') && !isMishkatC)
+                    ? true
+                    : (!c.isArchived && !(isMishkatC && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
+                  return isOpen && (!activeTrackId || c.trackId === activeTrackId);
+                })
                 .map(c => (
                   <option key={c.id} value={c.id}>{c.name}{c.isArchived ? ' (مؤرشفة)' : ''}</option>
                 ))}
@@ -596,7 +637,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
         {/* Counter Summary */}
         <div className="flex items-center justify-between text-xs text-stone-500 pt-1 border-t border-stone-100">
-          <span>يتم عرض {filteredStudents.length} من أصل {students.length} طالبة</span>
+          <span>يتم عرض {filteredStudents.length} من أصل {baseTrackStudentsCount} طالبة</span>
           <span className="font-semibold text-theme-primary inline-flex items-center gap-1">
             <HeartHandshake className="w-3.5 h-3.5 text-theme-primary" />
             <span>{filteredStudents.filter(s => s.partnerStudentId).length} طالبة لديها رفيقة معينة</span>
@@ -953,8 +994,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {(isMishkatMode && selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => (
-                      <option key={t.id} value={t.id}>{(t.name || '').replace(/[🪴🤎]/g, '').trim()}</option>
+                    {(selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => (
+                      <option key={t.id} value={t.id}>{stripTrackThemeSuffix(t.name, t)}</option>
                     ))}
                   </select>
                 </div>
@@ -973,17 +1014,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                   >
-                    {circles
-                      .filter(c => !c.isArchived && (!studentForm.trackId || c.trackId === studentForm.trackId))
-                      .map(c => (
-                        <option key={c.id} value={c.id}>{c.name} ({c.teacherName})</option>
-                      ))}
-                    {/* Fallback to all circles if current track has none */}
-                    {circles.filter(c => !c.isArchived && (!studentForm.trackId || c.trackId === studentForm.trackId)).length === 0 && (
-                      circles.filter(c => !c.isArchived).map(c => (
-                        <option key={c.id} value={c.id}>{c.name} ({c.teacherName})</option>
-                      ))
-                    )}
+                    {getTrackScopedCircles({
+                      circles,
+                      tracks,
+                      activeTrackId: studentForm.trackId || activeTrackId,
+                      settings
+                    }).map(c => (
+                      <option key={c.id} value={c.id}>{c.name} ({c.teacherName})</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1205,12 +1243,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         const trackPartnerMode = stTrack?.partnerMode || 'flexible';
         const isFlexibleSaqaa = isSaqaaPartnerTrack && trackPartnerMode === 'flexible';
         const isMandatorySaqaa = isSaqaaPartnerTrack && trackPartnerMode === 'mandatory';
-        const allowedCircles = circles.filter(c => {
-          if (c.isArchived) return false;
-          if (isMandatorySaqaa && stTrack) {
-            return c.trackId === stTrack.id;
-          }
-          return true;
+        const allowedCircles = getTrackScopedCircles({
+          circles,
+          tracks,
+          activeTrackId: activeTrackId || (isMandatorySaqaa && stTrack ? stTrack.id : null),
+          settings
         });
 
         return (
@@ -1290,8 +1327,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 ) : (
                   <div>
                     <label className="block text-xs font-bold text-stone-700 mb-1">
-                      {isMandatorySaqaa
-                        ? 'اختاري الرفيقة (من داخل الدورة / المسار نفسه فقط):'
+                      {activeTrackId || isMandatorySaqaa
+                        ? 'اختاري الرفيقة (من طالبات المسار نفسه فقط):'
                         : 'اختاري الرفيقة (من أي حلقة في غيث الغيم):'}
                     </label>
                     <select
@@ -1500,12 +1537,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   }}
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
                 >
-                  {(isMishkatMode && selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => {
-                    const currentCircle = circles.find(c => c.id === studentToCopy.circleId);
-                    const isCurrentTrack = t.id === (studentToCopy.trackId || currentCircle?.trackId);
+                  {(selectedTrackObj ? [selectedTrackObj] : tracks.filter(t => !t.isArchived)).map(t => {
+                    const isCurrentTrack = t.id === resolveStudentTrackId(studentToCopy, circles);
                     return (
                       <option key={t.id} value={t.id}>
-                        {(t.name || '').replace(/[🪴🤎]/g, '').trim()}
+                        {stripTrackThemeSuffix(t.name, t)}
                         {isCurrentTrack ? ' (المسار الحالي)' : ''}
                       </option>
                     );

@@ -35,6 +35,11 @@ import {
   buildScopeFromCycleFilter,
   isArchivedStudentInMonthOrCycle
 } from '../services/monthScopedArchivedFilter';
+import {
+  normalizeActiveTrackId,
+  resolveStudentTrackId,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 const LEGACY_SEED_SUBSCRIPTION_IDS = new Set(['sub-1', 'sub-2', 'sub-3', 'sub-4', 'sub-5', 'sub-6']);
 
@@ -211,12 +216,17 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
       });
     });
 
-    // 2. إضافة أي شهر من سنوات سابقة فقط إذا كان يملك سجلات سداد حقيقية محفوظة لطالبات فعليات في المنظومة
-    const validStudentIds = new Set((students || []).map(st => st.id));
+    // 2. إضافة أي شهر من سنوات سابقة فقط إذا كان يملك سجلات سداد حقيقية محفوظة لطالبات فعليات في المسار النشط
+    const activeScopeId = normalizeActiveTrackId(selectedTrackId);
+    const validStudentIds = new Set(
+      (students || [])
+        .filter(st => studentBelongsToTrack(st, circles, activeScopeId))
+        .map(st => st.id)
+    );
     (studentSubscriptions || []).forEach(sub => {
       if (!sub || !sub.cycleMonth) return;
       if (sub.id && LEGACY_SEED_SUBSCRIPTION_IDS.has(sub.id)) return;
-      if (validStudentIds.size > 0 && !validStudentIds.has(sub.studentId)) return;
+      if (!validStudentIds.has(sub.studentId)) return;
 
       const hasRealSavedPayment =
         (sub.paidAmount ?? 0) > 0 ||
@@ -271,7 +281,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     }
 
     return [...baseMonths, ...customList];
-  }, [activeHijriYear, currentCycle, studentSubscriptions, students, knownCustomCycles]);
+  }, [activeHijriYear, currentCycle, studentSubscriptions, students, circles, selectedTrackId, knownCustomCycles]);
 
   const getStudentSubscriptions = (studentId: string, cycleFilter = selectedCycleFilter) =>
     deduplicateSubscriptionsByCycle(
@@ -341,15 +351,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
   // الطالبات الخاضعات للعرض المالي (معزولة بالمسار عند تحديده، أو كافة الطالبات)
   const scopedStudents = useMemo(() => {
     const list = students || [];
-    if (activeTrack) {
-      return list.filter(s => {
-        const circle = circles.find(c => c.id === s.circleId);
-        const stTrackId = s.trackId || circle?.trackId;
-        return stTrackId === activeTrack.id;
-      });
+    const activeId = normalizeActiveTrackId(selectedTrackId);
+    if (activeId) {
+      return list.filter(s => studentBelongsToTrack(s, circles, activeId));
     }
     return list;
-  }, [students, circles, activeTrack]);
+  }, [students, circles, selectedTrackId]);
 
   const mishkatArchivedBatchIds = useMemo(() => {
     return new Set(
@@ -548,7 +555,8 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
 
   // سجلات الحسابات المالية المستقلة لكل مسار نشط (تقتصر على الطالبات النشطات فقط دون المؤرشفات)
   const trackLedgers = useMemo(() => {
-    return tracks.filter(t => !t.isArchived).map(t => {
+    const visibleLedgerTracks = activeTrack ? [activeTrack] : tracks.filter(t => !t.isArchived);
+    return visibleLedgerTracks.map(t => {
       const rawTrackStudents = (students || []).filter(s => {
         if (
           isMishkatTrack(t)
@@ -557,9 +565,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         ) {
           return false;
         }
-        const circle = circles.find(c => c.id === s.circleId);
-        const stTrackId = s.trackId || circle?.trackId;
-        return stTrackId === t.id;
+        return resolveStudentTrackId(s, circles) === t.id;
       });
       const trackStudents = deduplicateStudentsByName(rawTrackStudents);
       const feeInfo = resolveTrackSubscriptionFee(t, todayHijriDay, defaultFee);
@@ -580,7 +586,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         stats: trackStats
       };
     });
-  }, [tracks, students, circles, studentSubscriptions, currentCycle, selectedCycleFilter, defaultFee, todayHijriDay, knownCustomCycles, activeHijriYear]);
+  }, [tracks, activeTrack, settings?.mishkatBatches, students, circles, studentSubscriptions, currentCycle, selectedCycleFilter, defaultFee, todayHijriDay, knownCustomCycles, activeHijriYear]);
 
   const normalizeSelectedOrCustomCycle = (raw: string | undefined | null): string => {
     const trimmed = (raw || '').trim();
@@ -591,8 +597,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
 
   const handleOpenPayment = (studentId: string) => {
     const student = students.find(s => s.id === studentId);
-    const circle = circles.find(c => c.id === student?.circleId);
-    const assignedTrackId = student?.trackId || circle?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
+    const assignedTrackId = resolveStudentTrackId(student, circles) || activeTrack?.id || tracks[0]?.id || 't-1';
     const targetTrack = tracks.find(t => t.id === assignedTrackId);
     const studentFee = isMishkatActive
       ? resolveMishkatCycleFee(student?.joinDate || student?.createdAt, mishkatCycleCfg, defaultFee).amount
@@ -675,8 +680,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     }
   ) => {
     const student = students.find(s => s.id === studentId);
-    const circle = circles.find(c => c.id === student?.circleId);
-    const assignedTrackId = student?.trackId || circle?.trackId || (activeTrack?.id || tracks[0]?.id || 't-1');
+    const assignedTrackId = resolveStudentTrackId(student, circles) || activeTrack?.id || tracks[0]?.id || 't-1';
     const targetTrack = tracks.find(t => t.id === assignedTrackId);
     const studentFee = isMishkatActive || isMishkatTrack(targetTrack)
       ? resolveMishkatCycleFee(student?.joinDate || student?.createdAt, mishkatCycleCfg, defaultFee).amount
@@ -1316,7 +1320,8 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <tbody className="divide-y divide-stone-100 dark:divide-stone-800 text-stone-700 dark:text-stone-200">
               {filteredStudents.map((st, idx) => {
                 const circle = circles.find(c => c.id === st.circleId);
-                const studentTrack = tracks.find(t => t.id === (st.trackId || circle?.trackId)) || tracks[0];
+                const resolvedStTrackId = resolveStudentTrackId(st, circles);
+                const studentTrack = (resolvedStTrackId ? tracks.find(t => t.id === resolvedStTrackId) : undefined) || activeTrack || tracks[0];
                 const mishkatFeeInfo = isMishkatActive
                   ? resolveMishkatCycleFee(st.joinDate || st.createdAt, mishkatCycleCfg, defaultFee)
                   : null;

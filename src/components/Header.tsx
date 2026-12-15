@@ -9,7 +9,7 @@ import { auth } from '../firebase';
 import { isLocalDemoMode } from '../demoMode';
 import { hasFullAccess } from '../types';
 import { formatHijriDate } from '../utils/hijriDate';
-import { RenderEntityIcon, isTextLogoIcon } from './CircleIconLibrary';
+import { stripTrackThemeSuffix } from '../services/trackScope';
 
 interface HeaderProps {
   onToggleSidebar?: () => void;
@@ -122,9 +122,9 @@ export const Header: React.FC<HeaderProps> = ({
             }}
             title={canOpenAdminSettings ? "الانتقال إلى الإعدادات والنسخ الاحتياطي" : (settings?.name || 'مقرأة غيث الغيم')}
             aria-label="الانتقال إلى الإعدادات"
-            className="flex items-center gap-2 text-right p-1 -m-1 rounded-2xl hover:bg-[#722F37]/5 active:scale-98 transition group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#722F37]/30 shrink-0"
+            className="flex items-center gap-2.5 sm:gap-3 text-right p-1 -m-1 rounded-2xl hover:bg-[#722F37]/5 active:scale-98 transition group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#722F37]/30 shrink-0"
           >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl sm:rounded-2xl bg-white border border-[#E0D0D4] flex items-center justify-center p-1 shadow-xs overflow-hidden group-hover:border-[#722F37]/50 group-hover:shadow-sm transition shrink-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-white border border-[#E0D0D4] flex items-center justify-center p-1 shadow-xs overflow-hidden group-hover:border-[#722F37]/50 group-hover:shadow-sm transition shrink-0">
               {settings?.logoUrl ? (
                 <img
                   src={settings.logoUrl}
@@ -132,14 +132,14 @@ export const Header: React.FC<HeaderProps> = ({
                   className="w-full h-full object-contain group-hover:scale-105 transition duration-200"
                 />
               ) : (
-                <span className="text-theme-primary font-quran font-bold text-xs">غيث</span>
+                <span className="text-theme-primary font-quran font-bold text-sm">غيث</span>
               )}
             </div>
             <div className="hidden xs:block sm:block">
-              <h1 className="text-xs sm:text-base font-bold font-quran text-stone-900 leading-tight group-hover:text-[#722F37] transition truncate max-w-[95px] sm:max-w-none">
+              <h1 className="text-sm sm:text-base lg:text-lg font-bold font-quran text-stone-900 leading-tight group-hover:text-[#722F37] transition truncate max-w-[130px] sm:max-w-none">
                 {settings?.name || 'مقرأة غيث الغيم'}
               </h1>
-              <p className="text-[10px] text-stone-500 hidden sm:block group-hover:text-stone-700 transition">
+              <p className="text-[11px] sm:text-xs font-medium text-stone-500 hidden sm:block group-hover:text-stone-700 transition leading-snug">
                 {settings?.subtitle || 'المقرأة القرآنية النموذجية'}
               </p>
             </div>
@@ -151,31 +151,21 @@ export const Header: React.FC<HeaderProps> = ({
             <span>{formatHijriDate(new Date(), { includeWeekday: true })}</span>
           </div>
 
-          {/* محدد المسارات القرآني العام الشامل (نظيف وبدون إيموجيات مؤقتة) */}
+          {/* محدد المسارات القرآني العام الشامل */}
           <div className="relative flex items-center gap-1.5 min-w-0">
             {(() => {
               const activeHeaderTrack =
                 selectedTrackId && selectedTrackId !== 'all'
                   ? tracks.find(t => t.id === selectedTrackId)
                   : null;
-              if (!activeHeaderTrack) return null;
-              if (activeHeaderTrack.logoUrl) {
-                return (
-                  <img
-                    src={activeHeaderTrack.logoUrl}
-                    alt={activeHeaderTrack.name}
-                    className="w-7 h-7 rounded-lg object-contain border border-stone-200 bg-white p-0.5 shrink-0"
-                  />
-                );
-              }
-              const trackTextLogo = (activeHeaderTrack.textLogo || activeHeaderTrack.logoText || '').trim();
-              if (trackTextLogo) {
-                return <RenderEntityIcon icon={trackTextLogo} />;
-              }
-              if (isTextLogoIcon(activeHeaderTrack.icon)) {
-                return <RenderEntityIcon icon={activeHeaderTrack.icon} />;
-              }
-              return null;
+              if (!activeHeaderTrack?.logoUrl) return null;
+              return (
+                <img
+                  src={activeHeaderTrack.logoUrl}
+                  alt={stripTrackThemeSuffix(activeHeaderTrack.name, activeHeaderTrack)}
+                  className="w-7 h-7 rounded-lg object-contain border border-stone-200 bg-white p-0.5 shrink-0"
+                />
+              );
             })()}
             <div className="relative flex items-center min-w-0">
               <select
@@ -190,26 +180,11 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
               >
                 <option value="all">كافة المسارات</option>
-                {tracks.filter(t => !t.isArchived).map(t => {
-                  const cleanTrackName = (t.name || '').replace(/[🪴🤎]/g, '').trim();
-                  const rawIcon = (t.icon || '').trim();
-                  const trackTextLogo = (t.textLogo || t.logoText || '').trim();
-                  const iconPrefix = rawIcon && rawIcon !== '🤎'
-                    ? (rawIcon === 'sprout'
-                        ? '🪴 '
-                        : rawIcon === 'leaf'
-                        ? '🌿 '
-                        : isTextLogoIcon(rawIcon)
-                        ? `${rawIcon} • `
-                        : `${rawIcon} `)
-                    : '';
-                  const textLogoSuffix = trackTextLogo ? ` (${trackTextLogo})` : '';
-                  return (
-                    <option key={t.id} value={t.id}>
-                      {`${iconPrefix}${cleanTrackName}${textLogoSuffix}`}
-                    </option>
-                  );
-                })}
+                {tracks.filter(t => !t.isArchived).map(t => (
+                  <option key={t.id} value={t.id}>
+                    {stripTrackThemeSuffix(t.name, t)}
+                  </option>
+                ))}
               </select>
               <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2 text-stone-400">
                 <ChevronDown className="w-3.5 h-3.5 text-[#8E5364]" />

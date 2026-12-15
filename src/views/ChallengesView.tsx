@@ -17,6 +17,11 @@ import {
   deduplicateStudentsByName
 } from '../types';
 import { formatHijriDate, formatHijriShort, formatHijriDateTime, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedChallenges,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 export const ChallengesView: React.FC = () => {
   const {
@@ -55,14 +60,12 @@ export const ChallengesView: React.FC = () => {
     setSelectedDate(newDate);
   };
 
-  const availableChallenges = React.useMemo(() => {
-    if (!selectedTrackId || selectedTrackId === 'all') return challenges;
-    return challenges.filter(ch => {
-      const resolvedTrackId =
-        ch.trackId || (ch.circleId ? circles.find(c => c.id === ch.circleId)?.trackId : undefined);
-      return !resolvedTrackId || resolvedTrackId === selectedTrackId;
-    });
-  }, [challenges, selectedTrackId, circles]);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  const availableChallenges = React.useMemo(
+    () => getTrackScopedChallenges({ challenges, circles, activeTrackId }),
+    [challenges, activeTrackId, circles]
+  );
 
   const activeChallenges = React.useMemo(
     () => availableChallenges.filter(ch => !ch.isArchived && ch.status !== 'archived'),
@@ -82,11 +85,15 @@ export const ChallengesView: React.FC = () => {
   );
 
   const [selectedChallengeId, setSelectedChallengeId] = useState<string>(
-    activeChallenges[0]?.id || availableChallenges[0]?.id || challenges[0]?.id || ''
+    activeChallenges[0]?.id || availableChallenges[0]?.id || ''
   );
 
   React.useEffect(() => {
-    if (displayedChallenges.length > 0 && !displayedChallenges.some(c => c.id === selectedChallengeId)) {
+    if (displayedChallenges.length === 0) {
+      if (selectedChallengeId !== '') setSelectedChallengeId('');
+      return;
+    }
+    if (!displayedChallenges.some(c => c.id === selectedChallengeId)) {
       setSelectedChallengeId(displayedChallenges[0].id);
     }
   }, [displayedChallenges, selectedChallengeId]);
@@ -174,8 +181,7 @@ export const ChallengesView: React.FC = () => {
     displayedChallenges.find(c => c.id === selectedChallengeId) ||
     displayedChallenges[0] ||
     activeChallenges[0] ||
-    availableChallenges[0] ||
-    challenges[0];
+    availableChallenges[0];
 
   const isViewingArchivedChallenge = Boolean(
     activeTab === 'archived' || currentChallenge?.isArchived || currentChallenge?.status === 'archived'
@@ -193,9 +199,7 @@ export const ChallengesView: React.FC = () => {
 
   const activeStudents = React.useMemo(() => {
     const filtered = students.filter(s => {
-      const circle = circles.find(c => c.id === s.circleId);
-      const stTrackId = s.trackId || circle?.trackId;
-      if (selectedTrackId && selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
+      if (!studentBelongsToTrack(s, circles, activeTrackId)) return false;
 
       if (!isViewingArchivedChallenge) {
         return isMishkatMode
@@ -210,7 +214,7 @@ export const ChallengesView: React.FC = () => {
       return !isArchivedSt || hasSubmissionInChallenge;
     });
     return !isViewingArchivedChallenge ? deduplicateStudentsByName(filtered) : filtered;
-  }, [students, circles, tracks, selectedTrackId, isViewingArchivedChallenge, studentChallengeSubmissions, currentChallenge?.id, isMishkatMode, settings?.mishkatBatches]);
+  }, [students, circles, tracks, activeTrackId, isViewingArchivedChallenge, studentChallengeSubmissions, currentChallenge?.id, isMishkatMode, settings?.mishkatBatches]);
 
   const trackCircles = circles.filter(
     c =>
@@ -343,7 +347,7 @@ export const ChallengesView: React.FC = () => {
     } else {
       const created = await createChallenge({
         ...challengeForm,
-        trackId: tracks[0]?.id || 't-1'
+        trackId: activeTrackId || currentChallenge?.trackId || tracks[0]?.id || 't-1'
       });
       if (created?.id) {
         setSelectedChallengeId(created.id);
@@ -1315,7 +1319,9 @@ export const ChallengesView: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {activeStudents.filter(s => s.partnerStudentId).map(student => {
-              const partner = students.find(s => s.id === student.partnerStudentId);
+              const partner = activeTrackId
+                ? activeStudents.find(s => s.id === student.partnerStudentId)
+                : students.find(s => s.id === student.partnerStudentId);
               const sub = studentChallengeSubmissions.find(
                 c => c.challengeId === currentChallenge?.id && c.studentId === student.id
               );

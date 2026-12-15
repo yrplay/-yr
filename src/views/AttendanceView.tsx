@@ -19,6 +19,11 @@ import {
 } from '../types';
 import { HijriDateNavigationBar, formatHijriDate, formatHijriDateTime, getHijriParts, getStudyWeekInfo, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedCircles,
+  getTrackScopedPlans
+} from '../services/trackScope';
 
 interface HonorsBoardStudentItem {
   id: string;
@@ -47,11 +52,11 @@ export const AttendanceView: React.FC = () => {
     [settings?.mishkatBatches]
   );
 
-  const availableCircles = React.useMemo(() => {
-    const base = circles.filter(c => !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
-    if (!selectedTrackId || selectedTrackId === 'all') return base;
-    return base.filter(c => c.trackId === selectedTrackId);
-  }, [circles, selectedTrackId, isMishkatMode, mishkatArchivedBatchIds]);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const availableCircles = React.useMemo(
+    () => getTrackScopedCircles({ circles, tracks, activeTrackId, settings }),
+    [circles, tracks, activeTrackId, settings]
+  );
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'early_prep' | 'absent' | 'archived'>('all');
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
@@ -181,8 +186,8 @@ export const AttendanceView: React.FC = () => {
   }, [availableCircles, selectedCircleId, setSelectedCircleId]);
 
   const activeCircle = React.useMemo(
-    () => availableCircles.find(c => c.id === selectedCircleId) || availableCircles[0] || circles[0],
-    [availableCircles, selectedCircleId, circles]
+    () => availableCircles.find(c => c.id === selectedCircleId) || availableCircles[0] || null,
+    [availableCircles, selectedCircleId]
   );
   const activeTrack = React.useMemo(
     () => tracks.find(t => t.id === activeCircle?.trackId),
@@ -191,27 +196,31 @@ export const AttendanceView: React.FC = () => {
   const [archiveChoiceStudent, setArchiveChoiceStudent] = useState<{ id: string; name: string; missedCount?: number } | null>(null);
 
   const circleStudents = React.useMemo(
-    () =>
-      deduplicateStudentsByName(
+    () => {
+      if (!activeCircle) return [];
+      return deduplicateStudentsByName(
         students.filter(s => {
-          if (s.circleId !== activeCircle?.id) return false;
+          if (s.circleId !== activeCircle.id) return false;
           if (isMishkatMode) {
             return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
           }
           return !isStudentEffectivelyArchived(s, circles, tracks);
         })
-      ),
-    [students, circles, tracks, activeCircle?.id, isMishkatMode, settings?.mishkatBatches]
+      );
+    },
+    [students, circles, tracks, activeCircle, isMishkatMode, settings?.mishkatBatches]
   );
   const archivedCircleStudents = React.useMemo(
-    () =>
-      students.filter(
+    () => {
+      if (!activeCircle) return [];
+      return students.filter(
         s =>
-          s.circleId === activeCircle?.id &&
+          s.circleId === activeCircle.id &&
           isStudentEffectivelyArchived(s, circles, tracks) &&
           !(isMishkatMode && s.batchId && mishkatArchivedBatchIds.has(s.batchId))
-      ),
-    [students, circles, tracks, activeCircle?.id, isMishkatMode, mishkatArchivedBatchIds]
+      );
+    },
+    [students, circles, tracks, activeCircle, isMishkatMode, mishkatArchivedBatchIds]
   );
 
   const isSelectedDateThursday = React.useMemo(() => {
@@ -237,15 +246,15 @@ export const AttendanceView: React.FC = () => {
 
   // Active Monthly Plan for the selected circle/track (preferring latest non-historical active plan)
   const activeMonthlyPlan = React.useMemo(() => {
-    const all = monthlyPlans || [];
-    const nonHistorical = all.filter(p => !isPlanHistoricalOrArchived(p, all));
-    const pool = nonHistorical.length > 0 ? nonHistorical : all.filter(p => p.status === 'active');
-    if (activeCircle?.trackId) {
-      const byTrack = [...pool].reverse().find(p => p.trackId === activeCircle.trackId);
-      if (byTrack) return byTrack;
-    }
-    return [...pool].reverse()[0] || all[all.length - 1];
-  }, [monthlyPlans, activeCircle?.trackId]);
+    const scopedPlans = getTrackScopedPlans({
+      plans: monthlyPlans || [],
+      circles,
+      activeTrackId: activeCircle?.trackId || activeTrackId
+    });
+    const nonHistorical = scopedPlans.filter(p => !isPlanHistoricalOrArchived(p, scopedPlans));
+    const pool = nonHistorical.length > 0 ? nonHistorical : scopedPlans.filter(p => p.status === 'active');
+    return [...pool].reverse()[0] || scopedPlans[scopedPlans.length - 1] || null;
+  }, [monthlyPlans, circles, activeCircle?.trackId, activeTrackId]);
 
   // Shared Sunday–Thursday Study Week Info
   const selectedStudyWeekInfo = React.useMemo(() => {
@@ -1501,14 +1510,20 @@ export const AttendanceView: React.FC = () => {
 
   const groupCompetitionLeaderboard = React.useMemo(() => {
     const todayIso = getTodayISO();
-    const activeCirclesList = availableCircles.length > 0 ? availableCircles : circles.filter(c => !c.isArchived);
+    const activeCirclesList = availableCircles;
     const daysToEvaluate = competitionDaysISO.filter(d => d <= todayIso);
     const effectiveDays = daysToEvaluate.length > 0 ? daysToEvaluate : [selectedDate || todayIso];
 
     const rows = activeCirclesList.map(circle => {
       const trackObj = tracks.find(t => t.id === circle.trackId);
-      const cStudents = students.filter(
-        s => s.circleId === circle.id && !isStudentEffectivelyArchived(s, circles, tracks)
+      const cStudents = deduplicateStudentsByName(
+        students.filter(s => {
+          if (s.circleId !== circle.id) return false;
+          if (isMishkatTrack(trackObj)) {
+            return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
+          }
+          return !isStudentEffectivelyArchived(s, circles, tracks);
+        })
       );
       const studentCount = cStudents.length;
 

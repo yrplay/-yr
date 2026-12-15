@@ -22,6 +22,13 @@ import {
 } from '../types';
 import { HijriDateNavigationBar, formatHijriDate, formatHijriShort, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { NOORANIA_LESSONS, isStudentDefaultNoorania, formatNooraniaRangeLabel, formatDailyStepLabel } from './MonthlyPlansView';
+import {
+  normalizeActiveTrackId,
+  getTrackScopedCircles,
+  getTrackScopedAtqini,
+  resolveStudentTrackId,
+  studentBelongsToTrack
+} from '../services/trackScope';
 
 /**
  * دالة مساعدة لحساب عدد أوجه القرآن الكريم تقريبياً وبدقة
@@ -256,11 +263,12 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
     [settings?.mishkatBatches]
   );
 
-  const availableCircles = useMemo(() => {
-    const base = circles.filter(c => !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId)));
-    if (!selectedTrackId || selectedTrackId === 'all') return base;
-    return base.filter(c => c.trackId === selectedTrackId);
-  }, [circles, selectedTrackId, isMishkatMode, mishkatArchivedBatchIds]);
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  const availableCircles = useMemo(
+    () => getTrackScopedCircles({ circles, tracks, activeTrackId, settings }),
+    [circles, tracks, activeTrackId, settings]
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeModalStudentId, setActiveModalStudentId] = useState<string | null>(null);
@@ -281,24 +289,25 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
 
   const getActiveAtqiniAssignment = (student: Student | null | undefined, dateIso = selectedDate): AtqiniAssignment | null => {
     if (!atqiniAssignments || atqiniAssignments.length === 0) return null;
-    const stCircle = circles.find(c => c.id === student?.circleId);
-    const stTrackId = student?.trackId || stCircle?.trackId || selectedTrackId;
-    const activeTrackAssignments = atqiniAssignments.filter(
-      a => !Boolean(a?.isArchived || (a as any)?.archived) && (!a.trackId || !stTrackId || a.trackId === stTrackId)
+    const stTrackId = resolveStudentTrackId(student, circles) || activeTrackId;
+    const trackScoped = getTrackScopedAtqini({
+      assignments: atqiniAssignments,
+      circles,
+      activeTrackId: stTrackId
+    });
+    const activeTrackAssignments = trackScoped.filter(
+      a => !Boolean(a?.isArchived || (a as any)?.archived)
     );
     return (
       activeTrackAssignments.find(a => a.publishedDate === dateIso) ||
       activeTrackAssignments[0] ||
-      atqiniAssignments.find(a => !Boolean(a?.isArchived || (a as any)?.archived)) ||
-      atqiniAssignments[0] ||
       null
     );
   };
 
   const getScheduledAtqiniInfo = (student: Student | null | undefined, dateIso = selectedDate) => {
     const ass = getActiveAtqiniAssignment(student, dateIso);
-    const stCircle = circles.find(c => c.id === student?.circleId);
-    const stTrackId = student?.trackId || stCircle?.trackId || selectedTrackId;
+    const stTrackId = resolveStudentTrackId(student, circles) || activeTrackId;
     const activePlan = (monthlyPlans || []).find(p => p.trackId === stTrackId && (p.status === 'active' || (p as any).isActive));
     const title = ass?.title || 'واجب «أتقني» اليومي للتجويد';
     const rule = ass?.tajweedRule || (activePlan as any)?.tajweedRule || 'تطبيق أحكام التجويد المقررة';
@@ -343,7 +352,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
   const selectedCircle = circles.find(c => c.id === selectedCircleId);
   const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const modalStudent = students.find(s => s.id === activeModalStudentId);
-  const modalTrack = tracks.find(t => t.id === modalStudent?.trackId) || tracks[0];
+  const modalTrack = tracks.find(t => t.id === resolveStudentTrackId(modalStudent, circles)) || selectedTrackObj || tracks[0];
   const isModalSaqaa = isSaqaaTrack(modalTrack);
 
   // حساب بيانات كشف سجل الطالبة المحددة
@@ -361,8 +370,9 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
 
   const studentTrack = useMemo(() => {
     if (!viewingStudentRecord) return null;
-    return tracks.find(t => t.id === viewingStudentRecord.trackId) || tracks[0];
-  }, [viewingStudentRecord, tracks]);
+    const stTrackId = resolveStudentTrackId(viewingStudentRecord, circles);
+    return (stTrackId ? tracks.find(t => t.id === stTrackId) : undefined) || selectedTrackObj || tracks[0];
+  }, [viewingStudentRecord, circles, tracks, selectedTrackObj]);
 
   const studentScore = useMemo(() => {
     if (!viewingStudentRecord) return null;
@@ -594,11 +604,15 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
   // تصفية الطالبات (إخفاء المؤرشفات أو التابعات لحلقات/دفعات مؤرشفة من شاشة التسميع اليومي)
   const circleStudents = useMemo(() => {
     let list = students.filter(s => {
+      if (!studentBelongsToTrack(s, circles, activeTrackId)) return false;
       if (isMishkatMode) {
         return !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches);
       }
       return !isStudentEffectivelyArchived(s, circles, tracks);
     });
+    if (activeTrackId && availableCircles.length === 0) {
+      return [];
+    }
     if (selectedCircleId) {
       list = list.filter(s => s.circleId === selectedCircleId);
     }
@@ -609,7 +623,7 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
       );
     }
     return list;
-  }, [students, circles, tracks, selectedCircleId, searchQuery, isMishkatMode, settings?.mishkatBatches]);
+  }, [students, circles, tracks, activeTrackId, availableCircles.length, selectedCircleId, searchQuery, isMishkatMode, settings?.mishkatBatches]);
 
   // فتح نافذة الرصد مع دعم تعديل السجلات السابقة ورصد واجب أتقني اليومي
   const handleOpenModal = (studentId: string, customRecord?: any, focusAtqini?: boolean) => {

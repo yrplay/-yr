@@ -7,7 +7,7 @@ export type InstitutionAssetCategory =
   | 'track-logo';
 
 export const MAX_RAW_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB max raw upload file
-export const MAX_INLINE_DATA_URL_LENGTH = 48_000; // ~48 KB target for instant cross-device sync
+export const MAX_INLINE_DATA_URL_LENGTH = 95_000; // < 100 KB target for instant cross-device sync
 export const MAX_FIRESTORE_INLINE_IMAGE_BYTES = 160_000; // Hard ceiling for inline Firestore asset
 
 export class ImageStorageError extends Error {
@@ -202,6 +202,65 @@ export const getCachedAssetUrl = (
   }
 };
 
+export const INSTITUTION_LOGO_LOCAL_KEY = 'ghaith_institution_logo_v1';
+
+export interface LocalInstitutionLogoCache {
+  logoUrl: string;
+  updatedAt: number;
+}
+
+export const readLocalInstitutionLogo = (
+  storageObj: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' && window.localStorage
+    ? window.localStorage
+    : null
+): LocalInstitutionLogoCache | null => {
+  if (!storageObj) return null;
+  try {
+    const raw = storageObj.getItem(INSTITUTION_LOGO_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && typeof parsed.logoUrl === 'string') {
+        return {
+          logoUrl: parsed.logoUrl,
+          updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0
+        };
+      }
+    }
+    const legacyCached = storageObj.getItem(`${ASSET_CACHE_PREFIX}institution-logo`);
+    if (legacyCached) {
+      return { logoUrl: legacyCached, updatedAt: 0 };
+    }
+  } catch {}
+  return null;
+};
+
+export const writeLocalInstitutionLogo = (
+  logoUrl: string,
+  updatedAtMs: number = Date.now(),
+  storageObj: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = typeof window !== 'undefined' &&
+  window.localStorage
+    ? window.localStorage
+    : null
+): void => {
+  if (!storageObj) return;
+  const payload = JSON.stringify({ logoUrl: logoUrl || '', updatedAt: updatedAtMs });
+  try {
+    storageObj.setItem(INSTITUTION_LOGO_LOCAL_KEY, payload);
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      for (const dKey of ['ghaith_pwa_icon_cache_v1', 'ghaith_honors_custom_bg_v1']) {
+        try {
+          storageObj.removeItem(dKey);
+        } catch {}
+      }
+      try {
+        storageObj.setItem(INSTITUTION_LOGO_LOCAL_KEY, payload);
+      } catch {}
+    }
+  }
+  persistAssetLocallyWithQuotaRecovery('institution-logo', logoUrl || '', storageObj);
+};
+
 /**
  * Ensures an inline data:image/* string stays compact enough for instant
  * Firestore cloud synchronization across desktop, iPad, and mobile devices.
@@ -224,7 +283,7 @@ export const ensureCompactDataUrl = (
     img.onerror = () => resolve(dataUrl);
     img.onload = () => {
       try {
-        const maxDim = 320;
+        const maxDim = 300;
         let width = img.width || maxDim;
         let height = img.height || maxDim;
         if (width > maxDim || height > maxDim) {
@@ -245,7 +304,13 @@ export const ensureCompactDataUrl = (
         ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        for (const quality of [0.82, 0.68, 0.52, 0.4]) {
+        const pngUrl = canvas.toDataURL('image/png');
+        if (pngUrl.length <= maxLength) {
+          resolve(pngUrl);
+          return;
+        }
+
+        for (const quality of [0.88, 0.78, 0.68, 0.55, 0.42]) {
           const webpUrl = canvas.toDataURL('image/webp', quality);
           if (webpUrl.startsWith('data:image/webp') && webpUrl.length <= maxLength) {
             resolve(webpUrl);

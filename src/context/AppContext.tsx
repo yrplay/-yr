@@ -49,6 +49,8 @@ import {
   resolveUserWelcomeConfig,
   writeLocalWelcomeMessages,
   readLocalWelcomeMessages,
+  readLocalDashboardHeroConfigs,
+  writeLocalDashboardHeroConfigs,
   LOGIN_WELCOME_DURATION_MS,
   filterAndSortActiveStaffChatMessages,
   readLocalStaffChatMessages,
@@ -75,7 +77,11 @@ import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { onAuthStateChanged, sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { isLocalDemoMode } from '../demoMode';
-import { uploadImageDataUrl } from '../services/storage';
+import {
+  uploadImageDataUrl,
+  readLocalInstitutionLogo,
+  writeLocalInstitutionLogo
+} from '../services/storage';
 
 export interface StudentScoreSummary {
   studentId: string;
@@ -1483,6 +1489,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (mergedInitialMishkatBatches) {
       hydrated.mishkatBatches = mergedInitialMishkatBatches;
     }
+    const localLogo = readLocalInstitutionLogo();
+    if (localLogo) {
+      const cachedLogoTime = Date.parse(String(hydrated.logoUpdatedAt || '')) || 0;
+      if (localLogo.updatedAt > cachedLogoTime || (!hydrated.logoUrl && localLogo.logoUrl && localLogo.updatedAt === cachedLogoTime)) {
+        hydrated.logoUrl = localLogo.logoUrl;
+        if (localLogo.updatedAt > 0) {
+          hydrated.logoUpdatedAt = new Date(localLogo.updatedAt).toISOString();
+        }
+      }
+    }
     return hydrated;
   });
   const [selectedTrackId, setSelectedTrackIdState] = useState<string | null>(() => {
@@ -2432,6 +2448,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       writeLocalWelcomeMessages(mergedWelcomeMessages);
 
+      const mergedDashboardHeroConfigs: Record<string, any> = {
+        ...readLocalDashboardHeroConfigs(),
+        ...(localSettings.dashboardHeroConfigs || {})
+      };
+      for (const [k, incCfg] of Object.entries(incomingSettings.dashboardHeroConfigs || {})) {
+        if (!incCfg || typeof incCfg !== 'object') continue;
+        const exCfg = mergedDashboardHeroConfigs[k];
+        const incTime = Date.parse((incCfg as any).updatedAt || '') || 0;
+        const exTime = exCfg ? (Date.parse(exCfg.updatedAt || '') || 0) : -1;
+        if (!exCfg || incTime >= exTime) {
+          mergedDashboardHeroConfigs[k] = { ...(exCfg || {}), ...(incCfg as any) };
+        }
+      }
+      writeLocalDashboardHeroConfigs(mergedDashboardHeroConfigs);
+
       const userEmbeddedDeletedChatIds: string[] = [];
       const userEmbeddedChatMessages: any[] = [];
       let userEmbeddedPinnedAnnouncement: any = null;
@@ -2552,11 +2583,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalMishkatBatches(mergedMishkatBatches);
       }
 
+      const localLogoCache = readLocalInstitutionLogo();
+      const localLogoTime = Math.max(
+        Date.parse(String(localSettings.logoUpdatedAt || '')) || 0,
+        localLogoCache?.updatedAt || 0
+      );
+      const incomingLogoTime = Date.parse(String(incomingSettings.logoUpdatedAt || '')) || 0;
+      const localLogoVal =
+        localLogoCache && localLogoCache.updatedAt >= (Date.parse(String(localSettings.logoUpdatedAt || '')) || 0)
+          ? localLogoCache.logoUrl
+          : localSettings.logoUrl || '';
+
+      let resolvedLogoUrl = incomingSettings.logoUrl !== undefined ? incomingSettings.logoUrl : localLogoVal;
+      let resolvedLogoUpdatedAt = incomingSettings.logoUpdatedAt || localSettings.logoUpdatedAt;
+
+      if (localLogoTime > incomingLogoTime) {
+        resolvedLogoUrl = localLogoVal;
+        resolvedLogoUpdatedAt = new Date(localLogoTime).toISOString();
+      } else if (incomingLogoTime > localLogoTime) {
+        resolvedLogoUrl = incomingSettings.logoUrl ?? '';
+        resolvedLogoUpdatedAt = incomingSettings.logoUpdatedAt;
+        writeLocalInstitutionLogo(resolvedLogoUrl || '', incomingLogoTime);
+      } else if (!incomingSettings.logoUrl && localLogoVal) {
+        resolvedLogoUrl = localLogoVal;
+      } else if (incomingSettings.logoUrl) {
+        writeLocalInstitutionLogo(incomingSettings.logoUrl, incomingLogoTime || Date.now());
+      }
+
       const mergedSettings = {
         ...localSettings,
         ...incomingSettings,
+        logoUrl: resolvedLogoUrl,
+        ...(resolvedLogoUpdatedAt ? { logoUpdatedAt: resolvedLogoUpdatedAt } : {}),
         welcomeMessages: mergedWelcomeMessages,
         staffWelcomeConfigs: mergedStaffWelcomeConfigs,
+        dashboardHeroConfigs: mergedDashboardHeroConfigs,
         staffChatMessages: mergedStaffChatMessages,
         deletedStaffChatIds: mergedDeletedChatIds,
         ...(mergedPinnedAnnouncement ? { pinnedStaffAnnouncement: mergedPinnedAnnouncement } : {}),
@@ -2829,6 +2890,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         safeSetItem('ghaith_daily_records_local_v1', masterStateRef.current.dailyRecords);
         safeSetItem('ghaith_challenge_subs_local_v1', masterStateRef.current.studentChallengeSubmissions);
         safeSetItem(STUDENT_PLANS_LOCAL_KEY, masterStateRef.current.studentPlans);
+        if (masterStateRef.current.settings && 'logoUrl' in masterStateRef.current.settings) {
+          const logoTs = Date.parse(String(masterStateRef.current.settings.logoUpdatedAt || '')) || Date.now();
+          writeLocalInstitutionLogo(masterStateRef.current.settings.logoUrl || '', logoTs);
+        }
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(masterStateRef.current));
         } catch {
@@ -6925,6 +6990,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   ): Promise<{ cloudSynced: boolean; queuedOffline: boolean }> => {
     const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
     const next: InstitutionSettings = { ...baseSettings, ...newSettings };
+    if ('logoUrl' in newSettings && (newSettings.logoUrl !== baseSettings.logoUrl || newSettings.logoUpdatedAt)) {
+      const logoTimestamp = newSettings.logoUpdatedAt || new Date().toISOString();
+      next.logoUpdatedAt = logoTimestamp;
+      writeLocalInstitutionLogo(next.logoUrl || '', Date.parse(String(logoTimestamp)) || Date.now());
+    }
     if (newSettings.staffProfiles || newSettings.staffOperations) {
       const mergedOps = mergeStaffProfilesMap(
         mergeStaffProfilesMap(baseSettings.staffProfiles, baseSettings.staffOperations),

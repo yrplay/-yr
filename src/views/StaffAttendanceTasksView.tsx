@@ -47,6 +47,12 @@ import {
   STAFF_CHAT_TTL_MS
 } from '../utils/staffHelpers';
 import {
+  normalizeActiveTrackId,
+  getTrackScopedCircles,
+  getTrackScopedStaff,
+  getStaffCirclesInTrack
+} from '../services/trackScope';
+import {
   deliverNativeOrPwaNotification,
   enableStaffNotifications,
   formatMinutesToArabicTime,
@@ -62,6 +68,8 @@ export const StaffAttendanceTasksView: React.FC = () => {
   const {
     users,
     circles,
+    tracks,
+    selectedTrackId,
     currentUser,
     updateUser,
     settings,
@@ -131,9 +139,24 @@ export const StaffAttendanceTasksView: React.FC = () => {
     showToast(testBody, 'info');
   };
 
-  // Strictly include ONLY Supervisors (مشرفة) and Teachers (معلمة)
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const scopedCircles = React.useMemo(
+    () => getTrackScopedCircles({ circles, tracks, activeTrackId, settings }),
+    [circles, tracks, activeTrackId, settings]
+  );
+
+  // Strictly include ONLY Supervisors (مشرفة) and Teachers (معلمة) scoped to activeTrackId
   // Completely EXCLUDE Founders (مؤسس المنصة) and Platform Owners/Leaders (مالك المنصة / قائدة)
-  const operationalStaffMembers = users.filter(u => isSupervisorOrTeacherOnly(u));
+  const operationalStaffMembers = React.useMemo(() => {
+    const base = users.filter(u => isSupervisorOrTeacherOnly(u));
+    return getTrackScopedStaff({
+      users: base,
+      scopedCircles,
+      allCircles: circles,
+      activeTrackId,
+      includeFullAccessAdmins: false
+    });
+  }, [users, scopedCircles, circles, activeTrackId]);
 
   const allAttendanceRecords = readAllStaffAttendanceRecords(settings);
   const selfTodayRecord =
@@ -1627,10 +1650,11 @@ export const StaffAttendanceTasksView: React.FC = () => {
             const profile = resolveStaffProfile(user, settings);
             const monthlyStats = getStaffMonthlySummary(user.id);
 
-            const assignedCircles =
-              user.role === 'supervisor'
-                ? circles.filter(c => c.supervisorId === user.id || user.circleIds?.includes(c.id))
-                : circles.filter(c => c.teacherId === user.id || user.circleIds?.includes(c.id));
+            const assignedCircles = activeTrackId
+              ? getStaffCirclesInTrack(user, scopedCircles)
+              : user.role === 'supervisor'
+              ? circles.filter(c => c.supervisorId === user.id || user.circleIds?.includes(c.id))
+              : circles.filter(c => c.teacherId === user.id || user.circleIds?.includes(c.id));
 
             return (
               <div

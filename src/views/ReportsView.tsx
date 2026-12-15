@@ -2,7 +2,12 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { FileSpreadsheet, Printer, Calendar, BarChart3 } from 'lucide-react';
 import { formatHijriDate, formatHijriShort, getHijriParts } from '../utils/hijriDate';
-import { isMishkatTrack } from '../types';
+import {
+  normalizeActiveTrackId,
+  stripTrackThemeSuffix,
+  getTrackScopedCircles,
+  getTrackScopedStudents
+} from '../services/trackScope';
 
 const REPORT_TITLES: Record<string, string> = {
   comprehensive_scores: 'التقرير الشامل للدرجات والنسب والترتيب',
@@ -35,7 +40,6 @@ export const ReportsView: React.FC = () => {
     globalSelectedTrackId && globalSelectedTrackId !== 'all'
       ? tracks.find(t => t.id === globalSelectedTrackId) || null
       : null;
-  const isMishkatMode = isMishkatTrack(globalTrackObj);
 
   const [reportType, setReportType] = useState<string>('comprehensive_scores');
   const [selectedCircleId, setSelectedCircleId] = useState<string>('all');
@@ -54,19 +58,32 @@ export const ReportsView: React.FC = () => {
     setSelectedCircleId('all');
   }, [globalSelectedTrackId]);
 
-  const visibleTracks = isMishkatMode && globalTrackObj
-    ? tracks.filter(t => t.id === globalTrackObj.id || isMishkatTrack(t))
-    : tracks;
-  const visibleCircles = selectedTrackId !== 'all'
-    ? circles.filter(c => c.trackId === selectedTrackId)
-    : circles;
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const visibleTracks = globalTrackObj ? [globalTrackObj] : tracks;
+  const visibleCircles = useMemo(
+    () => getTrackScopedCircles({ circles, tracks, activeTrackId, settings }),
+    [circles, tracks, activeTrackId, settings]
+  );
 
-  // Index all available Hijri months across records
+  const trackStudents = useMemo(
+    () =>
+      getTrackScopedStudents({
+        students,
+        circles,
+        tracks,
+        activeTrackId,
+        settings
+      }),
+    [students, circles, tracks, activeTrackId, settings]
+  );
+
+  // Index all available Hijri months across records belonging to the active track's students
   const availableHijriMonths = useMemo(() => {
     const map = new Map<string, string>();
     const todayParts = getHijriParts(new Date());
     map.set(todayParts.monthKey, todayParts.monthLabel);
 
+    const trackStudentIdSet = new Set(trackStudents.map(s => s.id));
     const addDate = (d?: string) => {
       if (!d) return;
       const p = getHijriParts(d);
@@ -75,16 +92,26 @@ export const ReportsView: React.FC = () => {
       }
     };
 
-    attendanceRecords.forEach(r => addDate(r.date || r.recordedAt));
-    dailyRecords.forEach(r => addDate(r.date || r.recordedAt));
-    studentAtqiniSubmissions.forEach(r => addDate(r.updatedAt || r.submittedAt));
-    studentChallengeSubmissions.forEach(r => addDate(r.updatedAt || r.evaluatedAt));
-    studentExamResults.forEach(r => addDate(r.evaluatedAt));
+    attendanceRecords.forEach(r => {
+      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.date || r.recordedAt);
+    });
+    dailyRecords.forEach(r => {
+      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.date || r.recordedAt);
+    });
+    studentAtqiniSubmissions.forEach(r => {
+      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.updatedAt || r.submittedAt);
+    });
+    studentChallengeSubmissions.forEach(r => {
+      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.updatedAt || r.evaluatedAt);
+    });
+    studentExamResults.forEach(r => {
+      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.evaluatedAt);
+    });
 
     return Array.from(map.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
       .map(([key, label]) => ({ key, label }));
-  }, [attendanceRecords, dailyRecords, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults]);
+  }, [activeTrackId, trackStudents, attendanceRecords, dailyRecords, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults]);
 
   const matchesHijriFilter = (dateStr?: string): boolean => {
     if (selectedHijriMonth === 'all' && selectedHijriWeek === 'all') return true;
@@ -95,11 +122,8 @@ export const ReportsView: React.FC = () => {
     return true;
   };
 
-  const filteredStudents = students.filter(student => {
-    const circle = circles.find(c => c.id === student.circleId);
-    const stTrackId = student.trackId || circle?.trackId;
+  const filteredStudents = trackStudents.filter(student => {
     if (selectedCircleId !== 'all' && student.circleId !== selectedCircleId) return false;
-    if (selectedTrackId !== 'all' && stTrackId !== selectedTrackId) return false;
     return student.status === 'active';
   });
 
@@ -431,8 +455,8 @@ export const ReportsView: React.FC = () => {
           <div>
             <label className="block text-xs font-bold text-stone-700 mb-1">تصفية بحسب المسار:</label>
             <select value={selectedTrackId} onChange={event => setSelectedTrackId(event.target.value)} className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]">
-              {!isMishkatMode && <option value="all">جميع المسارات</option>}
-              {visibleTracks.map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
+              {!globalTrackObj && <option value="all">جميع المسارات</option>}
+              {visibleTracks.map(track => <option key={track.id} value={track.id}>{stripTrackThemeSuffix(track.name, track)}</option>)}
             </select>
           </div>
         </div>
