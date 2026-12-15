@@ -57,6 +57,7 @@ import {
   PieChart,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -159,6 +160,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     createStudent,
     saveStudentSubscription,
     closeCurrentMishkatCycleAsBatch,
+    cascadeRestoreCircle,
     showToast
   } = useApp();
 
@@ -3380,38 +3382,65 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
                 {selectedBatchDetail.circlesSummary && selectedBatchDetail.circlesSummary.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {selectedBatchDetail.circlesSummary.map(cs => (
-                      <div
-                        key={cs.circleId}
-                        className="p-3.5 rounded-2xl bg-white border border-[#E8DFD8] flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-stone-900 truncate">{cs.circleName}</p>
-                          <p className="text-[11px] text-stone-500 truncate mt-0.5">
-                            {cs.teacherName ? `المعلمة: ${cs.teacherName}` : 'حلقة مشكاة الغيم'}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <div className="text-left tabular-nums">
-                            <span className="text-xs font-black text-[#8E5364] block">
-                              {cs.studentCount} طالبة
-                            </span>
-                            <span className="text-[10px] text-stone-400 block">
-                              إتقان {cs.avgScorePercent}%
-                            </span>
+                    {selectedBatchDetail.circlesSummary.map(cs => {
+                      const liveCircle = mishkatCircles.find(c => c.id === cs.circleId);
+                      const isCircleArchived = Boolean(
+                        liveCircle &&
+                          (liveCircle.isArchived ||
+                            (liveCircle.batchId && archivedBatchIds.has(liveCircle.batchId)))
+                      );
+                      return (
+                        <div
+                          key={cs.circleId}
+                          className="p-3.5 rounded-2xl bg-white border border-[#E8DFD8] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-xs font-bold text-stone-900 truncate">{cs.circleName}</p>
+                              {isCircleArchived && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                  مؤرشفة
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-500 truncate mt-0.5">
+                              {cs.teacherName ? `المعلمة: ${cs.teacherName}` : 'حلقة مشكاة الغيم'}
+                            </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCircleInBatchDetail(selectedBatchDetail, cs.circleId)}
-                            title="إزالة هذه الحلقة من الدفعة"
-                            aria-label={`إزالة ${cs.circleName} من الدفعة`}
-                            className="p-1 rounded-lg bg-[#FAF6F3] hover:bg-rose-50 text-stone-400 hover:text-rose-700 border border-[#E8DFD8] hover:border-rose-200 transition cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="text-left tabular-nums">
+                              <span className="text-xs font-black text-[#8E5364] block">
+                                {cs.studentCount} طالبة
+                              </span>
+                              <span className="text-[10px] text-stone-400 block">
+                                إتقان {cs.avgScorePercent}%
+                              </span>
+                            </div>
+                            {isCircleArchived && liveCircle && (
+                              <button
+                                type="button"
+                                onClick={() => void cascadeRestoreCircle(liveCircle.id, { restoreLinked: true })}
+                                title="استعادة الحلقة وطالباتها وخططها إلى القوائم النشطة"
+                                aria-label={`استعادة ${cs.circleName}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EBF3EE] hover:bg-[#DCEDDF] text-[#2D5A43] border border-emerald-200 text-[10px] font-bold transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>استعادة</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCircleInBatchDetail(selectedBatchDetail, cs.circleId)}
+                              title="إزالة هذه الحلقة من الدفعة"
+                              aria-label={`إزالة ${cs.circleName} من الدفعة`}
+                              className="p-1 rounded-lg bg-[#FAF6F3] hover:bg-rose-50 text-stone-400 hover:text-rose-700 border border-[#E8DFD8] hover:border-rose-200 transition cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="p-4 rounded-2xl bg-[#FCF9F6] border border-dashed border-[#DFD2C8] text-center text-xs text-stone-500">

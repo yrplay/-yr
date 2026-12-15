@@ -583,7 +583,13 @@ const ensureDefaultTrackIntegrity = (data: any) => {
               const locTime = Date.parse(loc.updatedAt || '') || 0;
               const exTime = ex ? (Date.parse(ex.updatedAt || '') || 0) : -1;
               if (!ex || locTime >= exTime) {
-                byId.set(loc.id, { ...ex, ...loc, trackId: loc.trackId || ex?.trackId || 't-1' });
+                const mergedStudent = { ...ex, ...loc, trackId: loc.trackId || ex?.trackId || 't-1' };
+                if (locTime >= exTime && loc.status === 'active' && !loc.archived) {
+                  delete mergedStudent.archivedAt;
+                  delete mergedStudent.archivedReason;
+                  if (!loc.batchId) delete mergedStudent.batchId;
+                }
+                byId.set(loc.id, mergedStudent);
               }
             });
             studentsList = Array.from(byId.values());
@@ -620,7 +626,14 @@ const ensureDefaultTrackIntegrity = (data: any) => {
               const locTime = Date.parse(loc.updatedAt || '') || 0;
               const exTime = ex ? (Date.parse(ex.updatedAt || '') || 0) : -1;
               if (!ex || locTime >= exTime) {
-                byId.set(loc.id, { ...ex, ...loc, icon: normalizeIconVal(loc.icon || ex?.icon) });
+                const mergedCircle = { ...ex, ...loc, icon: normalizeIconVal(loc.icon || ex?.icon) };
+                if (locTime >= exTime && !loc.isArchived) {
+                  delete mergedCircle.archivedAt;
+                  delete mergedCircle.archivedCycleLabel;
+                  delete mergedCircle.archivedCascadeMeta;
+                  if (!loc.batchId) delete mergedCircle.batchId;
+                }
+                byId.set(loc.id, mergedCircle);
               }
             });
             circlesList = Array.from(byId.values());
@@ -1818,10 +1831,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const cleanLoc = stripUndef(loc);
         const cleanInc = stripUndef(inc);
         const base = locTime >= incTime ? { ...cleanInc, ...cleanLoc } : { ...cleanLoc, ...cleanInc };
-        if (base.isArchived === false) {
+        const winnerObj = locTime >= incTime ? cleanLoc : cleanInc;
+        if (!winnerObj.batchId && 'batchId' in base) {
+          delete (base as any).batchId;
+        }
+        if (base.isArchived === false || base.isLocked === false) {
           delete (base as any).archivedAt;
           delete (base as any).archivedByCircleId;
           delete (base as any).archivedCycleLabel;
+          delete (base as any).archivedCascadeMeta;
+        }
+        if (base.status === 'active' && !base.archived) {
+          delete (base as any).archivedAt;
+          delete (base as any).archivedReason;
         }
         if (base.absenceWarningHistory === false) {
           delete (base as any).absenceWarningReason;
@@ -3652,13 +3674,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ''
     ).trim();
 
+    const circleTrack = currentTracks.find(t => t.id === existingCircle.trackId);
+    const isMishkatCircle = isMishkatTrack(circleTrack);
+    const isSaqaaCircle = isSaqaaTrack(circleTrack);
+    const shouldCreateBatch = options.batchArchive?.createBatchRecord ?? isMishkatCircle;
+
     const targets = computeCircleCascadeTargets(
       existingCircle,
       {
         ...options,
         cycleLabel: explicitCycleLabel || undefined,
         startDateHijri: batchStartDateHijri,
-        endDateHijri: batchEndDateHijri
+        endDateHijri: batchEndDateHijri,
+        isMishkatCircle,
+        isSaqaaCircle
       },
       {
         students: currentStudents,
@@ -3670,10 +3699,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         attendanceRecords: currentAtt
       }
     );
-
-    const circleTrack = currentTracks.find(t => t.id === existingCircle.trackId);
-    const isMishkatCircle = isMishkatTrack(circleTrack);
-    const shouldCreateBatch = options.batchArchive?.createBatchRecord ?? isMishkatCircle;
 
     const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
     const targetBatchName = (
@@ -4140,39 +4165,65 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const existingCircle = currentCircles.find(c => c.id === id);
     if (!existingCircle) return;
     const meta = existingCircle.archivedCascadeMeta;
-
-    const nextCircles = currentCircles.map(c =>
-      c.id === id
-        ? {
-            ...c,
-            isArchived: false,
-            archivedAt: undefined,
-            archivedCycleLabel: undefined,
-            archivedCascadeMeta: undefined,
-            updatedAt: nowIso
-          }
-        : c
+    const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
+    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const archivedBatchIds = new Set(
+      existingBatches.filter(b => b.status === 'archived').map(b => b.id)
     );
+    const circlePrevBatchId = existingCircle.batchId;
+
+    const nextCircles = currentCircles.map(c => {
+      if (c.id !== id) return c;
+      const restoredCircle: Circle = {
+        ...c,
+        isArchived: false,
+        updatedAt: nowIso
+      };
+      delete restoredCircle.archivedAt;
+      delete restoredCircle.archivedCycleLabel;
+      delete restoredCircle.archivedCascadeMeta;
+      delete restoredCircle.batchId;
+      return restoredCircle;
+    });
 
     const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const metaStudentIds = new Set(meta?.studentIds || []);
     const shouldUseMetaStudents = metaStudentIds.size > 0;
+    const circleStudentIds = new Set(
+      currentStudents.filter(s => s.circleId === id).map(s => s.id)
+    );
+
     const nextStudents = currentStudents.map(s => {
       if (s.circleId !== id) return s;
-      const isCascadeArchivedStudent =
+      const reason = s.archivedReason || '';
+      const wasArchivedByCircleOrBatch =
         !shouldUseMetaStudents ||
         metaStudentIds.has(s.id) ||
-        (s.archivedReason || '').includes('أرشفة حلقة') ||
-        (s.archivedReason || '').includes('أرشفة الحلقة');
-      if (!isCascadeArchivedStudent) return s;
-      return {
+        reason.includes('أرشفة حلقة') ||
+        reason.includes('أرشفة الحلقة') ||
+        reason.includes('أرشفة') ||
+        !reason ||
+        Boolean(circlePrevBatchId && s.batchId === circlePrevBatchId && !isAbsenceArchiveReason(reason));
+
+      if (!wasArchivedByCircleOrBatch && s.status !== 'active') {
+        return s;
+      }
+
+      const restoredStudent: Student = {
         ...s,
         status: 'active' as const,
         archived: false,
-        archivedAt: undefined,
-        archivedReason: undefined,
         updatedAt: nowIso
       };
+      delete restoredStudent.archivedAt;
+      delete restoredStudent.archivedReason;
+      if (
+        restoredStudent.batchId &&
+        (restoredStudent.batchId === circlePrevBatchId || archivedBatchIds.has(restoredStudent.batchId))
+      ) {
+        delete restoredStudent.batchId;
+      }
+      return restoredStudent;
     });
 
     const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length ? masterStateRef.current.monthlyPlans : monthlyPlans;
@@ -4194,98 +4245,149 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const metaAttIds = new Set(meta?.attendanceRecordIds || []);
 
     const nextPlans = restoreLinked
-      ? currentPlans.map(p =>
-          metaPlanIds.has(p.id) || p.archivedByCircleId === id
-            ? {
-                ...p,
-                status: 'active' as const,
-                isArchived: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined,
-                updatedAt: nowIso
-              }
-            : p
-        )
+      ? currentPlans.map(p => {
+          const matchesBatchPlan = Boolean(
+            circlePrevBatchId &&
+              p.batchId === circlePrevBatchId &&
+              (!p.circleId || p.circleId === id)
+          );
+          if (!metaPlanIds.has(p.id) && p.archivedByCircleId !== id && !matchesBatchPlan) {
+            return p;
+          }
+          const restoredPlan: MonthlyPlan = {
+            ...p,
+            status: 'active' as const,
+            isArchived: false,
+            updatedAt: nowIso
+          };
+          delete restoredPlan.archivedAt;
+          delete restoredPlan.archivedByCircleId;
+          delete restoredPlan.archivedCycleLabel;
+          if (
+            restoredPlan.batchId &&
+            (restoredPlan.batchId === circlePrevBatchId || archivedBatchIds.has(restoredPlan.batchId))
+          ) {
+            delete restoredPlan.batchId;
+          }
+          return restoredPlan;
+        })
       : currentPlans;
 
     const nextExams = restoreLinked
-      ? currentExams.map(ex =>
-          metaExamIds.has(ex.id) || ex.archivedByCircleId === id
-            ? {
-                ...ex,
-                isArchived: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined,
-                updatedAt: nowIso
-              }
-            : ex
-        )
+      ? currentExams.map(ex => {
+          if (!metaExamIds.has(ex.id) && ex.archivedByCircleId !== id) return ex;
+          const restoredExam: MonthlyExam = {
+            ...ex,
+            isArchived: false,
+            updatedAt: nowIso
+          };
+          delete restoredExam.archivedAt;
+          delete restoredExam.archivedByCircleId;
+          delete restoredExam.archivedCycleLabel;
+          return restoredExam;
+        })
       : currentExams;
 
     const nextAtqini = restoreLinked
-      ? currentAtqini.map(a =>
-          metaAtqiniIds.has(a.id) || a.archivedByCircleId === id
-            ? {
-                ...a,
-                status: 'active' as const,
-                archived: false,
-                isArchived: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined,
-                updatedAt: nowIso
-              }
-            : a
-        )
+      ? currentAtqini.map(a => {
+          if (!metaAtqiniIds.has(a.id) && a.archivedByCircleId !== id) return a;
+          const restoredAtqini: AtqiniAssignment = {
+            ...a,
+            status: 'active' as const,
+            archived: false,
+            isArchived: false,
+            updatedAt: nowIso
+          };
+          delete restoredAtqini.archivedAt;
+          delete restoredAtqini.archivedByCircleId;
+          delete restoredAtqini.archivedCycleLabel;
+          return restoredAtqini;
+        })
       : currentAtqini;
 
     const nextChallenges = restoreLinked
-      ? currentChallenges.map(ch =>
-          metaChallengeIds.has(ch.id) || ch.archivedByCircleId === id
-            ? {
-                ...ch,
-                status: 'active' as const,
-                isArchived: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined,
-                updatedAt: nowIso
-              }
-            : ch
-        )
+      ? currentChallenges.map(ch => {
+          if (!metaChallengeIds.has(ch.id) && ch.archivedByCircleId !== id) return ch;
+          const restoredChallenge: Challenge = {
+            ...ch,
+            status: 'active' as const,
+            isArchived: false,
+            updatedAt: nowIso
+          };
+          delete restoredChallenge.archivedAt;
+          delete restoredChallenge.archivedByCircleId;
+          delete restoredChallenge.archivedCycleLabel;
+          return restoredChallenge;
+        })
       : currentChallenges;
 
     const nextDaily = restoreLinked
-      ? currentDaily.map(r =>
-          metaDailyIds.has(r.id) || r.archivedByCircleId === id
-            ? {
-                ...r,
-                isArchived: false,
-                isLocked: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined
-              }
-            : r
-        )
+      ? currentDaily.map(r => {
+          const matchesCycleLog = Boolean(
+            existingCircle.archivedCycleLabel &&
+              r.archivedCycleLabel === existingCircle.archivedCycleLabel &&
+              (r.circleId === id || circleStudentIds.has(r.studentId))
+          );
+          if (!metaDailyIds.has(r.id) && r.archivedByCircleId !== id && !matchesCycleLog) {
+            return r;
+          }
+          const restoredRec: DailyRecord = {
+            ...r,
+            isArchived: false,
+            isLocked: false
+          };
+          delete restoredRec.archivedAt;
+          delete restoredRec.archivedByCircleId;
+          delete restoredRec.archivedCycleLabel;
+          return restoredRec;
+        })
       : currentDaily;
 
     const nextAtt = restoreLinked
-      ? currentAtt.map(a =>
-          metaAttIds.has(a.id) || a.archivedByCircleId === id
-            ? {
-                ...a,
-                isArchived: false,
-                isLocked: false,
-                archivedAt: undefined,
-                archivedByCircleId: undefined,
-                archivedCycleLabel: undefined
-              }
-            : a
-        )
+      ? currentAtt.map(a => {
+          const matchesCycleAtt = Boolean(
+            existingCircle.archivedCycleLabel &&
+              a.archivedCycleLabel === existingCircle.archivedCycleLabel &&
+              (a.circleId === id || circleStudentIds.has(a.studentId))
+          );
+          if (!metaAttIds.has(a.id) && a.archivedByCircleId !== id && !matchesCycleAtt) {
+            return a;
+          }
+          const restoredAtt: AttendanceRecord = {
+            ...a,
+            isArchived: false,
+            isLocked: false
+          };
+          delete restoredAtt.archivedAt;
+          delete restoredAtt.archivedByCircleId;
+          delete restoredAtt.archivedCycleLabel;
+          return restoredAtt;
+        })
       : currentAtt;
+
+    // If an active batch uses explicit circle selection, include the restored circle without touching archived batch snapshots
+    let nextSettings: InstitutionSettings | undefined;
+    const explicitActiveBatch = existingBatches.find(
+      b => b.status === 'active' && b.hasExplicitCircleSelection
+    );
+    if (explicitActiveBatch && !(explicitActiveBatch.circleIds || []).includes(id)) {
+      const updatedBatches = existingBatches.map(b =>
+        b.id === explicitActiveBatch.id
+          ? {
+              ...b,
+              circleIds: Array.from(new Set([...(b.circleIds || []), id])),
+              updatedAt: nowIso
+            }
+          : b
+      );
+      writeLocalMishkatBatches(updatedBatches);
+      nextSettings = {
+        ...baseSettings,
+        mishkatBatches: updatedBatches
+      };
+      masterStateRef.current.settings = nextSettings;
+      setSettings(nextSettings);
+    }
 
     masterStateRef.current.circles = nextCircles;
     masterStateRef.current.students = nextStudents;
@@ -4334,6 +4436,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     persistState({
       circles: nextCircles,
       students: nextStudents,
+      ...(nextSettings ? { settings: nextSettings } : {}),
       ...(restoreLinked
         ? {
             monthlyPlans: nextPlans,
@@ -4350,13 +4453,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     showToast(
       restoreLinked
-        ? `تمت الاستعادة الشاملة لحلقة «${existingCircle.name}» وخططها واختباراتها وسجلاتها بنجاح`
-        : 'تمت استعادة الحلقة وطالباتها بنجاح'
+        ? `تمت الاستعادة الشاملة لحلقة «${existingCircle.name}» وطالباتها وخططها وسجلاتها بنجاح ✅`
+        : `تمت استعادة حلقة «${existingCircle.name}» وطالباتها إلى القائمة النشطة بنجاح ✅`
     );
   };
 
   const restoreCircle = async (id: string) => {
-    await cascadeRestoreCircle(id, { restoreLinked: false });
+    await cascadeRestoreCircle(id, { restoreLinked: true });
   };
 
   const deleteCircle = async (id: string) => {

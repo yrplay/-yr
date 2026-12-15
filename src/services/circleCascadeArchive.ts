@@ -158,6 +158,8 @@ export const computeCircleCascadeTargets = (
     cycleLabel?: string;
     startDateHijri?: string;
     endDateHijri?: string;
+    isMishkatCircle?: boolean;
+    isSaqaaCircle?: boolean;
   },
   collections: {
     students: Student[];
@@ -200,6 +202,24 @@ export const computeCircleCascadeTargets = (
 
   const plansToArchive = collections.monthlyPlans.filter(p => {
     if (p.status === 'archived' || Boolean(p.isArchived)) return false;
+    const combinedPlanText = `${p.title || ''} ${p.hijriMonth || ''}`.trim();
+    if (options.isMishkatCircle) {
+      if (
+        combinedPlanText.includes('سقاء') ||
+        combinedPlanText.includes('إتقان') ||
+        combinedPlanText.includes('اتقان')
+      ) {
+        return false;
+      }
+    } else if (options.isSaqaaCircle) {
+      if (
+        combinedPlanText.includes('مشكاة') ||
+        combinedPlanText.includes('إتقان') ||
+        combinedPlanText.includes('اتقان')
+      ) {
+        return false;
+      }
+    }
     if (options.targetPlanId && p.id === options.targetPlanId) return true;
     if (p.trackId && p.trackId !== circle.trackId) return false;
     if (p.circleId && p.circleId !== circle.id) return false;

@@ -11,6 +11,7 @@ import {
   Circle,
   CohortStatus,
   hasFullAccess,
+  MonthlyPlan,
   Track,
   TrackCohortItem,
   TrackCustomRequirement,
@@ -79,7 +80,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     (globalSelectedTrackId && globalSelectedTrackId !== 'all') ? globalSelectedTrackId : (tracks[0]?.id || 't-1')
   );
   const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
-  const [showArchived, setShowArchived] = useState(false);
+  const [showArchived, setShowArchived] = useState(true);
   const [circleStudentTab, setCircleStudentTab] = useState<'active' | 'archived'>('active');
   const [studentToCopy, setStudentToCopy] = useState<any>(null);
   const [copyTargetTrackId, setCopyTargetTrackId] = useState<string>('');
@@ -323,13 +324,18 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     [settings?.mishkatBatches]
   );
 
-  const allTrackCircles = circles.filter(c => {
-    if (c.trackId !== currentTrack?.id || c.isArchived) return false;
+  const isCircleArchivedInCurrentTrack = (c: Circle): boolean => {
+    if (c.trackId !== currentTrack?.id) return false;
+    if (c.isArchived) return true;
     if (isMishkatTrack(currentTrack) && c.batchId && archivedMishkatBatchIds.has(c.batchId)) {
-      return false;
+      return true;
     }
-    return true;
-  });
+    return false;
+  };
+
+  const allTrackCircles = circles.filter(
+    c => c.trackId === currentTrack?.id && !isCircleArchivedInCurrentTrack(c)
+  );
   const trackCircles = isCurrentSaqaa
     ? allTrackCircles.filter(circle => {
         if (selectedCohortId) {
@@ -345,7 +351,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       })
     : allTrackCircles;
 
-  const archivedTrackCircles = circles.filter(c => c.trackId === currentTrack?.id && c.isArchived);
+  const archivedTrackCircles = circles.filter(isCircleArchivedInCurrentTrack);
   const trackStudents = deduplicateStudentsByName(
     students.filter(s => {
       if (s.trackId !== currentTrack?.id) return false;
@@ -766,16 +772,49 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     });
   };
 
+  const isPlanEligibleForCircleArchive = (plan: MonthlyPlan, circle: Circle): boolean => {
+    if (plan.status === 'archived' || Boolean(plan.isArchived)) return false;
+    const targetTrack = tracks.find(t => t.id === circle.trackId);
+    if (plan.circleId) {
+      const planCircle = circles.find(c => c.id === plan.circleId);
+      if (planCircle && planCircle.trackId !== circle.trackId) return false;
+      if (plan.circleId !== circle.id) return false;
+    }
+    const resolvedPlanTrackId = plan.trackId || circles.find(c => c.id === plan.circleId)?.trackId;
+    if (resolvedPlanTrackId !== circle.trackId) return false;
+
+    const combinedText = `${plan.title || ''} ${plan.hijriMonth || ''}`.trim();
+    if (isMishkatTrack(targetTrack)) {
+      if (
+        combinedText.includes('سقاء الغيم') ||
+        combinedText.includes('سقاء') ||
+        combinedText.includes('إتقان') ||
+        combinedText.includes('اتقان')
+      ) {
+        return false;
+      }
+    } else if (isSaqaaTrack(targetTrack)) {
+      if (
+        combinedText.includes('مشكاة') ||
+        combinedText.includes('إتقان') ||
+        combinedText.includes('اتقان')
+      ) {
+        return false;
+      }
+    } else if (targetTrack) {
+      if (combinedText.includes('سقاء الغيم') || combinedText.includes('مشكاة الغيم')) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const openCascadeArchiveModal = (circle: Circle, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const nowHijri = getHijriParts();
-    const activeTrackPlan = monthlyPlans.find(
-      p =>
-        p.trackId === circle.trackId &&
-        p.status !== 'archived' &&
-        !p.isArchived &&
-        (!p.circleId || p.circleId === circle.id)
-    );
+    const eligiblePlans = monthlyPlans.filter(p => isPlanEligibleForCircleArchive(p, circle));
+    const activeTrackPlan =
+      eligiblePlans.find(p => p.circleId === circle.id) || eligiblePlans[0];
     const fallbackMonthIdx = nowHijri.day <= 10
       ? (nowHijri.month === 1 ? 12 : nowHijri.month - 1)
       : nowHijri.month;
@@ -815,6 +854,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const cascadeArchivePreview = React.useMemo(() => {
     if (!cascadeArchiveTarget) return null;
     const derivedRangeLabel = formatHijriDateRangeLabel(cascadeArchiveStartHijri, cascadeArchiveEndHijri);
+    const targetTrack = tracks.find(t => t.id === cascadeArchiveTarget.trackId);
     return computeCircleCascadeTargets(
       cascadeArchiveTarget,
       {
@@ -823,7 +863,9 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         cycleLabel: derivedRangeLabel || undefined,
         startDateHijri: cascadeArchiveStartHijri || undefined,
         endDateHijri: cascadeArchiveEndHijri || undefined,
-        targetPlanId: cascadeArchivePlanId || undefined
+        targetPlanId: cascadeArchivePlanId || undefined,
+        isMishkatCircle: isMishkatTrack(targetTrack),
+        isSaqaaCircle: isSaqaaTrack(targetTrack)
       },
       {
         students,
@@ -842,6 +884,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
     cascadeArchiveStartHijri,
     cascadeArchiveEndHijri,
     cascadeArchivePlanId,
+    tracks,
     students,
     monthlyPlans,
     monthlyExams,
@@ -1517,37 +1560,54 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
         )}
       </div>
 
-      {/* Archived Items Section (When Toggled) */}
-      {showArchived && (
+      {/* Archived Items Section (Visibly listed at bottom when archived items exist & showArchived is enabled) */}
+      {showArchived && (archivedTrackCircles.length > 0 || displayedArchivedTracks.length > 0) && (
         <div className="bg-[#FAF7F4] p-5 rounded-3xl border border-dashed border-[#D4C4B7] space-y-4 animate-in fade-in">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-bold text-stone-800 text-sm flex items-center gap-2">
-              <Archive className="w-4 h-4 text-amber-700" />
-              <span>سجل الحلقات والمسارات المؤرشفة (المحذوفة بأمان)</span>
+              <Archive className="w-4 h-4 text-[#9A5643]" />
+              <span>
+                {isMishkatGlobalFilter || isMishkatTrack(currentTrack)
+                  ? `سجل الحلقات المؤرشفة (المحفوظة بأمان) (${archivedTrackCircles.length})`
+                  : 'سجل الحلقات والمسارات المؤرشفة (المحفوظة بأمان)'}
+              </span>
             </h4>
             <span className="text-[11px] text-stone-500">
               جميع سجلات الطالبات والدرجات محفوظة ويمكن استعادتها فوراً
             </span>
           </div>
 
-          {archivedTrackCircles.length === 0 && displayedArchivedTracks.length === 0 ? (
-            <p className="text-xs text-stone-500 text-center py-4">لا توجد عناصر مؤرشفة حالياً.</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {archivedTrackCircles.map(c => (
-                <div key={c.id} className="p-4 bg-white rounded-2xl border border-stone-200 flex items-center justify-between gap-3">
-                  <div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {archivedTrackCircles.map(c => {
+              const linkedBatch = (settings?.mishkatBatches || []).find(
+                b => b.status === 'archived' && (b.id === c.batchId || (b.circleIds || []).includes(c.id))
+              );
+              const enrolledCount = students.filter(s => s.circleId === c.id).length;
+              return (
+                <div key={c.id} className="p-4 bg-white rounded-2xl border border-[#E8DFD8] flex items-center justify-between gap-3 shadow-2xs">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <RenderEntityIcon icon={c.icon} className="text-base" sproutClassName="w-4 h-4 text-[#96503E]" />
-                      <strong className="text-xs text-stone-800">{c.name}</strong>
-                      <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">حلقة مؤرشفة</span>
+                      <strong className="text-xs text-stone-900">{c.name}</strong>
+                      <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-bold">
+                        حلقة مؤرشفة
+                      </span>
+                      {linkedBatch && (
+                        <span className="text-[10px] bg-[#FBF4F6] text-[#8E5364] border border-[#E7D4DA] px-2 py-0.5 rounded-full font-bold">
+                          {linkedBatch.name}
+                        </span>
+                      )}
                       {c.archivedCycleLabel && (
                         <span className="text-[10px] bg-[#FAF6F2] text-theme-primary border border-[#E2D5CC] px-2 py-0.5 rounded-full font-bold">
                           دورة: {c.archivedCycleLabel}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-stone-400 mt-1">المعلمة: {c.teacherName}</div>
+                    <div className="text-[11px] text-stone-500 mt-1 flex items-center gap-2 flex-wrap">
+                      <span>المعلمة: {c.teacherName}</span>
+                      <span>•</span>
+                      <span>{enrolledCount} طالبة</span>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1558,7 +1618,8 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     <span>استعادة الحلقة</span>
                   </button>
                 </div>
-              ))}
+              );
+            })}
 
               {displayedArchivedTracks.map(t => (
                 <div key={t.id} className="p-4 bg-white rounded-2xl border border-stone-200 flex items-center justify-between">
@@ -1579,8 +1640,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                   </button>
                 </div>
               ))}
-            </div>
-          )}
+          </div>
         </div>
       )}
 
@@ -3625,28 +3685,32 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 </div>
               </div>
 
-              {/* Optional specific plan selector if track has multiple active plans */}
-              {monthlyPlans.filter(p => p.trackId === cascadeArchiveTarget.trackId && p.status !== 'archived' && !p.isArchived).length > 0 && (
-                <div>
-                  <label className="block text-xs font-bold text-stone-700 mb-1">
-                    الخطة الشهرية المرتبطة (اختياري)
-                  </label>
-                  <select
-                    value={cascadeArchivePlanId}
-                    onChange={e => setCascadeArchivePlanId(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs bg-white text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
-                  >
-                    <option value="">تحديد تلقائي حسب الشهر الهجري ({cascadeArchivePreview.cycleLabel})</option>
-                    {monthlyPlans
-                      .filter(p => p.trackId === cascadeArchiveTarget.trackId && p.status !== 'archived' && !p.isArchived)
-                      .map(p => (
+              {/* Optional specific plan selector strictly scoped to the target circle's track */}
+              {(() => {
+                const eligibleArchivePlans = monthlyPlans.filter(p =>
+                  isPlanEligibleForCircleArchive(p, cascadeArchiveTarget)
+                );
+                if (eligibleArchivePlans.length === 0) return null;
+                return (
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1">
+                      الخطة الشهرية المرتبطة (اختياري)
+                    </label>
+                    <select
+                      value={cascadeArchivePlanId}
+                      onChange={e => setCascadeArchivePlanId(e.target.value)}
+                      className="w-full px-3 py-2 border border-[#E2D5CC] rounded-xl text-xs bg-white text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                    >
+                      <option value="">تحديد تلقائي حسب الشهر الهجري ({cascadeArchivePreview.cycleLabel})</option>
+                      {eligibleArchivePlans.map(p => (
                         <option key={p.id} value={p.id}>
                           {p.title} ({p.hijriMonth} {p.hijriYear})
                         </option>
                       ))}
-                  </select>
-                </div>
-              )}
+                    </select>
+                  </div>
+                );
+              })()}
 
               {isMishkatTrack(tracks.find(t => t.id === cascadeArchiveTarget.trackId)) && (
                 <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E2D5CC] space-y-3">
@@ -3814,7 +3878,18 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       {/* One-Click Cascade Restore Modal for Archived Circle */}
       {cascadeRestoreTarget && (() => {
         const meta = cascadeRestoreTarget.archivedCascadeMeta;
-        const linkedPlansCount = meta?.planIds?.length ?? monthlyPlans.filter(p => p.archivedByCircleId === cascadeRestoreTarget.id).length;
+        const linkedPlansCount =
+          meta?.planIds?.length ??
+          monthlyPlans.filter(
+            p =>
+              p.archivedByCircleId === cascadeRestoreTarget.id ||
+              Boolean(
+                cascadeRestoreTarget.batchId &&
+                  p.batchId === cascadeRestoreTarget.batchId &&
+                  (!p.circleId || p.circleId === cascadeRestoreTarget.id) &&
+                  (p.isArchived || p.status === 'archived')
+              )
+          ).length;
         const linkedExamsCount = meta?.examIds?.length ?? monthlyExams.filter(e => e.archivedByCircleId === cascadeRestoreTarget.id).length;
         const linkedAtqiniCount = meta?.atqiniIds?.length ?? atqiniAssignments.filter(a => a.archivedByCircleId === cascadeRestoreTarget.id).length;
         const linkedChallengesCount = meta?.challengeIds?.length ?? challenges.filter(ch => ch.archivedByCircleId === cascadeRestoreTarget.id).length;
@@ -3888,7 +3963,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 <button
                   type="button"
                   disabled={isCascadeSubmitting}
-                  onClick={() => handleConfirmCascadeRestore(hasLinkedItems)}
+                  onClick={() => handleConfirmCascadeRestore(true)}
                   className="px-5 py-2 bg-theme-primary hover:bg-theme-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
