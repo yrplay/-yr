@@ -87,8 +87,10 @@ export const UpcomingCohortsView: React.FC = () => {
     selectedTrackId,
     updateSettings,
     launchUpcomingCohort,
+    isPrivacyMode,
     showToast
   } = useApp();
+  const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
   const normalizedSelectedTrackId = normalizeActiveTrackId(selectedTrackId);
 
@@ -716,7 +718,7 @@ export const UpcomingCohortsView: React.FC = () => {
                   : 'text-stone-600 hover:text-stone-900'
               }`}
             >
-              قيد التجهيز ({toArabicDigits(upcomingCount)})
+              قيد التجهيز (<span className={privacyBlur}>{toArabicDigits(upcomingCount)}</span>)
             </button>
             <button
               type="button"
@@ -727,7 +729,7 @@ export const UpcomingCohortsView: React.FC = () => {
                   : 'text-stone-600 hover:text-stone-900'
               }`}
             >
-              دورات منطلقة سابقاً ({toArabicDigits(activatedCount)})
+              دورات منطلقة سابقاً (<span className={privacyBlur}>{toArabicDigits(activatedCount)}</span>)
             </button>
           </div>
 
@@ -756,7 +758,7 @@ export const UpcomingCohortsView: React.FC = () => {
                     }
                   >
                     <span>{cohort.themeIcon || '🌙'}</span>
-                    <span>{cohort.name}</span>
+                    <span className={privacyBlur}>{cohort.name}</span>
                     <span
                       className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
                         isSelected
@@ -764,7 +766,7 @@ export const UpcomingCohortsView: React.FC = () => {
                           : 'bg-[#F3ECE6] text-stone-700'
                       }`}
                     >
-                      {toArabicDigits(count)}
+                      <span className={privacyBlur}>{toArabicDigits(count)}</span>
                     </span>
                   </button>
                 );
@@ -818,7 +820,7 @@ export const UpcomingCohortsView: React.FC = () => {
                 </div>
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-lg sm:text-xl font-black text-stone-900">
+                    <h2 className={`text-lg sm:text-xl font-black text-stone-900 ${privacyBlur}`}>
                       {selectedCohort.name}
                     </h2>
                     {selectedCohort.status === 'activated' ? (
@@ -848,7 +850,10 @@ export const UpcomingCohortsView: React.FC = () => {
                     <span className="inline-flex items-center gap-1.5 font-semibold text-stone-700">
                       <CreditCard className="w-3.5 h-3.5 text-[#8E5364]" />
                       <span>
-                        رسوم التسجيل: {toArabicDigits(selectedCohort.registrationPrice || 0)} ﷼
+                        رسوم التسجيل:{' '}
+                        <span className={privacyBlur}>
+                          {toArabicDigits(selectedCohort.registrationPrice || 0)} ﷼
+                        </span>
                       </span>
                     </span>
                   </div>
@@ -897,12 +902,12 @@ export const UpcomingCohortsView: React.FC = () => {
                   <span className="text-xs font-bold text-stone-600">إجمالي المسجلات</span>
                   <Users className="w-4 h-4 text-[#8E5364]" />
                 </div>
-                <p className="text-2xl font-black text-stone-900 mt-1.5 tabular-nums">
+                <p className={`text-2xl font-black text-stone-900 mt-1.5 tabular-nums ${privacyBlur}`}>
                   {toArabicDigits(cohortStats.total)}
                 </p>
                 <p className="text-[11px] text-stone-500 mt-0.5">
                   {cohortStats.cancelledCount > 0
-                    ? `بالإضافة إلى ${toArabicDigits(cohortStats.cancelledCount)} ملغاة قبل البدء`
+                    ? <>بالإضافة إلى <span className={privacyBlur}>{toArabicDigits(cohortStats.cancelledCount)}</span> ملغاة قبل البدء</>
                     : 'جاهزات للانطلاق الفوري'}
                 </p>
               </div>
@@ -912,7 +917,7 @@ export const UpcomingCohortsView: React.FC = () => {
                   <span className="text-xs font-bold text-stone-600">المستجدات</span>
                   <UserPlus className="w-4 h-4 text-[#9A5643]" />
                 </div>
-                <p className="text-2xl font-black text-[#9A5643] mt-1.5 tabular-nums">
+                <p className={`text-2xl font-black text-[#9A5643] mt-1.5 tabular-nums ${privacyBlur}`}>
                   {toArabicDigits(cohortStats.newCount)}
                 </p>
                 <p className="text-[11px] text-stone-500 mt-0.5">
@@ -925,7 +930,7 @@ export const UpcomingCohortsView: React.FC = () => {
                   <span className="text-xs font-bold text-stone-600">المستمرات المرحّلات</span>
                   <UserCheck className="w-4 h-4 text-[#3F6B58]" />
                 </div>
-                <p className="text-2xl font-black text-[#3F6B58] mt-1.5 tabular-nums">
+                <p className={`text-2xl font-black text-[#3F6B58] mt-1.5 tabular-nums ${privacyBlur}`}>
                   {toArabicDigits(cohortStats.continuingCount)}
                 </p>
                 <p className="text-[11px] text-stone-500 mt-0.5">
@@ -939,16 +944,16 @@ export const UpcomingCohortsView: React.FC = () => {
                   <CreditCard className="w-4 h-4 text-[#8E5364]" />
                 </div>
                 <div className="flex items-baseline gap-2 mt-1.5">
-                  <span className="text-2xl font-black text-emerald-700 tabular-nums">
+                  <span className={`text-2xl font-black text-emerald-700 tabular-nums ${privacyBlur}`}>
                     {toArabicDigits(cohortStats.paidCount + cohortStats.exemptCount)}
                   </span>
                   <span className="text-xs text-stone-400">/</span>
                   <span className="text-lg font-bold text-amber-700 tabular-nums">
-                    {toArabicDigits(cohortStats.pendingCount)} غير مسددة
+                    <span className={privacyBlur}>{toArabicDigits(cohortStats.pendingCount)}</span> غير مسددة
                   </span>
                 </div>
                 <p className="text-[11px] text-stone-500 mt-0.5 tabular-nums">
-                  المحصّل: {toArabicDigits(cohortStats.collectedAmount)} ﷼ • المتبقي: {toArabicDigits(cohortStats.pendingAmount)} ﷼
+                  المحصّل: <span className={privacyBlur}>{toArabicDigits(cohortStats.collectedAmount)} ﷼</span> • المتبقي: <span className={privacyBlur}>{toArabicDigits(cohortStats.pendingAmount)} ﷼</span>
                 </p>
               </div>
             </div>
@@ -1103,7 +1108,7 @@ export const UpcomingCohortsView: React.FC = () => {
                           </td>
                           <td className="py-3 px-3.5 space-y-0.5">
                             {st.phone ? (
-                              <div className="flex items-center gap-1 text-stone-700 font-medium tabular-nums">
+                              <div className={`flex items-center gap-1 text-stone-700 font-medium tabular-nums ${privacyBlur}`}>
                                 <Phone className="w-3 h-3 text-stone-400 shrink-0" />
                                 <span dir="ltr">{st.phone}</span>
                               </div>
@@ -1112,7 +1117,7 @@ export const UpcomingCohortsView: React.FC = () => {
                             )}
                             {st.partnerName && (
                               <div className="text-[11px] text-stone-500">
-                                الرفيقة: <span className="font-semibold text-stone-700">{st.partnerName}</span>
+                                الرفيقة: <span className={`font-semibold text-stone-700 ${privacyBlur}`}>{st.partnerName}</span>
                               </div>
                             )}
                           </td>

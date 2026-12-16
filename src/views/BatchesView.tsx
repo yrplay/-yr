@@ -101,7 +101,8 @@ const DonutChart: React.FC<{
   sublabel: string;
   color: string;
   trackColor?: string;
-}> = ({ percent, label, sublabel, color, trackColor = '#EFE7E0' }) => {
+  privacyBlurClass?: string;
+}> = ({ percent, label, sublabel, color, trackColor = '#EFE7E0', privacyBlurClass = '' }) => {
   const safePercent = Math.max(0, Math.min(100, Math.round(percent || 0)));
   const size = 112;
   const strokeWidth = 11;
@@ -135,12 +136,12 @@ const DonutChart: React.FC<{
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="text-xl font-black text-stone-900 tabular-nums">{safePercent}%</span>
+          <span className={`text-xl font-black text-stone-900 tabular-nums ${privacyBlurClass}`}>{safePercent}%</span>
         </div>
       </div>
       <div className="mt-2.5 text-center">
         <p className="text-xs font-bold text-stone-800">{label}</p>
-        <p className="text-[11px] text-stone-500 mt-0.5 tabular-nums">{sublabel}</p>
+        <p className={`text-[11px] text-stone-500 mt-0.5 tabular-nums ${privacyBlurClass}`}>{sublabel}</p>
       </div>
     </div>
   );
@@ -177,8 +178,10 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     closeCurrentMishkatCycleAsBatch,
     syncArchivedBatchCycleData,
     cascadeRestoreCircle,
-    showToast
+    showToast,
+    isPrivacyMode
   } = useApp();
+  const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
   const mishkatTrack = useMemo(() => {
     const selected = selectedTrackId && selectedTrackId !== 'all'
@@ -2990,7 +2993,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                 الدفعات والأرشيف الشهري — مشكاة الغيم
               </h1>
               <span className="text-[11px] font-bold text-[#8E5364] bg-[#FBF4F6] border border-[#E7D4DA] px-2.5 py-0.5 rounded-lg">
-                {archivedBatches.length + 1} دفعات
+                <span className={privacyBlur}>{archivedBatches.length + 1}</span> دفعات
               </span>
             </div>
             <p className="text-xs sm:text-sm text-stone-500 mt-1">
@@ -3047,7 +3050,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-base sm:text-lg font-bold text-stone-900">
+                    <h3 className={`text-base sm:text-lg font-bold text-stone-900 ${privacyBlur}`}>
                       {liveActiveBatch.name}
                     </h3>
                     <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
@@ -3060,7 +3063,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                       {liveActiveBatch.cycleLabel}
                     </span>
                     <span>·</span>
-                    <span>
+                    <span className={privacyBlur}>
                       {liveActiveBatch.circlesSummary?.map(c => c.circleName).join(' ، ') || 'حلقات مشكاة الغيم'}
                     </span>
                   </p>
@@ -3070,22 +3073,22 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
               <div className="grid grid-cols-3 gap-2.5 shrink-0">
                 <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF7F4] border border-[#EAE1DA]">
                   <span className="text-[11px] text-stone-500 block">الحلقات</span>
-                  <span className="text-base font-black text-stone-900 tabular-nums">
+                  <span className={`text-base font-black text-stone-900 tabular-nums ${privacyBlur}`}>
                     {liveActiveBatch.circleIds.length}
                   </span>
                 </div>
                 <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF7F4] border border-[#EAE1DA]">
                   <span className="text-[11px] text-stone-500 block">المحصّل (شامل المنسحبات)</span>
-                  <span className="text-base font-black text-emerald-700 tabular-nums">
+                  <span className={`text-base font-black text-emerald-700 tabular-nums ${privacyBlur}`}>
                     {liveActiveBatch.financialSummary.totalCollected} ﷼
                   </span>
                   <span className="text-[10px] text-stone-500 block tabular-nums">
-                    منها {getWithdrawnCollectedAmount(liveActiveBatch)} ﷼ من المنسحبات
+                    منها <span className={privacyBlur}>{getWithdrawnCollectedAmount(liveActiveBatch)} ﷼</span> من المنسحبات
                   </span>
                 </div>
                 <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF7F4] border border-[#EAE1DA]">
                   <span className="text-[11px] text-stone-500 block">متوسط الإتقان</span>
-                  <span className="text-base font-black text-[#8E5364] tabular-nums">
+                  <span className={`text-base font-black text-[#8E5364] tabular-nums ${privacyBlur}`}>
                     {liveActiveBatch.statsSummary.successRatePercent}%
                   </span>
                 </div>
@@ -3097,45 +3100,45 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
               <div className="px-3.5 py-2.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-stone-600">إجمالي طالبات الدفعة (البداية)</span>
-                  <span className="text-base font-black text-stone-900 tabular-nums shrink-0">
+                  <span className={`text-base font-black text-stone-900 tabular-nums shrink-0 ${privacyBlur}`}>
                     {liveActiveRetention.totalStarted}
                   </span>
                 </div>
                 <span className="text-[10px] text-stone-500 block mt-0.5 tabular-nums">
-                  المستمرات: {liveActiveRetention.continuingTotal} • المستجدات: {liveActiveRetention.newTotal}
+                  المستمرات: <span className={privacyBlur}>{liveActiveRetention.continuingTotal}</span> • المستجدات: <span className={privacyBlur}>{liveActiveRetention.newTotal}</span>
                 </span>
               </div>
               <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/50 border border-emerald-200/80">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-emerald-800">المستمرات (من دفعة سابقة)</span>
-                  <span className="text-base font-black text-emerald-800 tabular-nums shrink-0">
+                  <span className={`text-base font-black text-emerald-800 tabular-nums shrink-0 ${privacyBlur}`}>
                     {liveActiveRetention.continuingTotal}
                   </span>
                 </div>
                 <span className="text-[10px] text-emerald-700/80 block mt-0.5 tabular-nums">
-                  أكملت الدورة: {liveActiveRetention.continuingCompleted} • سحبت: {liveActiveRetention.continuingWithdrawn}
+                  أكملت الدورة: <span className={privacyBlur}>{liveActiveRetention.continuingCompleted}</span> • سحبت: <span className={privacyBlur}>{liveActiveRetention.continuingWithdrawn}</span>
                 </span>
               </div>
               <div className="px-3.5 py-2.5 rounded-2xl bg-[#FBF4F6] border border-[#E7D4DA]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-[#8E5364]">المستجدات (سجّلن جديداً)</span>
-                  <span className="text-base font-black text-[#8E5364] tabular-nums shrink-0">
+                  <span className={`text-base font-black text-[#8E5364] tabular-nums shrink-0 ${privacyBlur}`}>
                     {liveActiveRetention.newTotal}
                   </span>
                 </div>
                 <span className="text-[10px] text-[#8E5364]/80 block mt-0.5 tabular-nums">
-                  أكملت الدورة: {liveActiveRetention.newCompleted} • سحبت: {liveActiveRetention.newWithdrawn}
+                  أكملت الدورة: <span className={privacyBlur}>{liveActiveRetention.newCompleted}</span> • سحبت: <span className={privacyBlur}>{liveActiveRetention.newWithdrawn}</span>
                 </span>
               </div>
               <div className="px-3.5 py-2.5 rounded-2xl bg-[#FDF6F2] border border-[#E5C3B3]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-[#9A5643]">أكملت / المنسحبات</span>
-                  <span className="text-xs font-black text-[#9A5643] tabular-nums shrink-0">
+                  <span className={`text-xs font-black text-[#9A5643] tabular-nums shrink-0 ${privacyBlur}`}>
                     {liveActiveRetention.completedTotal} / {liveActiveRetention.withdrawnTotal}
                   </span>
                 </div>
                 <span className="text-[10px] text-[#9A5643]/85 block mt-0.5 tabular-nums">
-                  سحب: {liveActiveRetention.newWithdrawn} مستجدة و {liveActiveRetention.continuingWithdrawn} مستمرة
+                  سحب: <span className={privacyBlur}>{liveActiveRetention.newWithdrawn}</span> مستجدة و <span className={privacyBlur}>{liveActiveRetention.continuingWithdrawn}</span> مستمرة
                 </span>
               </div>
             </div>
@@ -3172,7 +3175,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         <div className="flex items-center justify-between px-1">
           <h2 className="text-sm font-bold text-stone-800 flex items-center gap-2">
             <Archive className="w-4 h-4 text-[#9A5643]" />
-            <span>سجل الدفعات السابقة والمؤرشفة ({archivedBatches.length})</span>
+            <span>سجل الدفعات السابقة والمؤرشفة (<span className={privacyBlur}>{archivedBatches.length}</span>)</span>
           </h2>
         </div>
 
@@ -3209,7 +3212,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                           {batch.themeIcon || '🌙'}
                         </div>
                         <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-stone-900 truncate">{batch.name}</h3>
+                          <h3 className={`text-sm font-bold text-stone-900 truncate ${privacyBlur}`}>{batch.name}</h3>
                           <p className="text-[11px] text-stone-500 mt-0.5 truncate">{batch.cycleLabel}</p>
                         </div>
                       </div>
@@ -3262,25 +3265,25 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                         <div className="grid grid-cols-2 gap-1.5 mt-3.5">
                           <div className="px-2.5 py-1.5 rounded-xl bg-[#FCF9F6] border border-[#E8DFD8] flex items-center justify-between gap-1">
                             <span className="text-[10px] font-bold text-stone-600">إجمالي البداية</span>
-                            <span className="text-xs font-black text-stone-900 tabular-nums">
+                            <span className={`text-xs font-black text-stone-900 tabular-nums ${privacyBlur}`}>
                               {cardRet.totalStarted}
                             </span>
                           </div>
                           <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-1">
                             <span className="text-[10px] font-bold text-emerald-800">المستمرات</span>
-                            <span className="text-xs font-black text-emerald-800 tabular-nums">
+                            <span className={`text-xs font-black text-emerald-800 tabular-nums ${privacyBlur}`}>
                               {cardRet.continuingTotal}
                             </span>
                           </div>
                           <div className="px-2.5 py-1.5 rounded-xl bg-[#FBF4F6] border border-[#E7D4DA] flex items-center justify-between gap-1">
                             <span className="text-[10px] font-bold text-[#8E5364]">المستجدات</span>
-                            <span className="text-xs font-black text-[#8E5364] tabular-nums">
+                            <span className={`text-xs font-black text-[#8E5364] tabular-nums ${privacyBlur}`}>
                               {cardRet.newTotal}
                             </span>
                           </div>
                           <div className="px-2.5 py-1.5 rounded-xl bg-[#FDF6F2] border border-[#E5C3B3] flex items-center justify-between gap-1">
                             <span className="text-[10px] font-bold text-[#9A5643]">أكملت / منسحبة</span>
-                            <span className="text-xs font-black text-[#9A5643] tabular-nums">
+                            <span className={`text-xs font-black text-[#9A5643] tabular-nums ${privacyBlur}`}>
                               {cardRet.completedTotal} / {cardRet.withdrawnTotal}
                             </span>
                           </div>
@@ -3291,17 +3294,17 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     <div className="grid grid-cols-2 gap-2 mt-2.5">
                       <div className="p-2.5 rounded-xl bg-[#FCF9F6] border border-[#EFE7E0]">
                         <span className="text-[10px] text-stone-500 block">الحلقات</span>
-                        <span className="text-sm font-black text-stone-900 tabular-nums">
+                        <span className={`text-sm font-black text-stone-900 tabular-nums inline-block ${privacyBlur}`}>
                           {batch.circleIds.length} حلقات
                         </span>
                       </div>
                       <div className="p-2.5 rounded-xl bg-[#FCF9F6] border border-[#EFE7E0]">
                         <span className="text-[10px] text-stone-500 block">المحصّل (شامل المنسحبات)</span>
-                        <span className="text-sm font-black text-emerald-700 tabular-nums block">
+                        <span className={`text-sm font-black text-emerald-700 tabular-nums block ${privacyBlur}`}>
                           {batch.financialSummary.totalCollected} ﷼
                         </span>
                         <span className="text-[10px] text-stone-500 tabular-nums block">
-                          منها {withdrawnCollected} ﷼ من المنسحبات
+                          منها <span className={privacyBlur}>{withdrawnCollected} ﷼</span> من المنسحبات
                         </span>
                       </div>
                     </div>
@@ -3311,7 +3314,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                       <div>
                         <div className="flex items-center justify-between text-[11px] mb-1">
                           <span className="text-stone-500">نسبة النجاح والإتقان</span>
-                          <span className="font-bold text-stone-800 tabular-nums">{batch.statsSummary.successRatePercent}%</span>
+                          <span className={`font-bold text-stone-800 tabular-nums ${privacyBlur}`}>{batch.statsSummary.successRatePercent}%</span>
                         </div>
                         <div className="h-1.5 rounded-full bg-[#EFE7E0] overflow-hidden">
                           <div
@@ -3326,7 +3329,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                       <div>
                         <div className="flex items-center justify-between text-[11px] mb-1">
                           <span className="text-stone-500">التحصيل المالي</span>
-                          <span className="font-bold text-emerald-700 tabular-nums">{collectionPct}%</span>
+                          <span className={`font-bold text-emerald-700 tabular-nums ${privacyBlur}`}>{collectionPct}%</span>
                         </div>
                         <div className="h-1.5 rounded-full bg-[#EFE7E0] overflow-hidden">
                           <div
@@ -3340,9 +3343,11 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
                   <div className="mt-4 pt-3 border-t border-[#F0EAE4] flex items-center justify-between text-[11px]">
                     <span className="text-stone-500">
-                      {batch.withdrawnCount > 0
-                        ? `محفوظة مع ${batch.withdrawnCount} منسحبة`
-                        : 'سجل مكتمل'}
+                      {batch.withdrawnCount > 0 ? (
+                        <>محفوظة مع <span className={privacyBlur}>{batch.withdrawnCount}</span> منسحبة</>
+                      ) : (
+                        'سجل مكتمل'
+                      )}
                     </span>
                     <span className="font-bold text-[#8E5364]">التفاصيل والرسوم البيانية 📊</span>
                   </div>
@@ -3372,7 +3377,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-base sm:text-lg font-bold text-stone-900 truncate">
+                    <h2 className={`text-base sm:text-lg font-bold text-stone-900 truncate ${privacyBlur}`}>
                       {selectedBatchDetail.name}
                     </h2>
                     <span
@@ -3462,7 +3467,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                           : 'bg-[#FAF6F3] text-stone-600 border border-[#E8DFD8]'
                       }`}
                     >
-                      {tab.count}
+                      <span className={privacyBlur}>{tab.count}</span>
                     </span>
                   </button>
                 );
@@ -3485,12 +3490,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     label="نسبة النجاح والتقييم العام"
                     sublabel={`إجمالي الطالبات: ${selectedBatchDetail.initialStudentCount}`}
                     color={selectedBatchDetail.accentColor || '#8E5364'}
+                    privacyBlurClass={privacyBlur}
                   />
                   <DonutChart
                     percent={selectedBatchDetail.statsSummary.attendanceRatePercent}
                     label="نسبة الحضور والانضباط"
                     sublabel={`أكملت: ${detailRetention?.completedTotal ?? 0} · مستمرة: ${detailRetention?.continuingTotal ?? 0} · مستجدة: ${detailRetention?.newTotal ?? 0} · منسحبة: ${detailRetention?.withdrawnTotal ?? 0}`}
                     color="#9A5643"
+                    privacyBlurClass={privacyBlur}
                   />
                   <DonutChart
                     percent={
@@ -3505,6 +3512,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     label="التحصيل المالي وإتمام الدورة"
                     sublabel={`${selectedBatchDetail.financialSummary.totalCollected} / ${selectedBatchDetail.financialSummary.totalExpected} ﷼`}
                     color="#3F6B58"
+                    privacyBlurClass={privacyBlur}
                   />
                 </div>
               </div>
@@ -3516,33 +3524,33 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     <span className="text-[11px] font-bold text-stone-600 block">
                       إجمالي طالبات الدفعة (البداية)
                     </span>
-                    <span className="text-lg font-black text-stone-900 tabular-nums mt-1 block">
+                    <span className={`text-lg font-black text-stone-900 tabular-nums mt-1 block ${privacyBlur}`}>
                       {detailRetention.totalStarted} طالبة
                     </span>
                     <span className="text-[10px] font-bold text-stone-500 mt-1 block tabular-nums">
-                      المستمرات: {detailRetention.continuingTotal} • المستجدات: {detailRetention.newTotal}
+                      المستمرات: <span className={privacyBlur}>{detailRetention.continuingTotal}</span> • المستجدات: <span className={privacyBlur}>{detailRetention.newTotal}</span>
                     </span>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200/80">
                     <span className="text-[11px] font-bold text-emerald-800 block">
                       المستمرات (من دفعة سابقة)
                     </span>
-                    <span className="text-lg font-black text-emerald-800 tabular-nums mt-1 block">
+                    <span className={`text-lg font-black text-emerald-800 tabular-nums mt-1 block ${privacyBlur}`}>
                       {detailRetention.continuingTotal} طالبة
                     </span>
                     <span className="text-[10px] font-bold text-emerald-700/85 mt-1 block tabular-nums">
-                      أكملت الدورة: {detailRetention.continuingCompleted} • سحبت: {detailRetention.continuingWithdrawn}
+                      أكملت الدورة: <span className={privacyBlur}>{detailRetention.continuingCompleted}</span> • سحبت: <span className={privacyBlur}>{detailRetention.continuingWithdrawn}</span>
                     </span>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-[#FBF4F6] border border-[#E7D4DA]">
                     <span className="text-[11px] font-bold text-[#8E5364] block">
                       المستجدات (سجّلن جديداً)
                     </span>
-                    <span className="text-lg font-black text-[#8E5364] tabular-nums mt-1 block">
+                    <span className={`text-lg font-black text-[#8E5364] tabular-nums mt-1 block ${privacyBlur}`}>
                       {detailRetention.newTotal} طالبة
                     </span>
                     <span className="text-[10px] font-bold text-[#8E5364]/85 mt-1 block tabular-nums">
-                      أكملت الدورة: {detailRetention.newCompleted} • سحبت: {detailRetention.newWithdrawn}
+                      أكملت الدورة: <span className={privacyBlur}>{detailRetention.newCompleted}</span> • سحبت: <span className={privacyBlur}>{detailRetention.newWithdrawn}</span>
                     </span>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-[#FDF6F2] border border-[#E5C3B3]">
@@ -3551,14 +3559,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     </span>
                     <div className="mt-1 space-y-0.5">
                       <span className="text-xs font-black text-emerald-800 tabular-nums block">
-                        أكملت طوال الدورة: {detailRetention.completedTotal} طالبة
+                        أكملت طوال الدورة: <span className={privacyBlur}>{detailRetention.completedTotal}</span> طالبة
                       </span>
                       <span className="text-xs font-black text-[#9A5643] tabular-nums block">
-                        المنسحبات: {detailRetention.withdrawnTotal} طالبة
+                        المنسحبات: <span className={privacyBlur}>{detailRetention.withdrawnTotal}</span> طالبة
                       </span>
                     </div>
                     <span className="text-[10px] font-bold text-[#9A5643]/85 mt-1 block tabular-nums">
-                      منهن {detailRetention.newWithdrawn} مستجدة و {detailRetention.continuingWithdrawn} مستمرة
+                      منهن <span className={privacyBlur}>{detailRetention.newWithdrawn}</span> مستجدة و <span className={privacyBlur}>{detailRetention.continuingWithdrawn}</span> مستمرة
                     </span>
                   </div>
                 </div>
@@ -3672,7 +3680,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
                     <span className="text-[11px] text-stone-500 block">المستحق المتوقع</span>
-                    <span className="text-base font-black text-stone-900 tabular-nums">
+                    <span className={`text-base font-black text-stone-900 tabular-nums inline-block ${privacyBlur}`}>
                       {selectedBatchDetail.financialSummary.totalExpected} ﷼
                     </span>
                   </div>
@@ -3680,22 +3688,22 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     <span className="text-[11px] text-emerald-700 block font-bold">
                       المبلغ المحصّل الإجمالي (شامل المنسحبات)
                     </span>
-                    <span className="text-base font-black text-emerald-800 tabular-nums block">
+                    <span className={`text-base font-black text-emerald-800 tabular-nums block ${privacyBlur}`}>
                       {selectedBatchDetail.financialSummary.totalCollected} ﷼
                     </span>
                     <span className="text-[10px] font-bold text-emerald-700/80 tabular-nums block mt-0.5">
-                      منها {getWithdrawnCollectedAmount(selectedBatchDetail)} ﷼ من المنسحبات
+                      منها <span className={privacyBlur}>{getWithdrawnCollectedAmount(selectedBatchDetail)} ﷼</span> من المنسحبات
                     </span>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200/80">
                     <span className="text-[11px] text-rose-700 block">المبلغ المتبقي</span>
-                    <span className="text-base font-black text-rose-800 tabular-nums">
+                    <span className={`text-base font-black text-rose-800 tabular-nums inline-block ${privacyBlur}`}>
                       {selectedBatchDetail.financialSummary.totalRemaining} ﷼
                     </span>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-sky-50/60 border border-sky-200/80">
                     <span className="text-[11px] text-sky-700 block">المعفيات / المنح</span>
-                    <span className="text-base font-black text-sky-900 tabular-nums">
+                    <span className={`text-base font-black text-sky-900 tabular-nums inline-block ${privacyBlur}`}>
                       {selectedBatchDetail.financialSummary.exemptCount} طالبة
                     </span>
                   </div>
@@ -3707,7 +3715,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                 <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
                   <h3 className="text-xs font-bold text-stone-700 flex items-center gap-1.5">
                     <Layers className="w-4 h-4 text-[#8E5364]" />
-                    <span>توزيع الحلقات المشمولة ({selectedBatchDetail.circlesSummary?.length ?? 0})</span>
+                    <span>توزيع الحلقات المشمولة (<span className={privacyBlur}>{selectedBatchDetail.circlesSummary?.length ?? 0}</span>)</span>
                   </h3>
                   <button
                     type="button"
@@ -3740,7 +3748,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                             }`}
                           >
                             <span>{isIncluded ? '✓' : '+'}</span>
-                            <span>{c.name}</span>
+                            <span className={privacyBlur}>{c.name}</span>
                             {c.isArchived && (
                               <span className={`text-[10px] ${isIncluded ? 'text-white/80' : 'text-stone-400'}`}>
                                 (مؤرشفة)
@@ -3769,7 +3777,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <p className="text-xs font-bold text-stone-900 truncate">{cs.circleName}</p>
+                              <p className={`text-xs font-bold text-stone-900 truncate ${privacyBlur}`}>{cs.circleName}</p>
                               {isCircleArchived && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
                                   مؤرشفة
@@ -3777,16 +3785,16 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                               )}
                             </div>
                             <p className="text-[11px] text-stone-500 truncate mt-0.5">
-                              {cs.teacherName ? `المعلمة: ${cs.teacherName}` : 'حلقة مشكاة الغيم'}
+                              {cs.teacherName ? <>المعلمة: <span className={privacyBlur}>{cs.teacherName}</span></> : 'حلقة مشكاة الغيم'}
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <div className="text-left tabular-nums">
-                              <span className="text-xs font-black text-[#8E5364] block">
+                              <span className={`text-xs font-black text-[#8E5364] block ${privacyBlur}`}>
                                 {cs.studentCount} طالبة
                               </span>
                               <span className="text-[10px] text-stone-400 block">
-                                إتقان {cs.avgScorePercent}%
+                                إتقان <span className={privacyBlur}>{cs.avgScorePercent}%</span>
                               </span>
                             </div>
                             {isCircleArchived && liveCircle && (
@@ -3836,7 +3844,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-xs font-bold text-stone-700 flex items-center gap-1.5">
                       <Users className="w-4 h-4 text-[#8E5364]" />
-                      <span>سجل طالبات الدفعة ({filteredDetailStudents.length})</span>
+                      <span>سجل طالبات الدفعة (<span className={privacyBlur}>{filteredDetailStudents.length}</span>)</span>
                     </h3>
                     {availableStudentsToAdd.length > 0 && (
                       <div className="flex items-center gap-1.5">
@@ -3924,8 +3932,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                           const { origin, isWithdrawn } = getSnapshotOriginAndWithdrawn(st);
                           return (
                             <tr key={st.studentId} className="hover:bg-[#FCF9F6]">
-                              <td className="py-2.5 px-3 font-bold text-stone-900">{st.name}</td>
-                              <td className="py-2.5 px-3 text-stone-600">{st.circleName}</td>
+                              <td className="py-2.5 px-3 font-bold text-stone-900">
+                                <span className={privacyBlur}>{st.name}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-stone-600">
+                                <span className={privacyBlur}>{st.circleName}</span>
+                              </td>
                               <td className="py-2.5 px-3">
                                 <div className="inline-flex items-center gap-1.5 bg-[#FAF6F3] p-0.5 rounded-lg border border-[#E8DFD8]">
                                   <div className="inline-flex items-center gap-0.5">
@@ -3980,13 +3992,13 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                 </div>
                               </td>
                               <td className="py-2.5 px-3 font-bold text-stone-800 tabular-nums">
-                                {st.finalPercentage}%
+                                <span className={privacyBlur}>{st.finalPercentage}%</span>
                               </td>
                               <td className="py-2.5 px-3 text-stone-700 tabular-nums">
-                                {st.attendanceRate}%
+                                <span className={privacyBlur}>{st.attendanceRate}%</span>
                               </td>
                               <td className="py-2.5 px-3 text-stone-700 tabular-nums">
-                                {st.planCompletionPercent}%
+                                <span className={privacyBlur}>{st.planCompletionPercent}%</span>
                               </td>
                               <td className="py-2.5 px-3 relative">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -4133,7 +4145,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                       title="انقري لتعديل المبلغ المسدد / المطلوب"
                                       className="text-[11px] text-stone-600 hover:text-[#8E5364] hover:underline decoration-dashed underline-offset-4 tabular-nums cursor-pointer"
                                     >
-                                      {st.paidAmount}/{st.requiredAmount} ﷼
+                                      <span className={privacyBlur}>{st.paidAmount}/{st.requiredAmount} ﷼</span>
                                     </button>
                                   )}
                                 </div>
@@ -4276,9 +4288,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                   </p>
                                 )}
                                 <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap pt-0.5 tabular-nums">
-                                  <span>المنجزات: {completedSubs.length} طالبة</span>
-                                  <span>التبكير: {earlyCount}</span>
-                                  <span>نجوم الأسبوع: {starsCount}</span>
+                                  <span>المنجزات: <span className={privacyBlur}>{completedSubs.length}</span> طالبة</span>
+                                  <span>التبكير: <span className={privacyBlur}>{earlyCount}</span></span>
+                                  <span>نجوم الأسبوع: <span className={privacyBlur}>{starsCount}</span></span>
                                   {ch.startDate && <span>من {ch.startDate}</span>}
                                 </div>
                               </div>
@@ -4313,8 +4325,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                   <tbody className="divide-y divide-[#F2ECE6]">
                                     {ch.submissions.map(sub => (
                                       <tr key={`${ch.challengeId}-${sub.studentId}`} className="hover:bg-[#FCF9F6]">
-                                        <td className="py-2 px-3 font-bold text-stone-900">{sub.studentName}</td>
-                                        <td className="py-2 px-3 text-stone-600">{sub.circleName}</td>
+                                        <td className="py-2 px-3 font-bold text-stone-900">
+                                          <span className={privacyBlur}>{sub.studentName}</span>
+                                        </td>
+                                        <td className="py-2 px-3 text-stone-600">
+                                          <span className={privacyBlur}>{sub.circleName}</span>
+                                        </td>
                                         <td className="py-2 px-3">
                                           <span
                                             className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
@@ -4327,13 +4343,13 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                           </span>
                                         </td>
                                         <td className="py-2 px-3 font-bold text-[#8E5364] tabular-nums">
-                                          {sub.totalPointsEarned} / {ch.maxTotalPoints}
+                                          <span className={privacyBlur}>{sub.totalPointsEarned} / {ch.maxTotalPoints}</span>
                                         </td>
                                         <td className="py-2 px-3">
                                           <div className="flex items-center gap-1.5 flex-wrap">
                                             {sub.earlyAchievementCompleted && (
                                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                                مبكّرة (+{sub.earlyPrepPointsEarned})
+                                                مبكّرة (+<span className={privacyBlur}>{sub.earlyPrepPointsEarned}</span>)
                                               </span>
                                             )}
                                             {sub.weeklyStarAwarded && (
@@ -4349,7 +4365,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                         </td>
                                         <td className="py-2 px-3 text-stone-600">
                                           {sub.partnerStudentName
-                                            ? `رفيقة: ${sub.partnerStudentName}`
+                                            ? <>رفيقة: <span className={privacyBlur}>{sub.partnerStudentName}</span></>
                                             : sub.teacherNotes || '—'}
                                         </td>
                                       </tr>
@@ -4419,8 +4435,8 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                   <p className="text-xs text-stone-600">{ass.description}</p>
                                 )}
                                 <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap pt-0.5 tabular-nums">
-                                  <span>التسليمات المكتملة: {completedCount} / {ass.submissions.length}</span>
-                                  <span>متوسط الدرجة: {avgScore}</span>
+                                  <span>التسليمات المكتملة: <span className={privacyBlur}>{completedCount} / {ass.submissions.length}</span></span>
+                                  <span>متوسط الدرجة: <span className={privacyBlur}>{avgScore}</span></span>
                                   {ass.dueDate && <span>تاريخ الاستحقاق: {ass.dueDate}</span>}
                                 </div>
                               </div>
@@ -4455,8 +4471,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                   <tbody className="divide-y divide-[#F2ECE6]">
                                     {ass.submissions.map(sub => (
                                       <tr key={`${ass.assignmentId}-${sub.studentId}`} className="hover:bg-[#FCF9F6]">
-                                        <td className="py-2 px-3 font-bold text-stone-900">{sub.studentName}</td>
-                                        <td className="py-2 px-3 text-stone-600">{sub.circleName}</td>
+                                        <td className="py-2 px-3 font-bold text-stone-900">
+                                          <span className={privacyBlur}>{sub.studentName}</span>
+                                        </td>
+                                        <td className="py-2 px-3 text-stone-600">
+                                          <span className={privacyBlur}>{sub.circleName}</span>
+                                        </td>
                                         <td className="py-2 px-3">
                                           <span
                                             className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
@@ -4469,7 +4489,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                           </span>
                                         </td>
                                         <td className="py-2 px-3 font-bold text-[#8E5364] tabular-nums">
-                                          {sub.score} / {ass.maxScore} {sub.rating ? `(${sub.rating})` : ''}
+                                          <span className={privacyBlur}>{sub.score} / {ass.maxScore} {sub.rating ? `(${sub.rating})` : ''}</span>
                                         </td>
                                         <td className="py-2 px-3 text-[11px] text-stone-600">
                                           {[
@@ -4506,25 +4526,25 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
                       <span className="text-[11px] text-stone-500 block">سجلات الحضور المؤرشفة</span>
-                      <span className="text-base font-black text-stone-900 tabular-nums">
+                      <span className={`text-base font-black text-stone-900 tabular-nums inline-block ${privacyBlur}`}>
                         {resolvedBatchCycleArchive.attendanceStats.totalRecords} سجل
                       </span>
                       <span className="text-[10px] text-emerald-700 font-bold block mt-0.5 tabular-nums">
-                        حضور: {resolvedBatchCycleArchive.attendanceStats.presentCount} • تبكير: {resolvedBatchCycleArchive.attendanceStats.earlyPrepCount}
+                        حضور: <span className={privacyBlur}>{resolvedBatchCycleArchive.attendanceStats.presentCount}</span> • تبكير: <span className={privacyBlur}>{resolvedBatchCycleArchive.attendanceStats.earlyPrepCount}</span>
                       </span>
                     </div>
                     <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
                       <span className="text-[11px] text-stone-500 block">سجلات التسميع المقفلة</span>
-                      <span className="text-base font-black text-stone-900 tabular-nums">
+                      <span className={`text-base font-black text-stone-900 tabular-nums inline-block ${privacyBlur}`}>
                         {resolvedBatchCycleArchive.recitationStats.totalRecords} سجل
                       </span>
                       <span className="text-[10px] text-[#8E5364] font-bold block mt-0.5 tabular-nums">
-                        مكتمل: {resolvedBatchCycleArchive.recitationStats.completedCount}
+                        مكتمل: <span className={privacyBlur}>{resolvedBatchCycleArchive.recitationStats.completedCount}</span>
                       </span>
                     </div>
                     <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
                       <span className="text-[11px] text-stone-500 block">إجمالي أوجه الحفظ والمراجعة</span>
-                      <span className="text-base font-black text-stone-900 tabular-nums">
+                      <span className={`text-base font-black text-stone-900 tabular-nums inline-block ${privacyBlur}`}>
                         {resolvedBatchCycleArchive.recitationStats.totalNewPages} + {resolvedBatchCycleArchive.recitationStats.totalRevisionPages} وجه
                       </span>
                       <span className="text-[10px] text-stone-500 block mt-0.5">
@@ -4533,7 +4553,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     </div>
                     <div className="p-3.5 rounded-2xl bg-[#FBF4F6] border border-[#E7D4DA]">
                       <span className="text-[11px] text-[#8E5364] font-bold block">متوسط درجة التسميع اليومي</span>
-                      <span className="text-base font-black text-[#8E5364] tabular-nums">
+                      <span className={`text-base font-black text-[#8E5364] tabular-nums inline-block ${privacyBlur}`}>
                         {resolvedBatchCycleArchive.recitationStats.avgScore}%
                       </span>
                       <span className="text-[10px] text-stone-500 block mt-0.5">
@@ -4545,7 +4565,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                   <div>
                     <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2 mb-3">
                       <GraduationCap className="w-4 h-4 text-[#8E5364]" />
-                      <span>الاختبارات الشهرية ونتائج الطالبات ({resolvedBatchCycleArchive.examsSnapshot.length})</span>
+                      <span>الاختبارات الشهرية ونتائج الطالبات (<span className={privacyBlur}>{resolvedBatchCycleArchive.examsSnapshot.length}</span>)</span>
                     </h3>
 
                     {resolvedBatchCycleArchive.examsSnapshot.length === 0 ? (
@@ -4572,14 +4592,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <h4 className="text-sm font-bold text-stone-900">{ex.title}</h4>
                                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FBF4F6] text-[#8E5364] border border-[#E7D4DA]">
-                                      العظمى: {ex.maxScore}
+                                      العظمى: <span className={privacyBlur}>{ex.maxScore}</span>
                                     </span>
                                   </div>
                                   <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap mt-1">
                                     {ex.requiredPortion && <span>المقرر: {ex.requiredPortion}</span>}
                                     {ex.examDateHijri && <span>التاريخ: {ex.examDateHijri}</span>}
                                     <span className="font-bold text-[#8E5364] tabular-nums">
-                                      المختبرات: {examined.length} • المتوسط: {avgExamScore}
+                                      المختبرات: <span className={privacyBlur}>{examined.length}</span> • المتوسط: <span className={privacyBlur}>{avgExamScore}</span>
                                     </span>
                                   </div>
                                 </div>
@@ -4601,8 +4621,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                     <tbody className="divide-y divide-[#F2ECE6]">
                                       {ex.results.map(res => (
                                         <tr key={`${ex.examId}-${res.studentId}`} className="hover:bg-[#FCF9F6]">
-                                          <td className="py-2 px-3 font-bold text-stone-900">{res.studentName}</td>
-                                          <td className="py-2 px-3 text-stone-600">{res.circleName}</td>
+                                          <td className="py-2 px-3 font-bold text-stone-900">
+                                            <span className={privacyBlur}>{res.studentName}</span>
+                                          </td>
+                                          <td className="py-2 px-3 text-stone-600">
+                                            <span className={privacyBlur}>{res.circleName}</span>
+                                          </td>
                                           <td className="py-2 px-3">
                                             <span
                                               className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
@@ -4623,13 +4647,19 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                                             </span>
                                           </td>
                                           <td className="py-2 px-3 font-black text-[#8E5364] tabular-nums">
-                                            {res.score !== null ? `${res.score} / ${ex.maxScore}` : '—'}
+                                            <span className={privacyBlur}>
+                                              {res.score !== null ? `${res.score} / ${ex.maxScore}` : '—'}
+                                            </span>
                                           </td>
                                           <td className="py-2 px-3 tabular-nums text-stone-600">
-                                            {res.memorizationMistakes} / {res.tajweedErrors} / {res.warningsCount}
+                                            <span className={privacyBlur}>
+                                              {res.memorizationMistakes} / {res.tajweedErrors} / {res.warningsCount}
+                                            </span>
                                           </td>
                                           <td className="py-2 px-3 text-stone-600">
-                                            {[res.examinerName, res.notes].filter(Boolean).join(' — ') || '—'}
+                                            <span className={privacyBlur}>
+                                              {[res.examinerName, res.notes].filter(Boolean).join(' — ') || '—'}
+                                            </span>
                                           </td>
                                         </tr>
                                       ))}

@@ -58,8 +58,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
     studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults,
     monthlyExams, challenges,
     studentSubscriptions, saveStudentSubscription, settings, updateSettings,
-    selectedTrackId, setSelectedTrackId
+    selectedTrackId, setSelectedTrackId, isPrivacyMode
   } = useApp();
+  const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
   const currentHijriParts = useMemo(() => getHijriParts(), []);
   const activeHijriYear = currentHijriParts.year >= 1448 ? currentHijriParts.year : 1448;
@@ -897,7 +898,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
               {isMishkatActive
                 ? `إدارة اشتراكات الدورة الحالية (${mishkatCycleLabel}) مع تثبيت قوام الدفعة واحتساب التسجيل المبكر والعام تلقائياً`
                 : activeTrack 
-                ? `إدارة وتحصيل اشتراكات الطالبات المسجلات حصراً في ${activeTrack.name} (الرسم المقرر: ${effectiveFee} ${currency})`
+                ? <>إدارة وتحصيل اشتراكات الطالبات المسجلات حصراً في {activeTrack.name} (الرسم المقرر: <span className={privacyBlur}>{effectiveFee} {currency}</span>)</>
                 : 'سجل تحصيل ومتابعة رسوم واشتراكات طالبات المقرأة مباشرة مع إصدار وتوثيق سندات السداد لكافة المسارات'
               }
             </p>
@@ -915,7 +916,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       : 'bg-[#FAF6F2] text-stone-700 border-[#E2D5CC]'
                   }`}
                 >
-                  التسجيل المبكر: {mishkatCycleCfg.earlyPrice} {currency} ({toArabicDigits(mishkatCycleCfg.earlyStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.earlyEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyEndMonth || 7) - 1]})
+                  التسجيل المبكر: <span className={privacyBlur}>{mishkatCycleCfg.earlyPrice} {currency}</span> ({toArabicDigits(mishkatCycleCfg.earlyStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.earlyEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.earlyEndMonth || 7) - 1]})
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
@@ -924,7 +925,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       : 'bg-[#FAF6F2] text-stone-700 border-[#E2D5CC]'
                   }`}
                 >
-                  التسجيل العام: {mishkatCycleCfg.generalPrice} {currency} ({toArabicDigits(mishkatCycleCfg.generalStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.generalEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalEndMonth || 8) - 1]})
+                  التسجيل العام: <span className={privacyBlur}>{mishkatCycleCfg.generalPrice} {currency}</span> ({toArabicDigits(mishkatCycleCfg.generalStartDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalStartMonth || 7) - 1]} – {toArabicDigits(mishkatCycleCfg.generalEndDay)} {CANONICAL_HIJRI_MONTHS[(mishkatCycleCfg.generalEndMonth || 8) - 1]})
                 </span>
               </>
             )}
@@ -937,7 +938,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       : 'bg-stone-50 text-stone-700 border-stone-200'
                   }`}
                 >
-                  التسجيل المبكر: {activeTrack.subscriptionFee.autoPricing.earlyRegistration.price} {currency}
+                  التسجيل المبكر: <span className={privacyBlur}>{activeTrack.subscriptionFee.autoPricing.earlyRegistration.price} {currency}</span>
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-[11px] font-bold border ${
@@ -946,7 +947,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       : 'bg-stone-50 text-stone-700 border-stone-200'
                   }`}
                 >
-                  التسجيل العام: {activeTrack.subscriptionFee.autoPricing.generalRegistration.price} {currency}
+                  التسجيل العام: <span className={privacyBlur}>{activeTrack.subscriptionFee.autoPricing.generalRegistration.price} {currency}</span>
                 </span>
               </>
             )}
@@ -1041,7 +1042,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <Users className="w-3.5 h-3.5 text-[#8E5364]" />
             {activeTrack ? `طالبات ${activeTrack.name}` : 'إجمالي الطالبات'}
           </span>
-          <p className="text-xl font-bold text-stone-800 dark:text-stone-100 mt-1">
+          <p className={`text-xl font-bold text-stone-800 dark:text-stone-100 mt-1 inline-block ${privacyBlur}`}>
             {allStudents.length} <span className="text-xs font-normal text-stone-500">طالبة</span>
           </p>
         </div>
@@ -1052,7 +1053,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <DollarSign className="w-3.5 h-3.5 text-amber-600" />
             {activeTrack ? 'المبلغ المتوقع للمسار' : 'إجمالي المبلغ المتوقع'}
           </span>
-          <p className="text-xl font-bold text-stone-800 dark:text-stone-100 mt-1">
+          <p className={`text-xl font-bold text-stone-800 dark:text-stone-100 mt-1 inline-block ${privacyBlur}`}>
             {stats.totalExpected} <span className="text-xs font-normal text-stone-500">{currency}</span>
           </p>
         </div>
@@ -1063,7 +1064,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
             <span>إجمالي المحصل</span>
           </span>
-          <p className="text-xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">
+          <p className={`text-xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 inline-block ${privacyBlur}`}>
             {stats.totalCollected} <span className="text-xs font-normal text-stone-500">{currency}</span>
           </p>
         </div>
@@ -1074,7 +1075,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
             <span>المبالغ المتبقية</span>
           </span>
-          <p className="text-xl font-bold text-rose-700 dark:text-rose-400 mt-1">
+          <p className={`text-xl font-bold text-rose-700 dark:text-rose-400 mt-1 inline-block ${privacyBlur}`}>
             {stats.totalRemaining} <span className="text-xs font-normal text-stone-500">{currency}</span>
           </p>
         </div>
@@ -1085,7 +1086,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <Check className="w-3.5 h-3.5 text-purple-600" />
             <span>عدد المعفيات</span>
           </span>
-          <p className="text-xl font-bold text-purple-700 dark:text-purple-400 mt-1">
+          <p className={`text-xl font-bold text-purple-700 dark:text-purple-400 mt-1 inline-block ${privacyBlur}`}>
             {stats.exemptCount} <span className="text-xs font-normal text-stone-500">طالبة</span>
           </p>
         </div>
@@ -1125,7 +1126,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                           {t.name}
                         </h4>
                         <span className="text-[11px] text-stone-500 block">
-                          الرسم: <strong className="text-stone-800 dark:text-stone-200">{fee} {currency}</strong> ({t.subscriptionFee?.period === 'term' ? 'فصلياً' : 'شهرياً'})
+                          الرسم: <strong className={`text-stone-800 dark:text-stone-200 ${privacyBlur}`}>{fee} {currency}</strong> ({t.subscriptionFee?.period === 'term' ? 'فصلياً' : 'شهرياً'})
                         </span>
                         {feeInfo.isAutoPricingActive && (
                           <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-lg bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
@@ -1136,7 +1137,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     </div>
 
                     <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
-                      {studentsCount} طالبة
+                      <span className={privacyBlur}>{studentsCount} طالبة</span>
                     </span>
                   </div>
 
@@ -1144,7 +1145,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   <div>
                     <div className="flex items-center justify-between text-[11px] mb-1">
                       <span className="text-stone-500 font-bold">نسبة التحصيل:</span>
-                      <span className="font-mono font-bold text-emerald-600">{collectionRate}%</span>
+                      <span className={`font-mono font-bold text-emerald-600 ${privacyBlur}`}>{collectionRate}%</span>
                     </div>
                     <div className="w-full bg-stone-100 dark:bg-stone-800 h-2 rounded-full overflow-hidden">
                       <div
@@ -1158,15 +1159,15 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-stone-100 dark:border-stone-800 text-center text-[10px]">
                     <div className="p-1.5 bg-stone-50 dark:bg-stone-800/60 rounded-xl">
                       <span className="text-stone-400 block text-[9px]">المحصل</span>
-                      <span className="font-bold font-mono text-emerald-600">{tStats.totalCollected}</span>
+                      <span className={`font-bold font-mono text-emerald-600 inline-block ${privacyBlur}`}>{tStats.totalCollected}</span>
                     </div>
                     <div className="p-1.5 bg-stone-50 dark:bg-stone-800/60 rounded-xl">
                       <span className="text-stone-400 block text-[9px]">المتوقع</span>
-                      <span className="font-bold font-mono text-stone-700 dark:text-stone-300">{tStats.totalExpected}</span>
+                      <span className={`font-bold font-mono text-stone-700 dark:text-stone-300 inline-block ${privacyBlur}`}>{tStats.totalExpected}</span>
                     </div>
                     <div className="p-1.5 bg-stone-50 dark:bg-stone-800/60 rounded-xl">
                       <span className="text-stone-400 block text-[9px]">المتبقي</span>
-                      <span className="font-bold font-mono text-rose-600">{tStats.totalRemaining}</span>
+                      <span className={`font-bold font-mono text-rose-600 inline-block ${privacyBlur}`}>{tStats.totalRemaining}</span>
                     </div>
                   </div>
 
@@ -1195,11 +1196,11 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                 <FileText className="w-4 h-4 text-[#8E5364]" />
                 <span>
                   {subscriptionTab === 'archived' ? 'سجل الاشتراكات المؤرشفة' : 'كشف سداد الطالبات النشطات'}{' '}
-                  {activeTrack ? `(خاص بـ ${activeTrack.name})` : '(كافة المسارات)'} ({allStudents.length} طالبة)
+                  {activeTrack ? `(خاص بـ ${activeTrack.name})` : '(كافة المسارات)'} (<span className={privacyBlur}>{allStudents.length} طالبة</span>)
                 </span>
               </h3>
               <span className="text-xs text-stone-500 mt-0.5 block">
-                مدفوع بالكامل: {displayedTabStats.paidCount} • مدفوع جزئياً: {displayedTabStats.partialCount ?? 0} • غير مدفوع / متأخر: {(displayedTabStats.pendingCount || 0) - (displayedTabStats.partialCount || 0)} • المعفيات: {displayedTabStats.exemptCount}
+                مدفوع بالكامل: <span className={privacyBlur}>{displayedTabStats.paidCount}</span> • مدفوع جزئياً: <span className={privacyBlur}>{displayedTabStats.partialCount ?? 0}</span> • غير مدفوع / متأخر: <span className={privacyBlur}>{(displayedTabStats.pendingCount || 0) - (displayedTabStats.partialCount || 0)}</span> • المعفيات: <span className={privacyBlur}>{displayedTabStats.exemptCount}</span>
               </span>
             </div>
 
@@ -1266,7 +1267,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       ? 'bg-white/20 text-white'
                       : 'bg-stone-100 text-stone-600'
                   }`}>
-                    {activeScopedStudents.length}
+                    <span className={privacyBlur}>{activeScopedStudents.length}</span>
                   </span>
                 </button>
                 <button
@@ -1286,7 +1287,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                       ? 'bg-white/20 text-white'
                       : 'bg-stone-100 text-stone-600'
                   }`}>
-                    {archivedScopedStudents.length}
+                    <span className={privacyBlur}>{archivedScopedStudents.length}</span>
                   </span>
                 </button>
               </div>
@@ -1407,9 +1408,9 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     <td className="p-3.5 text-stone-400 font-mono">{idx + 1}</td>
                     <td className="p-3.5">
                       <strong className="block text-stone-900 dark:text-stone-100 font-bold">
-                        <span className="privacy-student-name">{st.name}</span>
+                        <span className={`privacy-student-name ${privacyBlur}`}>{st.name}</span>
                       </strong>
-                      <span className="text-[10px] text-stone-400 font-mono privacy-phone">{st.code}</span>
+                      <span className={`text-[10px] text-stone-400 font-mono privacy-phone ${privacyBlur}`}>{st.code}</span>
                     </td>
                     {!activeTrack && (
                       <td className="p-3.5">
@@ -1420,7 +1421,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                     )}
                     <td className="p-3.5 text-stone-500">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{circle?.name || 'غير محدد'}</span>
+                        <span className={privacyBlur}>{circle?.name || 'غير محدد'}</span>
                         {isArchivedRow && (
                           <span className="px-2 py-0.5 rounded-md text-[9px] font-bold bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3]">
                             {isMishkatActive ? 'منسحبة / مؤرشفة (مستحقة السداد)' : 'مؤرشفة'}
@@ -1455,7 +1456,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                           title="انقري لتعديل المطلوب والمسدد مباشرة"
                           className="text-right hover:underline decoration-dashed underline-offset-4 cursor-pointer"
                         >
-                          <div>
+                          <div className={privacyBlur}>
                             {isCancelled
                               ? `0 ${currency} (ملغاة)`
                               : isExempt
@@ -1516,12 +1517,12 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                           title="انقري لتعديل المبلغ المسدد مباشرة"
                           className="hover:underline decoration-dashed underline-offset-4 cursor-pointer"
                         >
-                          {paidAmount} {currency}
+                          <span className={privacyBlur}>{paidAmount} {currency}</span>
                         </button>
                       )}
                     </td>
                     <td className={`p-3.5 font-mono font-bold ${remainingAmount > 0 ? 'text-rose-600' : 'text-stone-400'}`}>
-                      {remainingAmount} {currency}
+                      <span className={privacyBlur}>{remainingAmount} {currency}</span>
                     </td>
                     <td className="p-3.5 relative">
                       <button
@@ -1603,7 +1604,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <h3 className="text-sm font-bold text-stone-800 dark:text-stone-100 flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-[#8E5364]" />
-                <span>تعديل بيانات الاشتراك: <span className="privacy-student-name">{students.find(s => s.id === selectedSub.studentId)?.name}</span></span>
+                <span>تعديل بيانات الاشتراك: <span className={`privacy-student-name ${privacyBlur}`}>{students.find(s => s.id === selectedSub.studentId)?.name}</span></span>
               </h3>
               <button
                 type="button"
@@ -1626,7 +1627,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
                   </span>
                   <span className="text-[11px] font-bold text-stone-500">
                     المتبقي:{' '}
-                    <strong className={selectedSub.status === 'exempt' || selectedSub.status === 'paid' || selectedSub.status === 'cancelled_before_start' ? 'text-emerald-600 font-mono' : 'text-rose-600 font-mono'}>
+                    <strong className={`${selectedSub.status === 'exempt' || selectedSub.status === 'paid' || selectedSub.status === 'cancelled_before_start' ? 'text-emerald-600 font-mono' : 'text-rose-600 font-mono'} ${privacyBlur}`}>
                       {selectedSub.status === 'cancelled_before_start'
                         ? `0 ${currency} (ملغاة)`
                         : selectedSub.status === 'exempt'

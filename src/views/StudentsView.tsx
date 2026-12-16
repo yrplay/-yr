@@ -37,8 +37,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     students, circles, tracks, allStudentScores, attendanceRecords,
     createStudent, updateStudent, archiveStudent, restoreStudent, deleteStudent, assignPartner,
     currentUser, quickModalAction, clearQuickModal, settings,
-    selectedTrackId, showToast
+    selectedTrackId, showToast, isPrivacyMode
   } = useApp();
+  const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
@@ -517,7 +518,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   ? 'bg-white/20 text-white'
                   : 'bg-stone-100 text-stone-600'
               }`}>
-                {activeScopedCount}
+                <span className={privacyBlur}>{activeScopedCount}</span>
               </span>
             </button>
             <button
@@ -537,7 +538,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   ? 'bg-white/20 text-white'
                   : 'bg-stone-100 text-stone-600'
               }`}>
-                {archivedScopedCount}
+                <span className={privacyBlur}>{archivedScopedCount}</span>
               </span>
             </button>
           </div>
@@ -576,7 +577,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <select
               value={selectedCircleId}
               onChange={e => setSelectedCircleId(e.target.value)}
-              className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-theme-primary"
+              className={`w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-theme-primary ${privacyBlur}`}
             >
               <option value="all">
                 {activeTrackId
@@ -637,10 +638,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
         {/* Counter Summary */}
         <div className="flex items-center justify-between text-xs text-stone-500 pt-1 border-t border-stone-100">
-          <span>يتم عرض {filteredStudents.length} من أصل {baseTrackStudentsCount} طالبة</span>
+          <span>يتم عرض <span className={privacyBlur}>{filteredStudents.length}</span> من أصل <span className={privacyBlur}>{baseTrackStudentsCount}</span> طالبة</span>
           <span className="font-semibold text-theme-primary inline-flex items-center gap-1">
             <HeartHandshake className="w-3.5 h-3.5 text-theme-primary" />
-            <span>{filteredStudents.filter(s => s.partnerStudentId).length} طالبة لديها رفيقة معينة</span>
+            <span><span className={privacyBlur}>{filteredStudents.filter(s => s.partnerStudentId).length}</span> طالبة لديها رفيقة معينة</span>
           </span>
         </div>
       </div>
@@ -685,12 +686,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 return (
                   <tr key={student.id} className="hover:bg-[#FCF9FA] transition group">
                     <td className="p-3.5 font-mono text-[11px] font-bold text-stone-500">
-                      <span className="privacy-phone">{student.code}</span>
+                      <span className={`privacy-phone ${privacyBlur}`}>{student.code}</span>
                     </td>
 
                     <td className="p-3.5">
                       <div className="font-bold text-stone-900 text-sm group-hover:text-[#8E5364] transition flex flex-wrap items-center gap-1.5">
-                        <span className="privacy-student-name">{student.name}</span>
+                        <span className={`privacy-student-name ${privacyBlur}`}>{student.name}</span>
                         {((score?.absentUnexcusedCount ?? 0) >= 3 || isArchivedRow) && (
                           <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-1 ${
                             isSardDhatiArchived
@@ -722,9 +723,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-stone-400 flex flex-wrap items-center gap-1.5">
-                        <span className="privacy-phone">{student.phone}</span>
+                        <span className={`privacy-phone ${privacyBlur}`}>{student.phone}</span>
                         {student.telegramUsername && (
-                          <span className="font-mono text-[10px] text-[#7B3F30] bg-[#F6EFEA] px-1.5 py-0.2 rounded-md border border-[#E5C3B3]">
+                          <span className={`font-mono text-[10px] text-[#7B3F30] bg-[#F6EFEA] px-1.5 py-0.2 rounded-md border border-[#E5C3B3] ${privacyBlur}`}>
                             @{cleanTelegramUsername(student.telegramUsername)}
                           </span>
                         )}
@@ -752,11 +753,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </td>
 
                     <td className="p-3.5">
-                      <div className="font-semibold text-stone-800">
+                      <div className={`font-semibold text-stone-800 ${privacyBlur}`}>
                         {circle?.name || 'غير محدد'}
                         {circle?.isArchived ? <span className="text-[10px] text-[#9A5643] mr-1">(مؤرشفة)</span> : null}
                       </div>
-                      <div className="text-[11px] text-stone-400">أ. {circle?.teacherName}</div>
+                      <div className={`text-[11px] text-stone-400 ${privacyBlur}`}>أ. {circle?.teacherName}</div>
                     </td>
 
                     <td className="p-3.5">
@@ -764,7 +765,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 bg-[#F5ECE8] text-[#7A4B37] px-2.5 py-1 rounded-full text-[11px] font-medium">
                             <HeartHandshake className="w-3 h-3 text-[#9A5643]" />
-                            <span className="privacy-student-name">{student.partnerStudentName || student.externalPartnerName}</span>
+                            <span className={`privacy-student-name ${privacyBlur}`}>{student.partnerStudentName || student.externalPartnerName}</span>
                             {!student.partnerStudentName && student.externalPartnerName && (
                               <span className="text-[9px] text-[#9A5643] font-bold">(خارج الدورة)</span>
                             )}
@@ -790,19 +791,19 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
                     <td className="p-3.5">
                       <div className="font-semibold text-stone-800">
-                        <span className="privacy-score-digit">{score?.newMemorizationPagesDone}</span> / {score?.newMemorizationPagesTarget} ص
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.newMemorizationPagesDone} / {score?.newMemorizationPagesTarget}</span> ص
                       </div>
                       <div className="text-[10px] text-stone-400">
-                        مراجعة: <span className="privacy-score-digit">{score?.revisionPagesDone}</span> ص
+                        مراجعة: <span className={`privacy-score-digit ${privacyBlur}`}>{score?.revisionPagesDone}</span> ص
                       </div>
                     </td>
 
                     <td className="p-3.5">
                       <div className="font-bold text-[#2D5A43]">
-                        <span className="privacy-score-digit">{score?.attendanceRate}%</span>
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.attendanceRate}%</span>
                       </div>
                       <div className="text-[10px] text-stone-400 inline-flex items-center gap-1">
-                        <span className="privacy-score-digit">{score?.earlyPrepCount}</span>
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.earlyPrepCount}</span>
                         <span>مبكر</span>
                         <Star className="w-3 h-3 text-[#9A5643]" />
                       </div>
@@ -810,10 +811,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
                     <td className="p-3.5">
                       <div className="font-extrabold text-stone-900 text-sm">
-                        <span className="privacy-score-digit">{score?.finalPercentage}%</span>
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.finalPercentage}%</span>
                       </div>
                       <div className="text-[10px] text-stone-400">
-                        <span className="privacy-score-digit">{score?.totalEarnedPoints}</span> / {score?.totalPossiblePoints} نقطة
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.totalEarnedPoints} / {score?.totalPossiblePoints}</span> نقطة
                       </div>
                     </td>
 
@@ -825,7 +826,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         {score?.gradeLabel}
                       </span>
                       <div className="text-[10px] text-stone-400 mt-0.5">
-                        الترتيب: #{score?.rankInCircle} في الحلقة
+                        الترتيب: <span className={privacyBlur}>#{score?.rankInCircle}</span> في الحلقة
                       </div>
                     </td>
 

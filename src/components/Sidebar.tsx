@@ -60,7 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAuditLog,
   unreadStaffChatCount: externalUnreadCount
 }) => {
-  const { circles, students, tracks, selectedTrackId, settings, isDarkMode, currentUser } = useApp();
+  const { circles, students, tracks, selectedTrackId, settings, isDarkMode, currentUser, isPrivacyMode } = useApp();
   const primaryColor = settings?.primaryColor || '#8E5364';
   const hasAdminAccess = hasFullAccess(currentUser);
   const activeTrackId = normalizeActiveTrackId(selectedTrackId);
@@ -312,7 +312,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                     style={isActive ? { backgroundColor: isDarkMode ? '#9E5B6D' : primaryColor } : undefined}
                   >
-                    {item.badge}
+                    <span className={isPrivacyMode ? 'blur-sm select-none inline-block' : ''}>
+                      {item.badge}
+                    </span>
                   </span>
                 )}
               </button>
