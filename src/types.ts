@@ -485,7 +485,7 @@ export const isExamHistoricalOrArchived = (
   _allPlans: MonthlyPlan[] = []
 ): boolean => {
   if (!exam) return false;
-  return Boolean(exam.isArchived);
+  return Boolean(exam.isArchived || exam.archived);
 };
 
 export const deduplicateStudentsByName = <T extends Pick<Student, 'id' | 'name' | 'createdAt' | 'updatedAt' | 'status' | 'archived'>>(
@@ -679,6 +679,7 @@ export interface AtqiniAssignment {
   archivedAt?: string;
   archivedByCircleId?: string;
   archivedCycleLabel?: string;
+  batchId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -739,10 +740,12 @@ export interface Challenge {
   includesPeerReview: boolean;
   tasks: ChallengeTask[] | any[];
   status: 'active' | 'completed' | 'archived';
+  archived?: boolean;
   isArchived?: boolean;
   archivedAt?: string;
   archivedByCircleId?: string;
   archivedCycleLabel?: string;
+  batchId?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -782,11 +785,13 @@ export interface MonthlyExam {
   requiredPortion: string;
   maxScore: number;
   notes?: string;
+  archived?: boolean;
   isArchived?: boolean;
   archivedManually?: boolean;
   archivedAt?: string;
   archivedByCircleId?: string;
   archivedCycleLabel?: string;
+  batchId?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -928,6 +933,93 @@ export interface MishkatBatchStudentSnapshot {
   paymentStatus: PaymentStatus;
 }
 
+export interface MishkatBatchChallengeSubmissionSnapshot {
+  studentId: string;
+  studentName: string;
+  circleName: string;
+  status: 'completed' | 'not_completed';
+  totalPointsEarned: number;
+  earlyPrepPointsEarned: number;
+  earlyAchievementCompleted: boolean;
+  weeklyStarAwarded: boolean;
+  partnerStudentName?: string;
+  teacherNotes?: string;
+}
+
+export interface MishkatBatchChallengeSnapshot {
+  challengeId: string;
+  title: string;
+  type: ChallengeType;
+  description: string;
+  startDate: string;
+  endDate: string;
+  requiredSurahs: string;
+  repetitionRequirements: string;
+  completionConditions: string;
+  dueDateDescription: string;
+  maxTotalPoints: number;
+  earlyPrepPoints: number;
+  includesPeerReview: boolean;
+  tasks: ChallengeTask[];
+  circleId?: string;
+  submissions: MishkatBatchChallengeSubmissionSnapshot[];
+}
+
+export interface MishkatBatchAtqiniSubmissionSnapshot {
+  studentId: string;
+  studentName: string;
+  circleName: string;
+  status: StudentAtqiniSubmission['status'];
+  score: number;
+  rating: string;
+  isCompletedCorrectly: boolean;
+  extractedExamplesDone: boolean;
+  appliedDuringRecitation: boolean;
+  teacherNotes?: string;
+}
+
+export interface MishkatBatchAtqiniSnapshot {
+  assignmentId: string;
+  title: string;
+  tajweedRule: string;
+  description: string;
+  sheikhVideoUrl?: string;
+  publishedDate: string;
+  dueDate: string;
+  requiredInstructions: string;
+  examplesRequirement: string;
+  recitationRuleApplication: string;
+  maxScore: number;
+  circleId?: string;
+  submissions: MishkatBatchAtqiniSubmissionSnapshot[];
+}
+
+export interface MishkatBatchExamResultSnapshot {
+  studentId: string;
+  studentName: string;
+  circleName: string;
+  status: ExamResultStatus;
+  score: number | null;
+  memorizationMistakes: number;
+  tajweedErrors: number;
+  warningsCount: number;
+  notes?: string;
+  examinerName?: string;
+}
+
+export interface MishkatBatchExamSnapshot {
+  examId: string;
+  title: string;
+  examDateHijri: string;
+  examDateGregorian: string;
+  requiredPortion: string;
+  maxScore: number;
+  notes?: string;
+  circleId?: string;
+  monthlyPlanId?: string;
+  results: MishkatBatchExamResultSnapshot[];
+}
+
 export interface MishkatBatchRecord {
   id: string;
   name: string; // e.g. "دفعة (٢٢) - مشكاة الغيم ⭐️"
@@ -970,8 +1062,32 @@ export interface MishkatBatchRecord {
   circleIds: string[];
   studentIds: string[];
   planIds: string[];
+  challengeIds?: string[];
+  atqiniIds?: string[];
+  examIds?: string[];
   circlesSummary?: MishkatBatchCircleSummary[];
   studentsSnapshot?: MishkatBatchStudentSnapshot[];
+  challengesSnapshot?: MishkatBatchChallengeSnapshot[];
+  atqiniSnapshot?: MishkatBatchAtqiniSnapshot[];
+  examsSnapshot?: MishkatBatchExamSnapshot[];
+  archivedChallenges?: MishkatBatchChallengeSnapshot[];
+  archivedTajweed?: MishkatBatchAtqiniSnapshot[];
+  archivedExams?: MishkatBatchExamSnapshot[];
+  attendanceStatsSnapshot?: {
+    totalRecords: number;
+    presentCount: number;
+    excusedCount: number;
+    unexcusedCount: number;
+    lateCount: number;
+    earlyPrepCount: number;
+  };
+  recitationStatsSnapshot?: {
+    totalRecords: number;
+    completedCount: number;
+    totalNewPages: number;
+    totalRevisionPages: number;
+    avgScore: number;
+  };
   financialSummary: {
     totalExpected: number;
     totalCollected: number;
@@ -1073,6 +1189,7 @@ export interface InstitutionSettings {
   mishkatCycleConfig?: MishkatCycleConfig;
   mishkatBatches?: MishkatBatchRecord[];
   deletedMishkatBatchKeys?: string[];
+  jumadaBatch22MigratedAt?: string;
   upcomingCohorts?: UpcomingCohortRecord[];
   deletedUpcomingCohortIds?: string[];
   defaultMasteryGuide?: MasteryGuideConfig;

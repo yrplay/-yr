@@ -68,12 +68,12 @@ export const ChallengesView: React.FC = () => {
   );
 
   const activeChallenges = React.useMemo(
-    () => availableChallenges.filter(ch => !ch.isArchived && ch.status !== 'archived'),
+    () => availableChallenges.filter(ch => !ch.archived && !ch.isArchived && ch.status !== 'archived'),
     [availableChallenges]
   );
 
   const archivedChallenges = React.useMemo(
-    () => availableChallenges.filter(ch => Boolean(ch.isArchived || ch.status === 'archived')),
+    () => availableChallenges.filter(ch => Boolean(ch.archived || ch.isArchived || ch.status === 'archived')),
     [availableChallenges]
   );
 

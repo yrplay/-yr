@@ -40,11 +40,17 @@ import {
   isExplicitCustomCycleSpan,
   normalizeHijriCycleLabel,
   resolveMishkatCycleFee,
-  resolveTrackSubscriptionFee
+  resolveTrackSubscriptionFee,
+  toWesternDigits
 } from '../services/subscriptionMath';
 import {
   CascadeArchiveCircleOptions,
-  computeCircleCascadeTargets
+  buildBatchCycleSnapshots,
+  computeCircleCascadeTargets,
+  doesDateMatchHijriMonth,
+  findCycleTargetsForBatchSync,
+  isJumadaBatch22Record,
+  resolveHijriMonthIndex
 } from '../services/circleCascadeArchive';
 import {
   resolveUserWelcomeConfig,
@@ -249,9 +255,17 @@ interface AppContextType {
       archiveWithdrawnStudents?: boolean;
       archivePlanIds?: string[];
       archiveCircleIds?: string[];
+      archiveChallengeIds?: string[];
+      archiveAtqiniIds?: string[];
+      archiveExamIds?: string[];
+      lockCycleLogs?: boolean;
       nextCycleConfig?: MishkatCycleConfig;
     }
   ) => Promise<void>;
+  syncArchivedBatchCycleData: (
+    batchId: string,
+    batchOverride?: MishkatBatchRecord
+  ) => Promise<MishkatBatchRecord | null>;
   launchUpcomingCohort: (cohortId: string) => Promise<{
     activatedCount: number;
     newCount: number;
@@ -900,11 +914,15 @@ const ensureDefaultTrackIntegrity = (data: any) => {
     }
     const normalizeExamArchiveFields = (e: any) => {
       const base = { ...e, trackId: e.trackId || 't-1' };
-      if (!base.isArchived) {
+      const effectiveArchived = Boolean(base.isArchived || base.archived);
+      if (!effectiveArchived) {
         delete base.archivedAt;
         delete base.archivedByCircleId;
         delete base.archivedCycleLabel;
         return base;
+      }
+      if (base.batchId) {
+        return { ...base, isArchived: true, archived: true };
       }
       const examText = `${base.title || ''} ${base.examDateHijri || ''}`;
       const isJumadaAkhirah = /جماد[ىي]\s*[اآأ]?ل?[اآأ]خر[ةه]/.test(examText);
@@ -1793,6 +1811,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     auditLogs: sanitizeAndSortAuditLogs(initialCached?.auditLogs || initialData.auditLogs || [])
   });
   const restoredLegacyExamsSyncedRef = useRef(false);
+  const migratedJumadaBatch22Ref = useRef(false);
 
   const appendAuditEntry = (
     actionType: 'create' | 'update' | 'grade' | 'archive' | 'delete' | 'login',
@@ -2844,6 +2863,238 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setMonthlyExams(touchedExams);
         setTimeout(() => {
           void persistState({ monthlyExams: touchedExams, _immediateSync: true });
+        }, 0);
+      }
+    }
+
+    // One-time migration for archived Jumada Batch 22 ("وللقرآن تبذل النفائس (22)")
+    if (
+      (isFromCloud || isLocalDemoMode) &&
+      !migratedJumadaBatch22Ref.current &&
+      !masterStateRef.current.settings?.jumadaBatch22MigratedAt
+    ) {
+      const baseSettings = (masterStateRef.current.settings || {}) as InstitutionSettings;
+      const existingBatches = Array.isArray(baseSettings.mishkatBatches)
+        ? baseSettings.mishkatBatches
+        : [];
+      const batch22 = existingBatches.find(
+        b => b && b.status === 'archived' && isJumadaBatch22Record(b)
+      );
+      if (batch22) {
+        migratedJumadaBatch22Ref.current = true;
+        const nowIso = new Date().toISOString();
+        const curTracks: Track[] = masterStateRef.current.tracks || [];
+        const curCircles: Circle[] = masterStateRef.current.circles || [];
+        const curStudents: Student[] = masterStateRef.current.students || [];
+        const curPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans || [];
+        const curChallenges: Challenge[] = masterStateRef.current.challenges || [];
+        const curChallengeSubs: StudentChallengeSubmission[] =
+          masterStateRef.current.studentChallengeSubmissions || [];
+        const curAtqini: AtqiniAssignment[] = masterStateRef.current.atqiniAssignments || [];
+        const curAtqiniSubs: StudentAtqiniSubmission[] =
+          masterStateRef.current.studentAtqiniSubmissions || [];
+        const curExams: MonthlyExam[] = masterStateRef.current.monthlyExams || [];
+        const curExamResults: StudentExamResult[] = masterStateRef.current.studentExamResults || [];
+        const curDaily: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
+          masterStateRef.current.dailyRecords || []
+        );
+        const curAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
+          masterStateRef.current.attendanceRecords || []
+        );
+
+        const mishkatTrackIdForBatch =
+          curCircles.find(c => (batch22.circleIds || []).includes(c.id))?.trackId ||
+          curTracks.find(t => isMishkatTrack(t))?.id ||
+          't-1';
+
+        const matched = findCycleTargetsForBatchSync(batch22, mishkatTrackIdForBatch, {
+          circles: curCircles,
+          students: curStudents,
+          monthlyPlans: curPlans,
+          challenges: curChallenges,
+          studentChallengeSubmissions: curChallengeSubs,
+          atqiniAssignments: curAtqini,
+          studentAtqiniSubmissions: curAtqiniSubs,
+          monthlyExams: curExams,
+          studentExamResults: curExamResults,
+          dailyRecords: curDaily,
+          attendanceRecords: curAtt
+        });
+
+        const mergedChallengeIds = Array.from(
+          new Set([...(batch22.challengeIds || []), ...matched.challengeIds])
+        );
+        const mergedAtqiniIds = Array.from(
+          new Set([...(batch22.atqiniIds || []), ...matched.atqiniIds])
+        );
+        const mergedExamIds = Array.from(
+          new Set([...(batch22.examIds || []), ...matched.examIds])
+        );
+
+        const challengeIdSet = new Set(mergedChallengeIds);
+        const atqiniIdSet = new Set(mergedAtqiniIds);
+        const examIdSet = new Set(mergedExamIds);
+        const dailyIdSet = new Set(matched.dailyRecordIds);
+        const attIdSet = new Set(matched.attendanceRecordIds);
+
+        const nextChallenges = curChallenges.map(ch =>
+          challengeIdSet.has(ch.id)
+            ? {
+                ...ch,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: ch.archivedAt || nowIso,
+                archivedCycleLabel: ch.archivedCycleLabel || batch22.cycleLabel,
+                batchId: batch22.id,
+                updatedAt: nowIso
+              }
+            : ch
+        );
+        const nextAtqini = curAtqini.map(a =>
+          atqiniIdSet.has(a.id)
+            ? {
+                ...a,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: a.archivedCycleLabel || batch22.cycleLabel,
+                batchId: batch22.id,
+                updatedAt: nowIso
+              }
+            : a
+        );
+        const nextExams = curExams.map(ex =>
+          examIdSet.has(ex.id)
+            ? {
+                ...ex,
+                archived: true,
+                isArchived: true,
+                archivedManually: true,
+                archivedAt: ex.archivedAt || nowIso,
+                archivedCycleLabel: ex.archivedCycleLabel || batch22.cycleLabel,
+                batchId: batch22.id,
+                updatedAt: nowIso
+              }
+            : ex
+        );
+        const nextDaily = curDaily.map(r =>
+          dailyIdSet.has(r.id)
+            ? {
+                ...r,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: r.archivedAt || nowIso,
+                archivedCycleLabel: r.archivedCycleLabel || batch22.cycleLabel
+              }
+            : r
+        );
+        const nextAtt = curAtt.map(a =>
+          attIdSet.has(a.id)
+            ? {
+                ...a,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: a.archivedCycleLabel || batch22.cycleLabel
+              }
+            : a
+        );
+
+        const cycleSnapshots = buildBatchCycleSnapshots({
+          trackId: mishkatTrackIdForBatch,
+          circleIds: batch22.circleIds || [],
+          studentIds: batch22.studentIds || (batch22.studentsSnapshot || []).map(s => s.studentId),
+          circles: curCircles,
+          students: curStudents,
+          challenges: nextChallenges,
+          studentChallengeSubmissions: curChallengeSubs,
+          atqiniAssignments: nextAtqini,
+          studentAtqiniSubmissions: curAtqiniSubs,
+          monthlyExams: nextExams,
+          studentExamResults: curExamResults,
+          dailyRecords: nextDaily,
+          attendanceRecords: nextAtt,
+          targetChallengeIds: mergedChallengeIds,
+          targetAtqiniIds: mergedAtqiniIds,
+          targetExamIds: mergedExamIds
+        });
+
+        const updatedBatch22: MishkatBatchRecord = {
+          ...batch22,
+          challengeIds: cycleSnapshots.challengeIds,
+          atqiniIds: cycleSnapshots.atqiniIds,
+          examIds: cycleSnapshots.examIds,
+          challengesSnapshot: cycleSnapshots.challengesSnapshot,
+          atqiniSnapshot: cycleSnapshots.atqiniSnapshot,
+          examsSnapshot: cycleSnapshots.examsSnapshot,
+          archivedChallenges: cycleSnapshots.archivedChallenges,
+          archivedTajweed: cycleSnapshots.archivedTajweed,
+          archivedExams: cycleSnapshots.archivedExams,
+          attendanceStatsSnapshot: cycleSnapshots.attendanceStatsSnapshot,
+          recitationStatsSnapshot: cycleSnapshots.recitationStatsSnapshot,
+          updatedAt: nowIso
+        };
+
+        const nextBatches = [
+          updatedBatch22,
+          ...existingBatches.filter(b => b.id !== updatedBatch22.id)
+        ];
+        writeLocalMishkatBatches(nextBatches);
+
+        const nextSettings: InstitutionSettings = {
+          ...baseSettings,
+          mishkatBatches: nextBatches,
+          jumadaBatch22MigratedAt: nowIso
+        };
+
+        masterStateRef.current = {
+          ...masterStateRef.current,
+          settings: nextSettings,
+          challenges: nextChallenges,
+          atqiniAssignments: nextAtqini,
+          monthlyExams: nextExams,
+          dailyRecords: nextDaily,
+          attendanceRecords: nextAtt
+        };
+
+        setSettings(nextSettings);
+        setChallenges(nextChallenges);
+        setAtqiniAssignments(nextAtqini);
+        setMonthlyExams(nextExams);
+        setDailyRecords(nextDaily);
+        setAttendanceRecords(nextAtt);
+
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('ghaith_challenges_local_v1', JSON.stringify(nextChallenges));
+            localStorage.setItem('ghaith_atqini_assignments_local_v1', JSON.stringify(nextAtqini));
+            localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+            localStorage.setItem('ghaith_daily_records_local_v1', JSON.stringify(nextDaily));
+            localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(masterStateRef.current));
+          }
+        } catch {}
+
+        const migrationLogs = appendAuditEntry(
+          'archive',
+          'batch',
+          `ترحيل تلقائي لبيانات دورة «${batch22.name}» (${batch22.cycleLabel}): ${cycleSnapshots.challengesSnapshot.length} تحدي • ${cycleSnapshots.atqiniSnapshot.length} واجب تجويد • ${cycleSnapshots.examsSnapshot.length} اختبار`,
+          batch22.id
+        );
+
+        setTimeout(() => {
+          void persistState({
+            settings: nextSettings,
+            challenges: nextChallenges,
+            atqiniAssignments: nextAtqini,
+            monthlyExams: nextExams,
+            dailyRecords: nextDaily,
+            attendanceRecords: nextAtt,
+            auditLogs: migrationLogs,
+            _immediateSync: true
+          });
         }, 0);
       }
     }
@@ -4002,10 +4253,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           examIdsToArchive.has(ex.id)
             ? {
                 ...ex,
+                archived: true,
                 isArchived: true,
+                archivedManually: true,
                 archivedAt: nowIso,
                 archivedByCircleId: id,
                 archivedCycleLabel: targets.cycleLabel,
+                ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                 updatedAt: nowIso
               }
             : ex
@@ -4023,6 +4277,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 archivedAt: nowIso,
                 archivedByCircleId: id,
                 archivedCycleLabel: targets.cycleLabel,
+                ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                 updatedAt: nowIso
               }
             : a
@@ -4035,10 +4290,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ? {
                 ...ch,
                 status: 'archived' as const,
+                archived: true,
                 isArchived: true,
                 archivedAt: nowIso,
                 archivedByCircleId: id,
                 archivedCycleLabel: targets.cycleLabel,
+                ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                 updatedAt: nowIso
               }
             : ch
@@ -4222,6 +4479,48 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         })
         .filter((x): x is MishkatBatchCircleSummary => x !== null);
 
+      const currentChallengeSubs: StudentChallengeSubmission[] =
+        masterStateRef.current.studentChallengeSubmissions?.length
+          ? masterStateRef.current.studentChallengeSubmissions
+          : studentChallengeSubmissions;
+      const currentAtqiniSubs: StudentAtqiniSubmission[] =
+        masterStateRef.current.studentAtqiniSubmissions?.length
+          ? masterStateRef.current.studentAtqiniSubmissions
+          : studentAtqiniSubmissions;
+      const currentExamResults: StudentExamResult[] =
+        masterStateRef.current.studentExamResults?.length
+          ? masterStateRef.current.studentExamResults
+          : studentExamResults;
+
+      const mergedChallengeIds = Array.from(
+        new Set([...(existingBatchMatch?.challengeIds || []), ...Array.from(challengeIdsToArchive)])
+      );
+      const mergedAtqiniIds = Array.from(
+        new Set([...(existingBatchMatch?.atqiniIds || []), ...Array.from(atqiniIdsToArchive)])
+      );
+      const mergedExamIds = Array.from(
+        new Set([...(existingBatchMatch?.examIds || []), ...Array.from(examIdsToArchive)])
+      );
+
+      const cycleSnapshots = buildBatchCycleSnapshots({
+        trackId: existingCircle.trackId,
+        circleIds: mergedCircleIds,
+        studentIds: studentsSnapshot.map(s => s.studentId),
+        circles: nextCircles,
+        students: nextStudents,
+        challenges: nextChallenges,
+        studentChallengeSubmissions: currentChallengeSubs,
+        atqiniAssignments: nextAtqini,
+        studentAtqiniSubmissions: currentAtqiniSubs,
+        monthlyExams: nextExams,
+        studentExamResults: currentExamResults,
+        dailyRecords: nextDaily,
+        attendanceRecords: nextAtt,
+        ...(mergedChallengeIds.length > 0 ? { targetChallengeIds: mergedChallengeIds } : {}),
+        ...(mergedAtqiniIds.length > 0 ? { targetAtqiniIds: mergedAtqiniIds } : {}),
+        ...(mergedExamIds.length > 0 ? { targetExamIds: mergedExamIds } : {})
+      });
+
       const newBatchRecord: MishkatBatchRecord = {
         ...(existingBatchMatch || {}),
         id: resolvedBatchId,
@@ -4246,8 +4545,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         circleIds: mergedCircleIds,
         studentIds: studentsSnapshot.map(s => s.studentId),
         planIds: Array.from(new Set([...(existingBatchMatch?.planIds || []), ...Array.from(planIdsToArchive)])),
+        challengeIds: cycleSnapshots.challengeIds,
+        atqiniIds: cycleSnapshots.atqiniIds,
+        examIds: cycleSnapshots.examIds,
         circlesSummary,
         studentsSnapshot,
+        challengesSnapshot: cycleSnapshots.challengesSnapshot,
+        atqiniSnapshot: cycleSnapshots.atqiniSnapshot,
+        examsSnapshot: cycleSnapshots.examsSnapshot,
+        archivedChallenges: cycleSnapshots.archivedChallenges,
+        archivedTajweed: cycleSnapshots.archivedTajweed,
+        archivedExams: cycleSnapshots.archivedExams,
+        attendanceStatsSnapshot: cycleSnapshots.attendanceStatsSnapshot,
+        recitationStatsSnapshot: cycleSnapshots.recitationStatsSnapshot,
         financialSummary: {
           totalExpected,
           totalCollected,
@@ -4485,7 +4795,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const nextExams = restoreLinked
       ? currentExams.map(ex => {
-          if (!metaExamIds.has(ex.id) && ex.archivedByCircleId !== id) return ex;
+          const matchesBatchExam = Boolean(circlePrevBatchId && ex.batchId === circlePrevBatchId);
+          if (!metaExamIds.has(ex.id) && ex.archivedByCircleId !== id && !matchesBatchExam) return ex;
           const restoredExam: MonthlyExam = {
             ...ex,
             isArchived: false,
@@ -4494,13 +4805,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           delete restoredExam.archivedAt;
           delete restoredExam.archivedByCircleId;
           delete restoredExam.archivedCycleLabel;
+          if (
+            restoredExam.batchId &&
+            (restoredExam.batchId === circlePrevBatchId || archivedBatchIds.has(restoredExam.batchId))
+          ) {
+            delete restoredExam.batchId;
+          }
           return restoredExam;
         })
       : currentExams;
 
     const nextAtqini = restoreLinked
       ? currentAtqini.map(a => {
-          if (!metaAtqiniIds.has(a.id) && a.archivedByCircleId !== id) return a;
+          const matchesBatchAtqini = Boolean(circlePrevBatchId && a.batchId === circlePrevBatchId);
+          if (!metaAtqiniIds.has(a.id) && a.archivedByCircleId !== id && !matchesBatchAtqini) return a;
           const restoredAtqini: AtqiniAssignment = {
             ...a,
             status: 'active' as const,
@@ -4511,13 +4829,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           delete restoredAtqini.archivedAt;
           delete restoredAtqini.archivedByCircleId;
           delete restoredAtqini.archivedCycleLabel;
+          if (
+            restoredAtqini.batchId &&
+            (restoredAtqini.batchId === circlePrevBatchId || archivedBatchIds.has(restoredAtqini.batchId))
+          ) {
+            delete restoredAtqini.batchId;
+          }
           return restoredAtqini;
         })
       : currentAtqini;
 
     const nextChallenges = restoreLinked
       ? currentChallenges.map(ch => {
-          if (!metaChallengeIds.has(ch.id) && ch.archivedByCircleId !== id) return ch;
+          const matchesBatchChallenge = Boolean(circlePrevBatchId && ch.batchId === circlePrevBatchId);
+          if (!metaChallengeIds.has(ch.id) && ch.archivedByCircleId !== id && !matchesBatchChallenge) return ch;
           const restoredChallenge: Challenge = {
             ...ch,
             status: 'active' as const,
@@ -4527,6 +4852,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           delete restoredChallenge.archivedAt;
           delete restoredChallenge.archivedByCircleId;
           delete restoredChallenge.archivedCycleLabel;
+          if (
+            restoredChallenge.batchId &&
+            (restoredChallenge.batchId === circlePrevBatchId || archivedBatchIds.has(restoredChallenge.batchId))
+          ) {
+            delete restoredChallenge.batchId;
+          }
           return restoredChallenge;
         })
       : currentChallenges;
@@ -7219,6 +7550,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       archiveWithdrawnStudents?: boolean;
       archivePlanIds?: string[];
       archiveCircleIds?: string[];
+      archiveChallengeIds?: string[];
+      archiveAtqiniIds?: string[];
+      archiveExamIds?: string[];
+      lockCycleLogs?: boolean;
       nextCycleConfig?: MishkatCycleConfig;
     }
   ) => {
@@ -7228,28 +7563,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
     const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
-    const normalizedBatch: MishkatBatchRecord = {
-      ...batch,
-      updatedAt: nowIso
-    };
-    const nextBatches = [
-      normalizedBatch,
-      ...existingBatches.filter(b => b.id !== normalizedBatch.id)
-    ];
-    writeLocalMishkatBatches(nextBatches);
-
-    const nextCycleCfg = options?.nextCycleConfig
-      ? { ...options.nextCycleConfig, updatedAt: nowIso }
-      : baseSettings.mishkatCycleConfig;
-    if (nextCycleCfg) {
-      writeLocalMishkatCycleConfig(nextCycleCfg);
-    }
-
-    const nextSettings: InstitutionSettings = {
-      ...baseSettings,
-      mishkatBatches: nextBatches,
-      ...(nextCycleCfg ? { mishkatCycleConfig: nextCycleCfg } : {})
-    };
 
     const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length
       ? masterStateRef.current.monthlyPlans
@@ -7311,6 +7624,202 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         })
       : currentStudents;
 
+    const currentChallenges: Challenge[] = masterStateRef.current.challenges?.length
+      ? masterStateRef.current.challenges
+      : challenges;
+    const challengeIdsToArchive = new Set(options?.archiveChallengeIds || []);
+    const nextChallenges = challengeIdsToArchive.size > 0
+      ? currentChallenges.map(ch =>
+          challengeIdsToArchive.has(ch.id)
+            ? {
+                ...ch,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: ch.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel,
+                batchId: batch.id,
+                updatedAt: nowIso
+              }
+            : ch
+        )
+      : currentChallenges;
+
+    const currentAtqini: AtqiniAssignment[] = masterStateRef.current.atqiniAssignments?.length
+      ? masterStateRef.current.atqiniAssignments
+      : atqiniAssignments;
+    const atqiniIdsToArchive = new Set(options?.archiveAtqiniIds || []);
+    const nextAtqini = atqiniIdsToArchive.size > 0
+      ? currentAtqini.map(a =>
+          atqiniIdsToArchive.has(a.id)
+            ? {
+                ...a,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel,
+                batchId: batch.id,
+                updatedAt: nowIso
+              }
+            : a
+        )
+      : currentAtqini;
+
+    const currentExams: MonthlyExam[] = masterStateRef.current.monthlyExams?.length
+      ? masterStateRef.current.monthlyExams
+      : monthlyExams;
+    const examIdsToArchive = new Set(options?.archiveExamIds || []);
+    const nextExams = examIdsToArchive.size > 0
+      ? currentExams.map(ex =>
+          examIdsToArchive.has(ex.id)
+            ? {
+                ...ex,
+                archived: true,
+                isArchived: true,
+                archivedManually: true,
+                archivedAt: ex.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel,
+                batchId: batch.id,
+                updatedAt: nowIso
+              }
+            : ex
+        )
+      : currentExams;
+
+    const currentDaily: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
+      masterStateRef.current.dailyRecords || dailyRecords || []
+    );
+    const currentAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
+    );
+
+    const shouldLockCycleLogs = Boolean(options?.lockCycleLogs);
+    const batchCircleSet = new Set(batch.circleIds || []);
+    const batchStudentSet = new Set(batch.studentIds || []);
+    const targetMonthIndex = resolveHijriMonthIndex(batch.cycleLabel || batch.startDateHijri || batch.name);
+    const yearDigits = Number(toWesternDigits(batch.cycleLabel || batch.name || '').match(/\b(1[345]\d{2})\b/)?.[1] || getHijriParts().year);
+
+    const isCycleRecordTarget = (rec: { circleId: string; studentId: string; date: string; isArchived?: boolean; isLocked?: boolean }): boolean => {
+      if (rec.isArchived && rec.isLocked) return false;
+      if (!batchCircleSet.has(rec.circleId) && !batchStudentSet.has(rec.studentId)) return false;
+      if (circleIdsToArchive.has(rec.circleId)) return true;
+      if (targetMonthIndex > 0) {
+        return doesDateMatchHijriMonth(rec.date, targetMonthIndex, yearDigits);
+      }
+      return false;
+    };
+
+    const nextDaily = shouldLockCycleLogs
+      ? currentDaily.map(r =>
+          isCycleRecordTarget(r)
+            ? {
+                ...r,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: r.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel
+              }
+            : r
+        )
+      : currentDaily;
+
+    const nextAtt = shouldLockCycleLogs
+      ? currentAtt.map(a =>
+          isCycleRecordTarget(a)
+            ? {
+                ...a,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: batch.cycleLabel
+              }
+            : a
+        )
+      : currentAtt;
+
+    const currentChallengeSubs: StudentChallengeSubmission[] =
+      masterStateRef.current.studentChallengeSubmissions?.length
+        ? masterStateRef.current.studentChallengeSubmissions
+        : studentChallengeSubmissions;
+    const currentAtqiniSubs: StudentAtqiniSubmission[] =
+      masterStateRef.current.studentAtqiniSubmissions?.length
+        ? masterStateRef.current.studentAtqiniSubmissions
+        : studentAtqiniSubmissions;
+    const currentExamResults: StudentExamResult[] =
+      masterStateRef.current.studentExamResults?.length
+        ? masterStateRef.current.studentExamResults
+        : studentExamResults;
+
+    const mishkatTrackIdForSnap =
+      nextCircles.find(c => batchCircleSet.has(c.id))?.trackId ||
+      (masterStateRef.current.tracks || tracks).find((t: Track) => isMishkatTrack(t))?.id ||
+      't-1';
+
+    const autoSnapshots =
+      batch.challengesSnapshot && batch.atqiniSnapshot && batch.examsSnapshot
+        ? null
+        : buildBatchCycleSnapshots({
+            trackId: mishkatTrackIdForSnap,
+            circleIds: batch.circleIds || [],
+            studentIds: batch.studentIds || [],
+            circles: nextCircles,
+            students: nextStudents,
+            challenges: nextChallenges,
+            studentChallengeSubmissions: currentChallengeSubs,
+            atqiniAssignments: nextAtqini,
+            studentAtqiniSubmissions: currentAtqiniSubs,
+            monthlyExams: nextExams,
+            studentExamResults: currentExamResults,
+            dailyRecords: nextDaily,
+            attendanceRecords: nextAtt,
+            ...(challengeIdsToArchive.size > 0 ? { targetChallengeIds: Array.from(challengeIdsToArchive) } : {}),
+            ...(atqiniIdsToArchive.size > 0 ? { targetAtqiniIds: Array.from(atqiniIdsToArchive) } : {}),
+            ...(examIdsToArchive.size > 0 ? { targetExamIds: Array.from(examIdsToArchive) } : {})
+          });
+
+    const normalizedBatch: MishkatBatchRecord = {
+      ...batch,
+      ...(autoSnapshots
+        ? {
+            challengeIds: batch.challengeIds || autoSnapshots.challengeIds,
+            atqiniIds: batch.atqiniIds || autoSnapshots.atqiniIds,
+            examIds: batch.examIds || autoSnapshots.examIds,
+            challengesSnapshot: batch.challengesSnapshot || autoSnapshots.challengesSnapshot,
+            atqiniSnapshot: batch.atqiniSnapshot || autoSnapshots.atqiniSnapshot,
+            examsSnapshot: batch.examsSnapshot || autoSnapshots.examsSnapshot,
+            archivedChallenges: batch.archivedChallenges || batch.challengesSnapshot || autoSnapshots.archivedChallenges,
+            archivedTajweed: batch.archivedTajweed || batch.atqiniSnapshot || autoSnapshots.archivedTajweed,
+            archivedExams: batch.archivedExams || batch.examsSnapshot || autoSnapshots.archivedExams,
+            attendanceStatsSnapshot: batch.attendanceStatsSnapshot || autoSnapshots.attendanceStatsSnapshot,
+            recitationStatsSnapshot: batch.recitationStatsSnapshot || autoSnapshots.recitationStatsSnapshot
+          }
+        : {
+            archivedChallenges: batch.archivedChallenges || batch.challengesSnapshot,
+            archivedTajweed: batch.archivedTajweed || batch.atqiniSnapshot,
+            archivedExams: batch.archivedExams || batch.examsSnapshot
+          }),
+      updatedAt: nowIso
+    };
+    const nextBatches = [
+      normalizedBatch,
+      ...existingBatches.filter(b => b.id !== normalizedBatch.id)
+    ];
+    writeLocalMishkatBatches(nextBatches);
+
+    const nextCycleCfg = options?.nextCycleConfig
+      ? { ...options.nextCycleConfig, updatedAt: nowIso }
+      : baseSettings.mishkatCycleConfig;
+    if (nextCycleCfg) {
+      writeLocalMishkatCycleConfig(nextCycleCfg);
+    }
+
+    const nextSettings: InstitutionSettings = {
+      ...baseSettings,
+      mishkatBatches: nextBatches,
+      ...(nextCycleCfg ? { mishkatCycleConfig: nextCycleCfg } : {})
+    };
+
     masterStateRef.current.settings = nextSettings;
     setSettings(nextSettings);
 
@@ -7326,6 +7835,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       masterStateRef.current.students = nextStudents;
       setStudents(nextStudents);
     }
+    if (challengeIdsToArchive.size > 0) {
+      masterStateRef.current.challenges = nextChallenges;
+      setChallenges(nextChallenges);
+    }
+    if (atqiniIdsToArchive.size > 0) {
+      masterStateRef.current.atqiniAssignments = nextAtqini;
+      setAtqiniAssignments(nextAtqini);
+    }
+    if (examIdsToArchive.size > 0) {
+      masterStateRef.current.monthlyExams = nextExams;
+      setMonthlyExams(nextExams);
+    }
+    if (shouldLockCycleLogs) {
+      masterStateRef.current.dailyRecords = nextDaily;
+      masterStateRef.current.attendanceRecords = nextAtt;
+      setDailyRecords(nextDaily);
+      setAttendanceRecords(nextAtt);
+    }
 
     try {
       if (typeof window !== 'undefined') {
@@ -7338,13 +7865,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (options?.archiveWithdrawnStudents) {
           localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudents));
         }
+        if (challengeIdsToArchive.size > 0) {
+          localStorage.setItem('ghaith_challenges_local_v1', JSON.stringify(nextChallenges));
+        }
+        if (atqiniIdsToArchive.size > 0) {
+          localStorage.setItem('ghaith_atqini_assignments_local_v1', JSON.stringify(nextAtqini));
+        }
+        if (examIdsToArchive.size > 0) {
+          localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+        }
+        if (shouldLockCycleLogs) {
+          localStorage.setItem('ghaith_daily_records_local_v1', JSON.stringify(nextDaily));
+          localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
+        }
       }
     } catch {}
 
     const nextLogs = appendAuditEntry(
       'archive',
       'batch',
-      `حفظ وإغلاق دفعة مشكاة الغيم: ${batch.name} (${batch.cycleLabel}) — طالبات: ${batch.initialStudentCount}`,
+      `أرشفة شاملة لدفعة مشكاة الغيم: ${batch.name} (${batch.cycleLabel}) — طالبات: ${batch.initialStudentCount} • تحديات: ${challengeIdsToArchive.size} • تجويد: ${atqiniIdsToArchive.size} • اختبارات: ${examIdsToArchive.size}`,
       batch.id
     );
 
@@ -7353,11 +7893,269 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ...(planIdsToArchive.size > 0 ? { monthlyPlans: nextPlans } : {}),
       ...(circleIdsToArchive.size > 0 ? { circles: nextCircles } : {}),
       ...(options?.archiveWithdrawnStudents ? { students: nextStudents } : {}),
+      ...(challengeIdsToArchive.size > 0 ? { challenges: nextChallenges } : {}),
+      ...(atqiniIdsToArchive.size > 0 ? { atqiniAssignments: nextAtqini } : {}),
+      ...(examIdsToArchive.size > 0 ? { monthlyExams: nextExams } : {}),
+      ...(shouldLockCycleLogs ? { dailyRecords: nextDaily, attendanceRecords: nextAtt } : {}),
       auditLogs: nextLogs,
       _immediateSync: true
     });
 
-    showToast(`تم حفظ واعتماد «${batch.name}» في سجل الدفعات بنجاح ✅`);
+    showToast(`تمت الأرشفة الشاملة واعتماد «${batch.name}» في سجل الدفعات بنجاح ✅`);
+  };
+
+  const syncArchivedBatchCycleData = async (
+    batchId: string,
+    batchOverride?: MishkatBatchRecord
+  ): Promise<MishkatBatchRecord | null> => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
+
+    const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
+    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const targetBatch = batchOverride || existingBatches.find(b => b.id === batchId);
+    if (!targetBatch) return null;
+
+    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length ? masterStateRef.current.monthlyPlans : monthlyPlans;
+    const currentChallenges: Challenge[] = masterStateRef.current.challenges?.length ? masterStateRef.current.challenges : challenges;
+    const currentChallengeSubs: StudentChallengeSubmission[] =
+      masterStateRef.current.studentChallengeSubmissions?.length
+        ? masterStateRef.current.studentChallengeSubmissions
+        : studentChallengeSubmissions;
+    const currentAtqini: AtqiniAssignment[] = masterStateRef.current.atqiniAssignments?.length ? masterStateRef.current.atqiniAssignments : atqiniAssignments;
+    const currentAtqiniSubs: StudentAtqiniSubmission[] =
+      masterStateRef.current.studentAtqiniSubmissions?.length
+        ? masterStateRef.current.studentAtqiniSubmissions
+        : studentAtqiniSubmissions;
+    const currentExams: MonthlyExam[] = masterStateRef.current.monthlyExams?.length ? masterStateRef.current.monthlyExams : monthlyExams;
+    const currentExamResults: StudentExamResult[] =
+      masterStateRef.current.studentExamResults?.length
+        ? masterStateRef.current.studentExamResults
+        : studentExamResults;
+    const currentDaily: DailyRecord[] = deduplicateDailyRecords<DailyRecord>(
+      masterStateRef.current.dailyRecords || dailyRecords || []
+    );
+    const currentAtt: AttendanceRecord[] = deduplicateAttendanceRecords<AttendanceRecord>(
+      masterStateRef.current.attendanceRecords || attendanceRecords || []
+    );
+
+    const mishkatTrackIdForBatch =
+      currentCircles.find(c => (targetBatch.circleIds || []).includes(c.id))?.trackId ||
+      currentTracks.find(t => isMishkatTrack(t))?.id ||
+      't-1';
+
+    const matched = findCycleTargetsForBatchSync(targetBatch, mishkatTrackIdForBatch, {
+      circles: currentCircles,
+      students: currentStudents,
+      monthlyPlans: currentPlans,
+      challenges: currentChallenges,
+      studentChallengeSubmissions: currentChallengeSubs,
+      atqiniAssignments: currentAtqini,
+      studentAtqiniSubmissions: currentAtqiniSubs,
+      monthlyExams: currentExams,
+      studentExamResults: currentExamResults,
+      dailyRecords: currentDaily,
+      attendanceRecords: currentAtt
+    });
+
+    const mergedChallengeIds = Array.from(
+      new Set([...(targetBatch.challengeIds || []), ...matched.challengeIds])
+    );
+    const mergedAtqiniIds = Array.from(
+      new Set([...(targetBatch.atqiniIds || []), ...matched.atqiniIds])
+    );
+    const mergedExamIds = Array.from(
+      new Set([...(targetBatch.examIds || []), ...matched.examIds])
+    );
+
+    const isArchivedTarget = targetBatch.status === 'archived';
+    const challengeIdSet = new Set(mergedChallengeIds);
+    const atqiniIdSet = new Set(mergedAtqiniIds);
+    const examIdSet = new Set(mergedExamIds);
+    const dailyIdSet = new Set(matched.dailyRecordIds);
+    const attIdSet = new Set(matched.attendanceRecordIds);
+
+    const nextChallenges = isArchivedTarget
+      ? currentChallenges.map(ch =>
+          challengeIdSet.has(ch.id)
+            ? {
+                ...ch,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: ch.archivedAt || nowIso,
+                archivedCycleLabel: ch.archivedCycleLabel || targetBatch.cycleLabel,
+                batchId: targetBatch.id,
+                updatedAt: nowIso
+              }
+            : ch
+        )
+      : currentChallenges;
+
+    const nextAtqini = isArchivedTarget
+      ? currentAtqini.map(a =>
+          atqiniIdSet.has(a.id)
+            ? {
+                ...a,
+                status: 'archived' as const,
+                archived: true,
+                isArchived: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: a.archivedCycleLabel || targetBatch.cycleLabel,
+                batchId: targetBatch.id,
+                updatedAt: nowIso
+              }
+            : a
+        )
+      : currentAtqini;
+
+    const nextExams = isArchivedTarget
+      ? currentExams.map(ex =>
+          examIdSet.has(ex.id)
+            ? {
+                ...ex,
+                archived: true,
+                isArchived: true,
+                archivedManually: true,
+                archivedAt: ex.archivedAt || nowIso,
+                archivedCycleLabel: ex.archivedCycleLabel || targetBatch.cycleLabel,
+                batchId: targetBatch.id,
+                updatedAt: nowIso
+              }
+            : ex
+        )
+      : currentExams;
+
+    const nextDaily = isArchivedTarget
+      ? currentDaily.map(r =>
+          dailyIdSet.has(r.id)
+            ? {
+                ...r,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: r.archivedAt || nowIso,
+                archivedCycleLabel: r.archivedCycleLabel || targetBatch.cycleLabel
+              }
+            : r
+        )
+      : currentDaily;
+
+    const nextAtt = isArchivedTarget
+      ? currentAtt.map(a =>
+          attIdSet.has(a.id)
+            ? {
+                ...a,
+                isArchived: true,
+                isLocked: true,
+                archivedAt: a.archivedAt || nowIso,
+                archivedCycleLabel: a.archivedCycleLabel || targetBatch.cycleLabel
+              }
+            : a
+        )
+      : currentAtt;
+
+    const cycleSnapshots = buildBatchCycleSnapshots({
+      trackId: mishkatTrackIdForBatch,
+      circleIds: targetBatch.circleIds || [],
+      studentIds: targetBatch.studentIds || (targetBatch.studentsSnapshot || []).map(s => s.studentId),
+      circles: currentCircles,
+      students: currentStudents,
+      challenges: nextChallenges,
+      studentChallengeSubmissions: currentChallengeSubs,
+      atqiniAssignments: nextAtqini,
+      studentAtqiniSubmissions: currentAtqiniSubs,
+      monthlyExams: nextExams,
+      studentExamResults: currentExamResults,
+      dailyRecords: nextDaily,
+      attendanceRecords: nextAtt,
+      targetChallengeIds: mergedChallengeIds,
+      targetAtqiniIds: mergedAtqiniIds,
+      targetExamIds: mergedExamIds
+    });
+
+    const syncedBatch: MishkatBatchRecord = {
+      ...targetBatch,
+      isAutoDerived: false,
+      challengeIds: cycleSnapshots.challengeIds,
+      atqiniIds: cycleSnapshots.atqiniIds,
+      examIds: cycleSnapshots.examIds,
+      challengesSnapshot: cycleSnapshots.challengesSnapshot,
+      atqiniSnapshot: cycleSnapshots.atqiniSnapshot,
+      examsSnapshot: cycleSnapshots.examsSnapshot,
+      archivedChallenges: cycleSnapshots.archivedChallenges,
+      archivedTajweed: cycleSnapshots.archivedTajweed,
+      archivedExams: cycleSnapshots.archivedExams,
+      attendanceStatsSnapshot: cycleSnapshots.attendanceStatsSnapshot,
+      recitationStatsSnapshot: cycleSnapshots.recitationStatsSnapshot,
+      updatedAt: nowIso
+    };
+
+    const nextBatches = [
+      syncedBatch,
+      ...existingBatches.filter(b => b.id !== syncedBatch.id)
+    ];
+    writeLocalMishkatBatches(nextBatches);
+
+    const nextSettings: InstitutionSettings = {
+      ...baseSettings,
+      mishkatBatches: nextBatches,
+      ...(isArchivedTarget && isJumadaBatch22Record(syncedBatch)
+        ? { jumadaBatch22MigratedAt: baseSettings.jumadaBatch22MigratedAt || nowIso }
+        : {})
+    };
+
+    masterStateRef.current.settings = nextSettings;
+    setSettings(nextSettings);
+
+    if (isArchivedTarget) {
+      masterStateRef.current.challenges = nextChallenges;
+      masterStateRef.current.atqiniAssignments = nextAtqini;
+      masterStateRef.current.monthlyExams = nextExams;
+      masterStateRef.current.dailyRecords = nextDaily;
+      masterStateRef.current.attendanceRecords = nextAtt;
+      setChallenges(nextChallenges);
+      setAtqiniAssignments(nextAtqini);
+      setMonthlyExams(nextExams);
+      setDailyRecords(nextDaily);
+      setAttendanceRecords(nextAtt);
+      try {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('ghaith_challenges_local_v1', JSON.stringify(nextChallenges));
+          localStorage.setItem('ghaith_atqini_assignments_local_v1', JSON.stringify(nextAtqini));
+          localStorage.setItem('ghaith_monthly_exams_local_v1', JSON.stringify(nextExams));
+          localStorage.setItem('ghaith_daily_records_local_v1', JSON.stringify(nextDaily));
+          localStorage.setItem('ghaith_attendance_local_v1', JSON.stringify(nextAtt));
+        }
+      } catch {}
+    }
+
+    const nextLogs = appendAuditEntry(
+      'archive',
+      'batch',
+      `مزامنة بيانات الدورة والأرشيف للدفعة: ${syncedBatch.name} (${cycleSnapshots.challengesSnapshot.length} تحدي • ${cycleSnapshots.atqiniSnapshot.length} تجويد • ${cycleSnapshots.examsSnapshot.length} اختبار)`,
+      syncedBatch.id
+    );
+
+    await persistState({
+      settings: nextSettings,
+      ...(isArchivedTarget
+        ? {
+            challenges: nextChallenges,
+            atqiniAssignments: nextAtqini,
+            monthlyExams: nextExams,
+            dailyRecords: nextDaily,
+            attendanceRecords: nextAtt
+          }
+        : {}),
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
+
+    return syncedBatch;
   };
 
   const launchUpcomingCohort = async (cohortId: string) => {
@@ -9041,6 +9839,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateGradingConfig,
         updateSettings,
         closeCurrentMishkatCycleAsBatch,
+        syncArchivedBatchCycleData,
         launchUpcomingCohort,
         downloadBackup,
         restoreBackup,

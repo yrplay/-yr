@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
+  isAtqiniAssignmentArchived,
   isMishkatBatchArchivedStudent,
   Circle,
   isMishkatTrack,
   isStudentEffectivelyArchived,
+  MishkatBatchAtqiniSnapshot,
+  MishkatBatchChallengeSnapshot,
   MishkatBatchCircleSummary,
+  MishkatBatchExamSnapshot,
   MishkatBatchRecord,
   MishkatBatchStudentCategory,
   MishkatBatchStudentSnapshot,
@@ -34,8 +38,13 @@ import {
   MonthOrCycleScope,
   StudentArchiveScopeCollections
 } from '../services/monthScopedArchivedFilter';
-import { doesTextMatchHijriMonth, resolveHijriMonthIndex } from '../services/circleCascadeArchive';
-import { getHijriParts } from '../utils/hijriDate';
+import {
+  buildBatchCycleSnapshots,
+  doesTextMatchHijriMonth,
+  isMishkatCycleItemScoped,
+  resolveHijriMonthIndex
+} from '../services/circleCascadeArchive';
+import { getHijriParts, getTodayISO } from '../utils/hijriDate';
 import {
   AlertTriangle,
   Archive,
@@ -44,10 +53,12 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Edit3,
   ExternalLink,
   FileText,
+  GraduationCap,
   Hash,
   IdCard,
   Layers,
@@ -60,7 +71,9 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Star,
   Trash2,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -159,7 +172,10 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     updateSettings,
     createStudent,
     saveStudentSubscription,
+    createChallenge,
+    createAtqiniAssignment,
     closeCurrentMishkatCycleAsBatch,
+    syncArchivedBatchCycleData,
     cascadeRestoreCircle,
     showToast
   } = useApp();
@@ -1555,6 +1571,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
   // UI state
   const [selectedBatchDetail, setSelectedBatchDetail] = useState<MishkatBatchRecord | null>(null);
+  const [detailSectionTab, setDetailSectionTab] = useState<'overview' | 'challenges' | 'tajweed' | 'exams'>('overview');
+  const [cloningItemKey, setCloningItemKey] = useState<string | null>(null);
+  const [isSyncingBatch, setIsSyncingBatch] = useState(false);
   const [detailFilter, setDetailFilter] = useState<'all' | 'continuing' | 'new' | 'completed' | 'withdrawn'>('all');
   const [detailSearch, setDetailSearch] = useState('');
   const [studentToAddToBatch, setStudentToAddToBatch] = useState('');
@@ -1595,6 +1614,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   const [batchOverrideRemainingInput, setBatchOverrideRemainingInput] = useState('');
   const [archiveWithdrawnOnClose, setArchiveWithdrawnOnClose] = useState(true);
   const [archivePlansOnClose, setArchivePlansOnClose] = useState(true);
+  const [archiveCycleItemsOnClose, setArchiveCycleItemsOnClose] = useState(true);
   const [archiveCirclesOnClose, setArchiveCirclesOnClose] = useState(false);
   const [nextCycleLabelInput, setNextCycleLabelInput] = useState('');
   const [batchToDelete, setBatchToDelete] = useState<MishkatBatchRecord | null>(null);
@@ -1607,6 +1627,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   };
 
   const openBatchDetailModal = (batch: MishkatBatchRecord) => {
+    setDetailSectionTab('overview');
     setDetailFilter('all');
     setDetailSearch('');
     setStudentToAddToBatch('');
@@ -1653,6 +1674,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     setBatchOverrideRemainingInput('');
     setArchiveWithdrawnOnClose(true);
     setArchivePlansOnClose(true);
+    setArchiveCycleItemsOnClose(true);
     setArchiveCirclesOnClose(false);
     setNextCycleLabelInput('');
     setIsCreateModalOpen(true);
@@ -1695,6 +1717,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     );
     setArchiveWithdrawnOnClose(false);
     setArchivePlansOnClose(false);
+    setArchiveCycleItemsOnClose(false);
     setArchiveCirclesOnClose(false);
     setNextCycleLabelInput('');
     setIsCreateModalOpen(true);
@@ -1709,6 +1732,20 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     });
     return clean;
   };
+
+  const activeCycleItemsPreview = useMemo(() => {
+    const circleSet = new Set(selectedCircleIdsForBatch);
+    const challengeIds = challenges
+      .filter(ch => !ch.archived && !ch.isArchived && ch.status !== 'archived' && isMishkatCycleItemScoped(ch, mishkatTrackId, circleSet))
+      .map(ch => ch.id);
+    const atqiniIds = atqiniAssignments
+      .filter(a => !isAtqiniAssignmentArchived(a) && isMishkatCycleItemScoped(a, mishkatTrackId, circleSet))
+      .map(a => a.id);
+    const examIds = monthlyExams
+      .filter(ex => !ex.archived && !ex.isArchived && isMishkatCycleItemScoped(ex, mishkatTrackId, circleSet))
+      .map(ex => ex.id);
+    return { challengeIds, atqiniIds, examIds };
+  }, [challenges, atqiniAssignments, monthlyExams, mishkatTrackId, selectedCircleIdsForBatch]);
 
   const handleSaveBatchModal = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1916,6 +1953,36 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
           .map(p => p.id)
       : [];
 
+    const activeChallengeIdsToArchive = archiveCycleItemsOnClose
+      ? activeCycleItemsPreview.challengeIds
+      : [];
+    const activeAtqiniIdsToArchive = archiveCycleItemsOnClose
+      ? activeCycleItemsPreview.atqiniIds
+      : [];
+    const activeExamIdsToArchive = archiveCycleItemsOnClose
+      ? activeCycleItemsPreview.examIds
+      : [];
+
+    const chosenStudentIds = metrics.studentsSnapshot.map(s => s.studentId);
+    const cycleSnapshots = buildBatchCycleSnapshots({
+      trackId: mishkatTrackId,
+      circleIds: chosenCircles.map(c => c.id),
+      studentIds: chosenStudentIds,
+      circles: mishkatCircles,
+      students: mishkatStudents,
+      challenges,
+      studentChallengeSubmissions,
+      atqiniAssignments,
+      studentAtqiniSubmissions,
+      monthlyExams,
+      studentExamResults,
+      dailyRecords,
+      attendanceRecords,
+      targetChallengeIds: activeChallengeIdsToArchive,
+      targetAtqiniIds: activeAtqiniIdsToArchive,
+      targetExamIds: activeExamIdsToArchive
+    });
+
     const newBatch: MishkatBatchRecord = stripUndefinedFromBatch({
       id: `batch-${Date.now()}`,
       name: batchName.trim(),
@@ -1939,10 +2006,21 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       completedCount: metrics.completedCount,
       withdrawnCount: metrics.withdrawnCount,
       circleIds: chosenCircles.map(c => c.id),
-      studentIds: metrics.studentsSnapshot.map(s => s.studentId),
+      studentIds: chosenStudentIds,
       planIds: activePlanIdsToArchive,
+      challengeIds: cycleSnapshots.challengeIds,
+      atqiniIds: cycleSnapshots.atqiniIds,
+      examIds: cycleSnapshots.examIds,
       circlesSummary: metrics.circlesSummary,
       studentsSnapshot: metrics.studentsSnapshot,
+      challengesSnapshot: cycleSnapshots.challengesSnapshot,
+      atqiniSnapshot: cycleSnapshots.atqiniSnapshot,
+      examsSnapshot: cycleSnapshots.examsSnapshot,
+      archivedChallenges: cycleSnapshots.archivedChallenges,
+      archivedTajweed: cycleSnapshots.archivedTajweed,
+      archivedExams: cycleSnapshots.archivedExams,
+      attendanceStatsSnapshot: cycleSnapshots.attendanceStatsSnapshot,
+      recitationStatsSnapshot: cycleSnapshots.recitationStatsSnapshot,
       financialSummary: metrics.financialSummary,
       statsSummary: metrics.statsSummary,
       notes: batchNotes.trim(),
@@ -1961,12 +2039,16 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       : undefined;
 
     setIsCreateModalOpen(false);
-    showToast('تم حفظ الدفعة وإغلاق الشهر ✅');
+    showToast('تم حفظ الدفعة وإغلاق الدورة الشاملة ✅');
 
     void closeCurrentMishkatCycleAsBatch(newBatch, {
       archiveWithdrawnStudents: archiveWithdrawnOnClose,
       archivePlanIds: activePlanIdsToArchive,
       archiveCircleIds: archiveCirclesOnClose ? selectedCircleIdsForBatch : [],
+      archiveChallengeIds: activeChallengeIdsToArchive,
+      archiveAtqiniIds: activeAtqiniIdsToArchive,
+      archiveExamIds: activeExamIdsToArchive,
+      lockCycleLogs: archiveCycleItemsOnClose,
       nextCycleConfig: nextCycleCfg
     });
   };
@@ -2319,15 +2401,33 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     }
   };
 
-  const handleResyncBatchRoster = (batch: MishkatBatchRecord) => {
-    const effectiveCircleIds = resolveEffectiveBatchCircleIds(batch);
-    const reconciled = reconcileBatchWithMonthRecords({
-      ...batch,
-      circleIds: effectiveCircleIds
-    });
+  const handleResyncBatchRoster = async (batch: MishkatBatchRecord) => {
+    if (isSyncingBatch) return;
+    setIsSyncingBatch(true);
+    try {
+      const effectiveCircleIds = resolveEffectiveBatchCircleIds(batch);
+      const reconciled = reconcileBatchWithMonthRecords({
+        ...batch,
+        circleIds: effectiveCircleIds
+      });
 
-    persistUpdatedBatchRecord(reconciled);
-    showToast(`تمت مزامنة سجل الدفعة (${reconciled.initialStudentCount} طالبة) ✅`);
+      if (reconciled.status === 'archived') {
+        const synced = await syncArchivedBatchCycleData(reconciled.id, reconciled);
+        const finalBatch = synced || reconciled;
+        setSelectedBatchDetail(finalBatch);
+        const chCount = (finalBatch.archivedChallenges || finalBatch.challengesSnapshot || []).length;
+        const atqCount = (finalBatch.archivedTajweed || finalBatch.atqiniSnapshot || []).length;
+        const exCount = (finalBatch.archivedExams || finalBatch.examsSnapshot || []).length;
+        showToast(
+          `تمت مزامنة بيانات الدورة والأرشيف (${finalBatch.initialStudentCount} طالبة • ${chCount} تحدي • ${atqCount} تجويد • ${exCount} اختبار) ✅`
+        );
+      } else {
+        persistUpdatedBatchRecord(reconciled);
+        showToast(`تمت مزامنة بيانات الدورة (${reconciled.initialStudentCount} طالبة) ✅`);
+      }
+    } finally {
+      setIsSyncingBatch(false);
+    }
   };
 
   const recomputeBatchFinancialSummaryFromSnapshots = (
@@ -2645,6 +2745,213 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         : null,
     [selectedBatchDetail]
   );
+
+  const resolvedBatchCycleArchive = useMemo(() => {
+    if (!selectedBatchDetail) return null;
+    const effectiveCircleIds = resolveEffectiveBatchCircleIds(selectedBatchDetail);
+    const circleSet = new Set(effectiveCircleIds);
+    const effectiveStudentIds = (selectedBatchDetail.studentsSnapshot || []).map(s => s.studentId);
+    const scope = resolveBatchScope(
+      selectedBatchDetail.cycleLabel,
+      selectedBatchDetail.name,
+      selectedBatchDetail.startDateHijri,
+      selectedBatchDetail.endDateHijri
+    );
+    const isActiveBatchView = selectedBatchDetail.status === 'active';
+
+    const matchedChallengeIds = challenges
+      .filter(ch => {
+        if (!isMishkatCycleItemScoped(ch, mishkatTrackId, circleSet)) return false;
+        if (selectedBatchDetail.challengeIds?.includes(ch.id)) return true;
+        if (ch.batchId && ch.batchId === selectedBatchDetail.id) return true;
+        if (isActiveBatchView) return !ch.archived && !ch.isArchived && ch.status !== 'archived';
+        if (ch.archivedCycleLabel && scope && doesCycleLabelMatchScope(ch.archivedCycleLabel, scope, currentHijri.year)) {
+          return true;
+        }
+        if (scope && (doesDateMatchScope(ch.startDate, scope) || doesDateMatchScope(ch.endDate, scope))) {
+          return true;
+        }
+        return false;
+      })
+      .map(ch => ch.id);
+
+    const matchedAtqiniIds = atqiniAssignments
+      .filter(a => {
+        if (!isMishkatCycleItemScoped(a, mishkatTrackId, circleSet)) return false;
+        if (selectedBatchDetail.atqiniIds?.includes(a.id)) return true;
+        if (a.batchId && a.batchId === selectedBatchDetail.id) return true;
+        if (isActiveBatchView) return !isAtqiniAssignmentArchived(a);
+        if (a.archivedCycleLabel && scope && doesCycleLabelMatchScope(a.archivedCycleLabel, scope, currentHijri.year)) {
+          return true;
+        }
+        if (scope && (doesDateMatchScope(a.publishedDate, scope) || doesDateMatchScope(a.dueDate, scope))) {
+          return true;
+        }
+        return false;
+      })
+      .map(a => a.id);
+
+    const matchedExamIds = monthlyExams
+      .filter(ex => {
+        if (!isMishkatCycleItemScoped(ex, mishkatTrackId, circleSet)) return false;
+        if (selectedBatchDetail.examIds?.includes(ex.id)) return true;
+        if (ex.batchId && ex.batchId === selectedBatchDetail.id) return true;
+        if (isActiveBatchView) return !ex.archived && !ex.isArchived;
+        if (ex.archivedCycleLabel && scope && doesCycleLabelMatchScope(ex.archivedCycleLabel, scope, currentHijri.year)) {
+          return true;
+        }
+        if (
+          scope &&
+          (doesDateMatchScope(ex.examDateGregorian, scope) ||
+            (scope.monthIndex ? doesTextMatchHijriMonth(ex.examDateHijri || ex.title, scope.monthIndex, scope.hijriYear) : false))
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .map(ex => ex.id);
+
+    const computedFallback = buildBatchCycleSnapshots({
+      trackId: mishkatTrackId,
+      circleIds: effectiveCircleIds,
+      studentIds: effectiveStudentIds,
+      circles: mishkatCircles,
+      students: mishkatStudents,
+      challenges,
+      studentChallengeSubmissions,
+      atqiniAssignments,
+      studentAtqiniSubmissions,
+      monthlyExams,
+      studentExamResults,
+      dailyRecords,
+      attendanceRecords,
+      targetChallengeIds: matchedChallengeIds,
+      targetAtqiniIds: matchedAtqiniIds,
+      targetExamIds: matchedExamIds
+    });
+
+    const savedChallenges =
+      selectedBatchDetail.archivedChallenges && selectedBatchDetail.archivedChallenges.length > 0
+        ? selectedBatchDetail.archivedChallenges
+        : selectedBatchDetail.challengesSnapshot;
+    const savedAtqini =
+      selectedBatchDetail.archivedTajweed && selectedBatchDetail.archivedTajweed.length > 0
+        ? selectedBatchDetail.archivedTajweed
+        : selectedBatchDetail.atqiniSnapshot;
+    const savedExams =
+      selectedBatchDetail.archivedExams && selectedBatchDetail.archivedExams.length > 0
+        ? selectedBatchDetail.archivedExams
+        : selectedBatchDetail.examsSnapshot;
+
+    const hasSavedChallenges = Boolean(savedChallenges && savedChallenges.length > 0);
+    const hasSavedAtqini = Boolean(savedAtqini && savedAtqini.length > 0);
+    const hasSavedExams = Boolean(savedExams && savedExams.length > 0);
+
+    return {
+      challengesSnapshot: hasSavedChallenges
+        ? savedChallenges!
+        : computedFallback.challengesSnapshot,
+      atqiniSnapshot: hasSavedAtqini
+        ? savedAtqini!
+        : computedFallback.atqiniSnapshot,
+      examsSnapshot: hasSavedExams
+        ? savedExams!
+        : computedFallback.examsSnapshot,
+      attendanceStats: selectedBatchDetail.attendanceStatsSnapshot || computedFallback.attendanceStatsSnapshot,
+      recitationStats: selectedBatchDetail.recitationStatsSnapshot || computedFallback.recitationStatsSnapshot
+    };
+  }, [
+    selectedBatchDetail,
+    mishkatTrackId,
+    mishkatCircles,
+    mishkatStudents,
+    challenges,
+    studentChallengeSubmissions,
+    atqiniAssignments,
+    studentAtqiniSubmissions,
+    monthlyExams,
+    studentExamResults,
+    dailyRecords,
+    attendanceRecords,
+    currentHijri.year
+  ]);
+
+  const computeOffsetIsoDate = (daysToAdd: number): string => {
+    const d = new Date();
+    d.setDate(d.getDate() + daysToAdd);
+    return d.toISOString().split('T')[0];
+  };
+
+  const handleCloneChallengeToActive = async (snap: MishkatBatchChallengeSnapshot) => {
+    if (cloningItemKey) return;
+    setCloningItemKey(snap.challengeId);
+    try {
+      const todayIso = getTodayISO();
+      const endIso = computeOffsetIsoDate(7);
+      const validCircleId =
+        snap.circleId && activeMishkatCircles.some(c => c.id === snap.circleId)
+          ? snap.circleId
+          : undefined;
+      await createChallenge({
+        trackId: mishkatTrackId,
+        ...(validCircleId ? { circleId: validCircleId } : {}),
+        title: snap.title,
+        type: snap.type || 'thursday_challenge',
+        description: snap.description || '',
+        startDate: todayIso,
+        endDate: endIso,
+        requiredSurahs: snap.requiredSurahs || '',
+        repetitionRequirements: snap.repetitionRequirements || '',
+        completionConditions: snap.completionConditions || '',
+        dueDateDescription: snap.dueDateDescription || '',
+        maxTotalPoints: snap.maxTotalPoints || 10,
+        earlyPrepPoints: snap.earlyPrepPoints || 2,
+        includesPeerReview: Boolean(snap.includesPeerReview),
+        tasks: (snap.tasks || []).map((t, idx) => ({
+          ...t,
+          id: `task-${Date.now()}-${idx}`
+        })),
+        status: 'active',
+        isArchived: false
+      });
+      showToast(`تم استنساخ تحدي «${snap.title}» إلى الدورة الحالية النشطة بنجاح ✅`);
+    } finally {
+      setCloningItemKey(null);
+    }
+  };
+
+  const handleCloneAtqiniToActive = async (snap: MishkatBatchAtqiniSnapshot) => {
+    if (cloningItemKey) return;
+    setCloningItemKey(snap.assignmentId);
+    try {
+      const todayIso = getTodayISO();
+      const dueIso = computeOffsetIsoDate(7);
+      const validCircleId =
+        snap.circleId && activeMishkatCircles.some(c => c.id === snap.circleId)
+          ? snap.circleId
+          : undefined;
+      await createAtqiniAssignment({
+        trackId: mishkatTrackId,
+        ...(validCircleId ? { circleId: validCircleId } : {}),
+        title: snap.title,
+        tajweedRule: snap.tajweedRule || '',
+        description: snap.description || '',
+        sheikhVideoUrl: snap.sheikhVideoUrl || '',
+        publishedDate: todayIso,
+        dueDate: dueIso,
+        requiredInstructions: snap.requiredInstructions || '',
+        examplesRequirement: snap.examplesRequirement || '',
+        recitationRuleApplication: snap.recitationRuleApplication || '',
+        maxScore: snap.maxScore || 10,
+        status: 'active',
+        archived: false,
+        isArchived: false
+      });
+      showToast(`تم استنساخ واجب «${snap.title}» إلى واجبات التجويد الحالية بنجاح ✅`);
+    } finally {
+      setCloningItemKey(null);
+    }
+  };
 
   const liveActiveRetention = useMemo(
     () => computeBatchRetentionCounts(liveActiveBatch.studentsSnapshot || [], liveActiveBatch),
@@ -3084,12 +3391,13 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleResyncBatchRoster(selectedBatchDetail)}
-                  title="مزامنة واسترجاع كافة طالبات الشهر"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-[#FAF6F3] text-[#8E5364] border border-[#E2D5CC] text-xs font-bold cursor-pointer transition"
+                  disabled={isSyncingBatch}
+                  onClick={() => void handleResyncBatchRoster(selectedBatchDetail)}
+                  title="مزامنة واسترجاع طالبات وتحديات وواجبات واختبارات الدورة"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-[#FAF6F3] text-[#8E5364] border border-[#E2D5CC] text-xs font-bold cursor-pointer transition disabled:opacity-60"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>مزامنة طالبات الشهر</span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingBatch ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingBatch ? 'جاري المزامنة...' : 'مزامنة بيانات الدورة والأرشيف'}</span>
                 </button>
                 <button
                   type="button"
@@ -3102,14 +3410,75 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
               </div>
             </div>
 
+            {/* Modal Tabs (Overview / Challenges / Tajweed / Exams) */}
+            <div className="px-5 sm:px-6 py-2.5 border-b border-[#EFE7E0] bg-[#FAF6F3] flex items-center gap-2 overflow-x-auto shrink-0">
+              {(
+                [
+                  {
+                    id: 'overview',
+                    label: 'الحلقات والطالبات',
+                    icon: Layers,
+                    count: selectedBatchDetail.initialStudentCount
+                  },
+                  {
+                    id: 'challenges',
+                    label: 'التحديات والمراجعة الثنائية',
+                    icon: Trophy,
+                    count: resolvedBatchCycleArchive?.challengesSnapshot.length ?? 0
+                  },
+                  {
+                    id: 'tajweed',
+                    label: 'واجبات التجويد',
+                    icon: Award,
+                    count: resolvedBatchCycleArchive?.atqiniSnapshot.length ?? 0
+                  },
+                  {
+                    id: 'exams',
+                    label: 'الاختبارات والدرجات',
+                    icon: GraduationCap,
+                    count: resolvedBatchCycleArchive?.examsSnapshot.length ?? 0
+                  }
+                ] as const
+              ).map(tab => {
+                const TabIcon = tab.icon;
+                const isActive = detailSectionTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDetailSectionTab(tab.id)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                      isActive
+                        ? 'bg-[#8E5364] text-white border-[#8E5364] shadow-xs'
+                        : 'bg-white text-stone-600 border-[#E8DFD8] hover:bg-[#FCF9F6] hover:text-stone-900'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#FAF6F3] text-stone-600 border border-[#E8DFD8]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-              {/* Circular Donut Charts 📊 */}
-              <div>
-                <h3 className="text-xs font-bold text-stone-700 mb-3 flex items-center gap-1.5">
-                  <PieChart className="w-4 h-4 text-[#8E5364]" />
-                  <span>المؤشرات والإحصائيات الدائرية للدفعة 📊</span>
-                </h3>
+              {detailSectionTab === 'overview' && (
+                <>
+                  {/* Circular Donut Charts 📊 */}
+                  <div>
+                    <h3 className="text-xs font-bold text-stone-700 mb-3 flex items-center gap-1.5">
+                      <PieChart className="w-4 h-4 text-[#8E5364]" />
+                      <span>المؤشرات والإحصائيات الدائرية للدفعة 📊</span>
+                    </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <DonutChart
                     percent={selectedBatchDetail.statsSummary.successRatePercent}
@@ -3852,6 +4221,434 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                   </table>
                 </div>
               </div>
+                </>
+              )}
+
+              {/* Tab 2: Archived Challenges & Peer Review */}
+              {detailSectionTab === 'challenges' && resolvedBatchCycleArchive && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                        <Trophy className="w-4 h-4 text-[#8E5364]" />
+                        <span>التحديات والمراجعة الثنائية المؤرشفة ({resolvedBatchCycleArchive.challengesSnapshot.length})</span>
+                      </h3>
+                      <p className="text-[11px] text-stone-500 mt-0.5">
+                        سجل تاريخي محفوظ للقراءة فقط، ويمكنك استنساخ أي تحدٍ للدورة الحالية بضغطة زر.
+                      </p>
+                    </div>
+                  </div>
+
+                  {resolvedBatchCycleArchive.challengesSnapshot.length === 0 ? (
+                    <div className="p-8 rounded-2xl bg-[#FCF9F6] border border-dashed border-[#DFD2C8] text-center space-y-2">
+                      <Trophy className="w-8 h-8 text-stone-300 mx-auto" />
+                      <p className="text-xs font-bold text-stone-600">
+                        لا توجد تحديات مسجلة ضمن أرشيف هذه الدفعة.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {resolvedBatchCycleArchive.challengesSnapshot.map((ch: MishkatBatchChallengeSnapshot) => {
+                        const completedSubs = ch.submissions.filter(s => s.status !== 'not_completed');
+                        const starsCount = ch.submissions.filter(s => s.weeklyStarAwarded).length;
+                        const earlyCount = ch.submissions.filter(s => s.earlyAchievementCompleted).length;
+                        return (
+                          <div
+                            key={ch.challengeId}
+                            className="rounded-2xl border border-[#E8DFD8] bg-[#FCF9F6] overflow-hidden"
+                          >
+                            <div className="p-4 border-b border-[#EFE7E0] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h4 className="text-sm font-bold text-stone-900">{ch.title}</h4>
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FBF4F6] text-[#8E5364] border border-[#E7D4DA]">
+                                    {ch.maxTotalPoints} نقطة
+                                  </span>
+                                  {ch.includesPeerReview && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3]">
+                                      مراجعة ثنائية
+                                    </span>
+                                  )}
+                                </div>
+                                {(ch.requiredSurahs || ch.description) && (
+                                  <p className="text-xs text-stone-600">
+                                    {ch.requiredSurahs ? `المطلوب: ${ch.requiredSurahs}` : ch.description}
+                                  </p>
+                                )}
+                                <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap pt-0.5 tabular-nums">
+                                  <span>المنجزات: {completedSubs.length} طالبة</span>
+                                  <span>التبكير: {earlyCount}</span>
+                                  <span>نجوم الأسبوع: {starsCount}</span>
+                                  {ch.startDate && <span>من {ch.startDate}</span>}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={cloningItemKey === ch.challengeId}
+                                onClick={() => void handleCloneChallengeToActive(ch)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8E5364] hover:bg-[#744050] disabled:opacity-60 text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>
+                                  {cloningItemKey === ch.challengeId
+                                    ? 'جارٍ الاستنساخ...'
+                                    : 'استنساخ للدورة الحالية'}
+                                </span>
+                              </button>
+                            </div>
+
+                            {ch.submissions.length > 0 ? (
+                              <div className="overflow-x-auto bg-white/70">
+                                <table className="w-full text-right text-xs">
+                                  <thead className="bg-[#FAF6F3] text-stone-600 border-b border-[#EFE7E0]">
+                                    <tr>
+                                      <th className="py-2 px-3 font-bold">الطالبة</th>
+                                      <th className="py-2 px-3 font-bold">الحلقة</th>
+                                      <th className="py-2 px-3 font-bold">الحالة</th>
+                                      <th className="py-2 px-3 font-bold">النقاط</th>
+                                      <th className="py-2 px-3 font-bold">التبكير والنجمة</th>
+                                      <th className="py-2 px-3 font-bold">الرفيقة / ملاحظات</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#F2ECE6]">
+                                    {ch.submissions.map(sub => (
+                                      <tr key={`${ch.challengeId}-${sub.studentId}`} className="hover:bg-[#FCF9F6]">
+                                        <td className="py-2 px-3 font-bold text-stone-900">{sub.studentName}</td>
+                                        <td className="py-2 px-3 text-stone-600">{sub.circleName}</td>
+                                        <td className="py-2 px-3">
+                                          <span
+                                            className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                              sub.status === 'not_completed'
+                                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            }`}
+                                          >
+                                            {sub.status === 'not_completed' ? 'لم تنجز' : 'منجز'}
+                                          </span>
+                                        </td>
+                                        <td className="py-2 px-3 font-bold text-[#8E5364] tabular-nums">
+                                          {sub.totalPointsEarned} / {ch.maxTotalPoints}
+                                        </td>
+                                        <td className="py-2 px-3">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            {sub.earlyAchievementCompleted && (
+                                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                مبكّرة (+{sub.earlyPrepPointsEarned})
+                                              </span>
+                                            )}
+                                            {sub.weeklyStarAwarded && (
+                                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                                <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-500" />
+                                                نجمة
+                                              </span>
+                                            )}
+                                            {!sub.earlyAchievementCompleted && !sub.weeklyStarAwarded && (
+                                              <span className="text-stone-400">—</span>
+                                            )}
+                                          </div>
+                                        </td>
+                                        <td className="py-2 px-3 text-stone-600">
+                                          {sub.partnerStudentName
+                                            ? `رفيقة: ${sub.partnerStudentName}`
+                                            : sub.teacherNotes || '—'}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : (
+                              <div className="p-3 text-center text-[11px] text-stone-400">
+                                لم تُرصد مشاركات طالبات لهذا التحدي.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 3: Archived Tajweed (Atqini) Assignments */}
+              {detailSectionTab === 'tajweed' && resolvedBatchCycleArchive && (
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                      <Award className="w-4 h-4 text-[#8E5364]" />
+                      <span>واجبات التجويد المؤرشفة ({resolvedBatchCycleArchive.atqiniSnapshot.length})</span>
+                    </h3>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      عرض كافة واجبات «أتقني» وتقييمات الطالبات في هذه الدفعة، مع إمكانية استنساخ أي واجب للدورة الجديدة.
+                    </p>
+                  </div>
+
+                  {resolvedBatchCycleArchive.atqiniSnapshot.length === 0 ? (
+                    <div className="p-8 rounded-2xl bg-[#FCF9F6] border border-dashed border-[#DFD2C8] text-center space-y-2">
+                      <Award className="w-8 h-8 text-stone-300 mx-auto" />
+                      <p className="text-xs font-bold text-stone-600">
+                        لا توجد واجبات تجويد مسجلة ضمن أرشيف هذه الدفعة.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {resolvedBatchCycleArchive.atqiniSnapshot.map((ass: MishkatBatchAtqiniSnapshot) => {
+                        const completedCount = ass.submissions.filter(s => s.status === 'completed').length;
+                        const avgScore = ass.submissions.length > 0
+                          ? (ass.submissions.reduce((sum, s) => sum + (Number(s.score) || 0), 0) / ass.submissions.length).toFixed(1)
+                          : '0';
+                        return (
+                          <div
+                            key={ass.assignmentId}
+                            className="rounded-2xl border border-[#E8DFD8] bg-[#FCF9F6] overflow-hidden"
+                          >
+                            <div className="p-4 border-b border-[#EFE7E0] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h4 className="text-sm font-bold text-stone-900">{ass.title}</h4>
+                                  {ass.tajweedRule && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FAF6F3] text-[#6D4C41] border border-[#E2D5CC]">
+                                      {ass.tajweedRule}
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FBF4F6] text-[#8E5364] border border-[#E7D4DA]">
+                                    من {ass.maxScore} درجات
+                                  </span>
+                                </div>
+                                {ass.description && (
+                                  <p className="text-xs text-stone-600">{ass.description}</p>
+                                )}
+                                <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap pt-0.5 tabular-nums">
+                                  <span>التسليمات المكتملة: {completedCount} / {ass.submissions.length}</span>
+                                  <span>متوسط الدرجة: {avgScore}</span>
+                                  {ass.dueDate && <span>تاريخ الاستحقاق: {ass.dueDate}</span>}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={cloningItemKey === ass.assignmentId}
+                                onClick={() => void handleCloneAtqiniToActive(ass)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8E5364] hover:bg-[#744050] disabled:opacity-60 text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>
+                                  {cloningItemKey === ass.assignmentId
+                                    ? 'جارٍ الاستنساخ...'
+                                    : 'استنساخ للدورة الحالية'}
+                                </span>
+                              </button>
+                            </div>
+
+                            {ass.submissions.length > 0 ? (
+                              <div className="overflow-x-auto bg-white/70">
+                                <table className="w-full text-right text-xs">
+                                  <thead className="bg-[#FAF6F3] text-stone-600 border-b border-[#EFE7E0]">
+                                    <tr>
+                                      <th className="py-2 px-3 font-bold">الطالبة</th>
+                                      <th className="py-2 px-3 font-bold">الحلقة</th>
+                                      <th className="py-2 px-3 font-bold">الحالة</th>
+                                      <th className="py-2 px-3 font-bold">الدرجة والتقدير</th>
+                                      <th className="py-2 px-3 font-bold">استيفاء المعايير</th>
+                                      <th className="py-2 px-3 font-bold">ملاحظات</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#F2ECE6]">
+                                    {ass.submissions.map(sub => (
+                                      <tr key={`${ass.assignmentId}-${sub.studentId}`} className="hover:bg-[#FCF9F6]">
+                                        <td className="py-2 px-3 font-bold text-stone-900">{sub.studentName}</td>
+                                        <td className="py-2 px-3 text-stone-600">{sub.circleName}</td>
+                                        <td className="py-2 px-3">
+                                          <span
+                                            className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                              sub.status === 'completed'
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                                            }`}
+                                          >
+                                            {sub.status === 'completed' ? 'مكتمل' : sub.status === 'late' ? 'متأخر' : 'قيد المتابعة'}
+                                          </span>
+                                        </td>
+                                        <td className="py-2 px-3 font-bold text-[#8E5364] tabular-nums">
+                                          {sub.score} / {ass.maxScore} {sub.rating ? `(${sub.rating})` : ''}
+                                        </td>
+                                        <td className="py-2 px-3 text-[11px] text-stone-600">
+                                          {[
+                                            sub.isCompletedCorrectly ? 'إتقان ✓' : null,
+                                            sub.extractedExamplesDone ? 'أمثلة ✓' : null,
+                                            sub.appliedDuringRecitation ? 'تطبيق ✓' : null
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' • ') || '—'}
+                                        </td>
+                                        <td className="py-2 px-3 text-stone-600">{sub.teacherNotes || '—'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : (
+                              <div className="p-3 text-center text-[11px] text-stone-400">
+                                لم تُرصد تسليمات طالبات لهذا الواجب.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 4: Archived Exams & Cycle Grades */}
+              {detailSectionTab === 'exams' && resolvedBatchCycleArchive && (
+                <div className="space-y-5">
+                  {/* Attendance & Recitation Cycle Archive Summary */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
+                      <span className="text-[11px] text-stone-500 block">سجلات الحضور المؤرشفة</span>
+                      <span className="text-base font-black text-stone-900 tabular-nums">
+                        {resolvedBatchCycleArchive.attendanceStats.totalRecords} سجل
+                      </span>
+                      <span className="text-[10px] text-emerald-700 font-bold block mt-0.5 tabular-nums">
+                        حضور: {resolvedBatchCycleArchive.attendanceStats.presentCount} • تبكير: {resolvedBatchCycleArchive.attendanceStats.earlyPrepCount}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
+                      <span className="text-[11px] text-stone-500 block">سجلات التسميع المقفلة</span>
+                      <span className="text-base font-black text-stone-900 tabular-nums">
+                        {resolvedBatchCycleArchive.recitationStats.totalRecords} سجل
+                      </span>
+                      <span className="text-[10px] text-[#8E5364] font-bold block mt-0.5 tabular-nums">
+                        مكتمل: {resolvedBatchCycleArchive.recitationStats.completedCount}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-[#FCF9F6] border border-[#E8DFD8]">
+                      <span className="text-[11px] text-stone-500 block">إجمالي أوجه الحفظ والمراجعة</span>
+                      <span className="text-base font-black text-stone-900 tabular-nums">
+                        {resolvedBatchCycleArchive.recitationStats.totalNewPages} + {resolvedBatchCycleArchive.recitationStats.totalRevisionPages} وجه
+                      </span>
+                      <span className="text-[10px] text-stone-500 block mt-0.5">
+                        جديد + مراجعة للدورة
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-[#FBF4F6] border border-[#E7D4DA]">
+                      <span className="text-[11px] text-[#8E5364] font-bold block">متوسط درجة التسميع اليومي</span>
+                      <span className="text-base font-black text-[#8E5364] tabular-nums">
+                        {resolvedBatchCycleArchive.recitationStats.avgScore}%
+                      </span>
+                      <span className="text-[10px] text-stone-500 block mt-0.5">
+                        محفوظ للقراءة فقط
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2 mb-3">
+                      <GraduationCap className="w-4 h-4 text-[#8E5364]" />
+                      <span>الاختبارات الشهرية ونتائج الطالبات ({resolvedBatchCycleArchive.examsSnapshot.length})</span>
+                    </h3>
+
+                    {resolvedBatchCycleArchive.examsSnapshot.length === 0 ? (
+                      <div className="p-8 rounded-2xl bg-[#FCF9F6] border border-dashed border-[#DFD2C8] text-center space-y-2">
+                        <GraduationCap className="w-8 h-8 text-stone-300 mx-auto" />
+                        <p className="text-xs font-bold text-stone-600">
+                          لا توجد اختبارات شهرية مرتبطة بأرشيف هذه الدفعة.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {resolvedBatchCycleArchive.examsSnapshot.map((ex: MishkatBatchExamSnapshot) => {
+                          const examined = ex.results.filter(r => r.status === 'examined' && r.score !== null);
+                          const avgExamScore = examined.length > 0
+                            ? (examined.reduce((s, r) => s + (Number(r.score) || 0), 0) / examined.length).toFixed(1)
+                            : '—';
+                          return (
+                            <div
+                              key={ex.examId}
+                              className="rounded-2xl border border-[#E8DFD8] bg-[#FCF9F6] overflow-hidden"
+                            >
+                              <div className="p-4 border-b border-[#EFE7E0] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <h4 className="text-sm font-bold text-stone-900">{ex.title}</h4>
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#FBF4F6] text-[#8E5364] border border-[#E7D4DA]">
+                                      العظمى: {ex.maxScore}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3 text-[11px] text-stone-500 flex-wrap mt-1">
+                                    {ex.requiredPortion && <span>المقرر: {ex.requiredPortion}</span>}
+                                    {ex.examDateHijri && <span>التاريخ: {ex.examDateHijri}</span>}
+                                    <span className="font-bold text-[#8E5364] tabular-nums">
+                                      المختبرات: {examined.length} • المتوسط: {avgExamScore}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {ex.results.length > 0 ? (
+                                <div className="overflow-x-auto bg-white/70">
+                                  <table className="w-full text-right text-xs">
+                                    <thead className="bg-[#FAF6F3] text-stone-600 border-b border-[#EFE7E0]">
+                                      <tr>
+                                        <th className="py-2 px-3 font-bold">الطالبة</th>
+                                        <th className="py-2 px-3 font-bold">الحلقة</th>
+                                        <th className="py-2 px-3 font-bold">الحالة</th>
+                                        <th className="py-2 px-3 font-bold">الدرجة</th>
+                                        <th className="py-2 px-3 font-bold">الأخطاء (حفظ / تجويد / تنبيه)</th>
+                                        <th className="py-2 px-3 font-bold">المختبرة / ملاحظات</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[#F2ECE6]">
+                                      {ex.results.map(res => (
+                                        <tr key={`${ex.examId}-${res.studentId}`} className="hover:bg-[#FCF9F6]">
+                                          <td className="py-2 px-3 font-bold text-stone-900">{res.studentName}</td>
+                                          <td className="py-2 px-3 text-stone-600">{res.circleName}</td>
+                                          <td className="py-2 px-3">
+                                            <span
+                                              className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                                res.status === 'examined'
+                                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                  : res.status === 'absent_unexcused'
+                                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                  : 'bg-stone-100 text-stone-600 border-stone-200'
+                                              }`}
+                                            >
+                                              {res.status === 'examined'
+                                                ? 'مختبرة'
+                                                : res.status === 'postponed'
+                                                ? 'مؤجل'
+                                                : res.status === 'exempt'
+                                                ? 'معفاة'
+                                                : 'غائبة'}
+                                            </span>
+                                          </td>
+                                          <td className="py-2 px-3 font-black text-[#8E5364] tabular-nums">
+                                            {res.score !== null ? `${res.score} / ${ex.maxScore}` : '—'}
+                                          </td>
+                                          <td className="py-2 px-3 tabular-nums text-stone-600">
+                                            {res.memorizationMistakes} / {res.tajweedErrors} / {res.warningsCount}
+                                          </td>
+                                          <td className="py-2 px-3 text-stone-600">
+                                            {[res.examinerName, res.notes].filter(Boolean).join(' — ') || '—'}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="p-3 text-center text-[11px] text-stone-400">
+                                  لا توجد نتائج مرصودة لهذا الاختبار.
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -4185,6 +4982,20 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                         className="rounded border-stone-300 text-[#8E5364]"
                       />
                       <span>أرشفة الخطط الشهرية الحالية وربطها بهذه الدفعة</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-stone-800 cursor-pointer font-medium">
+                      <input
+                        type="checkbox"
+                        checked={archiveCycleItemsOnClose}
+                        onChange={e => setArchiveCycleItemsOnClose(e.target.checked)}
+                        className="rounded border-stone-300 text-[#8E5364] mt-0.5"
+                      />
+                      <span>
+                        أرشفة وتصفية تحديات الدورة وواجبات التجويد والاختبارات وسجلات الحضور والتسميع في هذه الدفعة
+                        <span className="block text-[10px] text-stone-500 mt-0.5 tabular-nums">
+                          ({activeCycleItemsPreview.challengeIds.length} تحديات • {activeCycleItemsPreview.atqiniIds.length} واجبات تجويد • {activeCycleItemsPreview.examIds.length} اختبارات ستُحفظ في الدفعة وتبدأ الشاشات النشطة نظيفة للشهر الجديد)
+                        </span>
+                      </span>
                     </label>
                     <label className="flex items-center gap-2 text-xs text-stone-800 cursor-pointer font-medium">
                       <input
