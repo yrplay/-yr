@@ -8,7 +8,7 @@ import {
   PenLine, X, ListTodo, CheckSquare, Square, AlertCircle, FileText, RotateCcw
 } from 'lucide-react';
 import { AuditLogModal } from '../components/AuditLogModal';
-import { hasFullAccess, User, StaffWelcomeConfig, StaffTaskItem, DashboardHeroConfig, isMishkatTrack } from '../types';
+import { hasFullAccess, User, StaffWelcomeConfig, StaffTaskItem, DashboardHeroConfig, isMishkatTrack, isSaqaaTrack } from '../types';
 import { formatHijriDate, formatHijriShort, getTodayISO } from '../utils/hijriDate';
 import { RenderEntityIcon } from '../components/CircleIconLibrary';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
@@ -779,12 +779,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {hasFullAccess(currentUser) && (
               <>
                 <button
-                  onClick={() => onNavigate(isMishkatMode ? 'teachers' : 'staff')}
+                  onClick={() => onNavigate(isMishkatMode || isSaqaaTrack(currentTrack) ? 'teachers' : 'staff')}
                   className="text-xs text-[#8E5364] font-bold hover:underline flex items-center gap-1 cursor-pointer"
-                  title={isMishkatMode ? 'الانتقال إلى سجل المعلمات' : 'الانتقال إلى سجل المعلمات والمشرفات'}
+                  title={isMishkatMode || isSaqaaTrack(currentTrack) ? 'الانتقال إلى سجل المعلمات' : 'الانتقال إلى سجل المعلمات والمشرفات'}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>{isMishkatMode ? 'المعلمات' : 'المعلمات والمشرفات'}</span>
+                  <span>{isMishkatMode || isSaqaaTrack(currentTrack) ? 'المعلمات' : 'المعلمات والمشرفات'}</span>
                 </button>
                 <span className="text-stone-300">•</span>
               </>
@@ -793,7 +793,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => onNavigate('tracks_circles')}
               className="text-xs text-[#8E5364] font-bold hover:underline cursor-pointer"
             >
-              {isMishkatMode ? 'إدارة الحلقات' : 'إدارة الحلقات والمسارات'}
+              {isMishkatMode || isSaqaaTrack(currentTrack) ? 'إدارة الحلقات' : 'إدارة الحلقات والمسارات'}
             </button>
           </div>
         </div>

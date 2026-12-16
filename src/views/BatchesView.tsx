@@ -5,6 +5,7 @@ import {
   isMishkatBatchArchivedStudent,
   Circle,
   isMishkatTrack,
+  isSaqaaTrack,
   isStudentEffectivelyArchived,
   MishkatBatchAtqiniSnapshot,
   MishkatBatchChallengeSnapshot,
@@ -183,13 +184,21 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   } = useApp();
   const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
+  const selectedTrackObj = useMemo(
+    () =>
+      selectedTrackId && selectedTrackId !== 'all'
+        ? tracks.find(t => t.id === selectedTrackId) || null
+        : null,
+    [tracks, selectedTrackId]
+  );
+  const isSaqaaMode = useMemo(() => isSaqaaTrack(selectedTrackObj), [selectedTrackObj]);
+  const trackDisplayLabel = isSaqaaMode ? 'سقاء الغيم' : 'مشكاة الغيم';
+
   const mishkatTrack = useMemo(() => {
-    const selected = selectedTrackId && selectedTrackId !== 'all'
-      ? tracks.find(t => t.id === selectedTrackId)
-      : null;
-    if (selected && isMishkatTrack(selected)) return selected;
+    if (isSaqaaMode && selectedTrackObj) return selectedTrackObj;
+    if (selectedTrackObj && isMishkatTrack(selectedTrackObj)) return selectedTrackObj;
     return tracks.find(t => isMishkatTrack(t)) || null;
-  }, [tracks, selectedTrackId]);
+  }, [tracks, selectedTrackObj, isSaqaaMode]);
 
   const mishkatTrackId = mishkatTrack?.id || 't-1';
   const currentHijri = useMemo(() => getHijriParts(), []);
@@ -202,10 +211,13 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     [settings?.mishkatCycleConfig]
   );
 
-  const activeCycleLabel = useMemo(
-    () => formatMishkatCycleLabel(cycleConfig),
-    [cycleConfig]
-  );
+  const activeCycleLabel = useMemo(() => {
+    if (isSaqaaMode) {
+      const firstCohort = mishkatTrack?.cohortSettings?.cohorts?.[0]?.name?.trim();
+      return firstCohort || `${currentHijri.monthName} ${toArabicDigits(currentHijri.year)}هـ`;
+    }
+    return formatMishkatCycleLabel(cycleConfig);
+  }, [isSaqaaMode, mishkatTrack?.cohortSettings?.cohorts, currentHijri.monthName, currentHijri.year, cycleConfig]);
 
   const mishkatCircles = useMemo(
     () => circles.filter(c => c.trackId === mishkatTrackId),
@@ -243,16 +255,30 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   );
 
   const deletedBatchKeys = useMemo(
-    () => new Set(Array.isArray(settings?.deletedMishkatBatchKeys) ? settings!.deletedMishkatBatchKeys : []),
-    [settings?.deletedMishkatBatchKeys]
+    () =>
+      new Set(
+        isSaqaaMode
+          ? Array.isArray(settings?.deletedSaqaaBatchKeys)
+            ? settings!.deletedSaqaaBatchKeys
+            : []
+          : Array.isArray(settings?.deletedMishkatBatchKeys)
+          ? settings!.deletedMishkatBatchKeys
+          : []
+      ),
+    [isSaqaaMode, settings?.deletedSaqaaBatchKeys, settings?.deletedMishkatBatchKeys]
   );
 
   const savedBatches = useMemo(
     () =>
-      (Array.isArray(settings?.mishkatBatches) ? settings.mishkatBatches : []).filter(
-        b => !deletedBatchKeys.has(b.id)
-      ),
-    [settings?.mishkatBatches, deletedBatchKeys]
+      (isSaqaaMode
+        ? Array.isArray(settings?.saqaaBatches)
+          ? settings!.saqaaBatches
+          : []
+        : Array.isArray(settings?.mishkatBatches)
+        ? settings!.mishkatBatches
+        : []
+      ).filter(b => !deletedBatchKeys.has(b.id) && (!b.trackId || b.trackId === mishkatTrackId)),
+    [isSaqaaMode, settings?.saqaaBatches, settings?.mishkatBatches, deletedBatchKeys, mishkatTrackId]
   );
 
   const archivedBatchIds = useMemo(
@@ -312,6 +338,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     normalizeCircleName(circle.name).includes('راسخات');
 
   const isJumadaAlAkhirahBatch = (batch: Pick<MishkatBatchRecord, 'name' | 'cycleLabel'>): boolean => {
+    if (isSaqaaMode) return false;
     const combined = toWesternDigits(`${batch.name || ''} ${batch.cycleLabel || ''}`);
     return (
       combined.includes('جمادى الآخر') ||
@@ -913,7 +940,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
       const sub = findMatchingSubscription(st.id);
       const manualPay = options?.manualStudentPayments?.[st.id];
-      const defaultFeeInfo = resolveMishkatCycleFee(st.joinDate || st.createdAt, cycleConfig, 50);
+      const defaultFeeInfo = isSaqaaMode
+        ? { amount: mishkatTrack?.subscriptionFee?.amount ?? 50 }
+        : resolveMishkatCycleFee(st.joinDate || st.createdAt, cycleConfig, 50);
       const hasCustomFee = typeof options?.customDefaultFee === 'number' && options.customDefaultFee >= 0;
       const paymentStatus: PaymentStatus =
         manualPay?.paymentStatus ?? sub?.status ?? existingSnap?.paymentStatus ?? 'pending';
@@ -1079,7 +1108,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         const cAtt = cStudents.filter(s => s.attendanceRate > 0);
         return {
           circleId: cid,
-          circleName: c?.name || cStudents[0]?.circleName || 'حلقة مشكاة الغيم',
+          circleName: c?.name || cStudents[0]?.circleName || `حلقة ${trackDisplayLabel}`,
           teacherName,
           studentCount: cStudents.length,
           withdrawnCount: cStudents.filter(s => s.batchCategory === 'withdrawn' || s.withdrawnMidCycle).length,
@@ -1304,9 +1333,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       financialOverrides: explicitActive?.financialOverrides
     });
     return {
-      id: explicitActive?.id || cycleConfig.activeBatchId || 'mishkat-active-batch',
-      name: explicitActive?.name || cycleConfig.activeBatchName || 'الدفعة النشطة الحالية — مشكاة الغيم ⭐️',
-      themeIcon: explicitActive?.themeIcon || '⭐️',
+      id: explicitActive?.id || (isSaqaaMode ? `saqaa-active-batch-${mishkatTrackId}` : cycleConfig.activeBatchId || 'mishkat-active-batch'),
+      trackId: mishkatTrackId,
+      name:
+        explicitActive?.name ||
+        (isSaqaaMode
+          ? `الدفعة النشطة الحالية — ${trackDisplayLabel}`
+          : cycleConfig.activeBatchName || 'الدفعة النشطة الحالية — مشكاة الغيم ⭐️'),
+      themeIcon: explicitActive?.themeIcon || (isSaqaaMode ? '🌿' : '⭐️'),
       accentColor: explicitActive?.accentColor || '#8E5364',
       cycleLabel: explicitActive?.cycleLabel || activeCycleLabel,
       startDateHijri: explicitActive?.startDateHijri,
@@ -1539,7 +1573,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         studentsSnapshot: metrics.studentsSnapshot,
         financialSummary: metrics.financialSummary,
         statsSummary: metrics.statsSummary,
-        notes: 'تم استخلاص هذه الدفعة تلقائياً من السجلات التاريخية المؤرشفة في المنصة للحفاظ على أرشيف مشكاة الغيم كاملاً.',
+        notes: `تم استخلاص هذه الدفعة تلقائياً من السجلات التاريخية المؤرشفة في المنصة للحفاظ على أرشيف ${trackDisplayLabel} كاملاً.`,
         createdAt: new Date(bucket.sortTime || Date.now()).toISOString(),
         updatedAt: new Date(bucket.sortTime || Date.now()).toISOString()
       });
@@ -1660,8 +1694,8 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     setEditingBatchId(null);
     setEditingBatchStatus('archived');
     const nextNum = toArabicDigits(archivedBatches.length + 1);
-    setBatchName(`دفعة (${nextNum}) - مشكاة الغيم`);
-    setBatchIcon('⭐️');
+    setBatchName(`دفعة (${nextNum}) - ${trackDisplayLabel}`);
+    setBatchIcon(isSaqaaMode ? '🌿' : '⭐️');
     setCustomIconInput('');
     setBatchAccent('#8E5364');
     setBatchCycleLabel(activeCycleLabel);
@@ -1780,7 +1814,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
     if (editingBatchId) {
       const existingTarget = savedBatches.find(b => b.id === editingBatchId);
-      const rawAllBatches = Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : [];
+      const rawAllBatches = isSaqaaMode
+        ? (Array.isArray(settings?.saqaaBatches) ? settings!.saqaaBatches : [])
+        : (Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : []);
       const circleSet = new Set(selectedCircleIdsForBatch);
 
       if (editingBatchId === liveActiveBatch.id && !existingTarget) {
@@ -1806,6 +1842,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         );
         const nextActiveRecord: MishkatBatchRecord = stripUndefinedFromBatch({
           ...liveActiveBatch,
+          trackId: mishkatTrackId,
           name: batchName.trim(),
           themeIcon: resolvedIcon,
           accentColor: batchAccent,
@@ -1840,15 +1877,19 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         }
         showToast('تم الحفظ ✅');
         void updateSettings(
-          {
-            mishkatCycleConfig: {
-              ...cycleConfig,
-              activeBatchName: batchName.trim(),
-              cycleLabel: computedCycleLabel || cycleConfig.cycleLabel,
-              updatedAt: nowIso
-            },
-            mishkatBatches: [nextActiveRecord, ...rawAllBatches.filter(b => b.id !== nextActiveRecord.id)]
-          },
+          isSaqaaMode
+            ? {
+                saqaaBatches: [nextActiveRecord, ...rawAllBatches.filter(b => b.id !== nextActiveRecord.id)]
+              }
+            : {
+                mishkatCycleConfig: {
+                  ...cycleConfig,
+                  activeBatchName: batchName.trim(),
+                  cycleLabel: computedCycleLabel || cycleConfig.cycleLabel,
+                  updatedAt: nowIso
+                },
+                mishkatBatches: [nextActiveRecord, ...rawAllBatches.filter(b => b.id !== nextActiveRecord.id)]
+              },
           true
         );
         return;
@@ -1920,13 +1961,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       }
       showToast('تم الحفظ ✅');
 
+      const updatedBatchList = [
+        updatedRecord,
+        ...rawAllBatches.filter(b => b.id !== updatedRecord.id && b.id !== editingBatchId)
+      ];
       void updateSettings(
-        {
-          mishkatBatches: [
-            updatedRecord,
-            ...rawAllBatches.filter(b => b.id !== updatedRecord.id && b.id !== editingBatchId)
-          ]
-        },
+        isSaqaaMode ? { saqaaBatches: updatedBatchList } : { mishkatBatches: updatedBatchList },
         true
       );
       return;
@@ -1988,6 +2028,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
 
     const newBatch: MishkatBatchRecord = stripUndefinedFromBatch({
       id: `batch-${Date.now()}`,
+      trackId: mishkatTrackId,
       name: batchName.trim(),
       themeIcon: resolvedIcon,
       accentColor: batchAccent,
@@ -2060,7 +2101,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     if (!batchToDelete) return;
     const target = batchToDelete;
     const normalizedCycle = normalizeHijriCycleLabel(target.cycleLabel, currentHijri.year).trim();
-    const existingKeys = Array.isArray(settings?.deletedMishkatBatchKeys) ? settings!.deletedMishkatBatchKeys : [];
+    const existingKeys = isSaqaaMode
+      ? (Array.isArray(settings?.deletedSaqaaBatchKeys) ? settings!.deletedSaqaaBatchKeys : [])
+      : (Array.isArray(settings?.deletedMishkatBatchKeys) ? settings!.deletedMishkatBatchKeys : []);
     const nextDeletedKeys = Array.from(
       new Set([
         ...existingKeys,
@@ -2069,7 +2112,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         ...(normalizedCycle ? [normalizedCycle] : [])
       ])
     );
-    const rawAllBatches = Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : [];
+    const rawAllBatches = isSaqaaMode
+      ? (Array.isArray(settings?.saqaaBatches) ? settings!.saqaaBatches : [])
+      : (Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : []);
     const nextBatches = rawAllBatches.filter(b => b.id !== target.id);
 
     // Optimistic 0ms UI removal
@@ -2081,10 +2126,15 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     showToast(`تم حذف «${target.name}» من سجل الدفعات ✅`);
 
     void updateSettings(
-      {
-        mishkatBatches: nextBatches,
-        deletedMishkatBatchKeys: nextDeletedKeys
-      },
+      isSaqaaMode
+        ? {
+            saqaaBatches: nextBatches,
+            deletedSaqaaBatchKeys: nextDeletedKeys
+          }
+        : {
+            mishkatBatches: nextBatches,
+            deletedMishkatBatchKeys: nextDeletedKeys
+          },
       true
     );
   };
@@ -2093,39 +2143,42 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
     const nowIso = new Date().toISOString();
     const pinned: MishkatBatchRecord = stripUndefinedFromBatch({
       ...batch,
+      trackId: mishkatTrackId,
       id: `batch-${Date.now()}`,
       isAutoDerived: false,
       updatedAt: nowIso
     });
-    const rawAllBatches = Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : [];
+    const rawAllBatches = isSaqaaMode
+      ? (Array.isArray(settings?.saqaaBatches) ? settings!.saqaaBatches : [])
+      : (Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : []);
     showToast(`تم تثبيت أرشيف «${batch.name}» في سجل الدفعات المعتمد ✅`);
     void updateSettings(
-      {
-        mishkatBatches: [pinned, ...rawAllBatches]
-      },
+      isSaqaaMode ? { saqaaBatches: [pinned, ...rawAllBatches] } : { mishkatBatches: [pinned, ...rawAllBatches] },
       true
     );
   };
 
   const persistUpdatedBatchRecord = (updatedBatch: MishkatBatchRecord) => {
     const nowIso = new Date().toISOString();
-    const rawAllBatches = Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : [];
+    const rawAllBatches = isSaqaaMode
+      ? (Array.isArray(settings?.saqaaBatches) ? settings!.saqaaBatches : [])
+      : (Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : []);
     const normalizedId = updatedBatch.isAutoDerived ? `batch-${Date.now()}` : updatedBatch.id;
     const savedRecord: MishkatBatchRecord = stripUndefinedFromBatch({
       ...updatedBatch,
+      trackId: mishkatTrackId,
       id: normalizedId,
       isAutoDerived: false,
       updatedAt: nowIso
     });
 
     setSelectedBatchDetail(savedRecord);
+    const updatedList = [
+      savedRecord,
+      ...rawAllBatches.filter(b => b.id !== savedRecord.id && b.id !== updatedBatch.id)
+    ];
     void updateSettings(
-      {
-        mishkatBatches: [
-          savedRecord,
-          ...rawAllBatches.filter(b => b.id !== savedRecord.id && b.id !== updatedBatch.id)
-        ]
-      },
+      isSaqaaMode ? { saqaaBatches: updatedList } : { mishkatBatches: updatedList },
       true
     );
   };
@@ -2364,11 +2417,14 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       await createStudent(cleanPayload);
 
       // ضمان تصنيفها تلقائياً كـ «مستمرة» في الدفعة النشطة الجديدة دون التأثير على سجلها المؤرشف
-      const rawAllBatches = Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : [];
+      const rawAllBatches = isSaqaaMode
+        ? (Array.isArray(settings?.saqaaBatches) ? settings!.saqaaBatches : [])
+        : (Array.isArray(settings?.mishkatBatches) ? settings!.mishkatBatches : []);
       const existingActive = rawAllBatches.find(b => b.id === liveActiveBatch.id || b.status === 'active');
       const nextActiveBase: MishkatBatchRecord = existingActive || liveActiveBatch;
       const updatedActiveBatch: MishkatBatchRecord = stripUndefinedFromBatch({
         ...nextActiveBase,
+        trackId: mishkatTrackId,
         manualStudentOrigins: {
           ...(nextActiveBase.manualStudentOrigins || {}),
           [newStudentId]: 'continuing'
@@ -2385,13 +2441,12 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
         updatedAt: nowIso
       });
 
+      const updatedActiveList = [
+        updatedActiveBatch,
+        ...rawAllBatches.filter(b => b.id !== updatedActiveBatch.id)
+      ];
       void updateSettings(
-        {
-          mishkatBatches: [
-            updatedActiveBatch,
-            ...rawAllBatches.filter(b => b.id !== updatedActiveBatch.id)
-          ]
-        },
+        isSaqaaMode ? { saqaaBatches: updatedActiveList } : { mishkatBatches: updatedActiveList },
         true
       );
 
@@ -2499,7 +2554,9 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   ) => {
     const existingSnap = (batch.studentsSnapshot || []).find(s => s.studentId === studentId);
     const liveStudent = mishkatStudents.find(s => s.id === studentId);
-    const defaultFeeInfo = resolveMishkatCycleFee(liveStudent?.joinDate || liveStudent?.createdAt, cycleConfig, 50);
+    const defaultFeeInfo = isSaqaaMode
+      ? { amount: mishkatTrack?.subscriptionFee?.amount ?? 50 }
+      : resolveMishkatCycleFee(liveStudent?.joinDate || liveStudent?.createdAt, cycleConfig, 50);
     const fallbackFee =
       existingSnap && existingSnap.requiredAmount > 0
         ? existingSnap.requiredAmount
@@ -2990,7 +3047,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl sm:text-2xl font-bold text-stone-900 font-quran">
-                الدفعات والأرشيف الشهري — مشكاة الغيم
+                الدفعات والأرشيف الشهري — {trackDisplayLabel}
               </h1>
               <span className="text-[11px] font-bold text-[#8E5364] bg-[#FBF4F6] border border-[#E7D4DA] px-2.5 py-0.5 rounded-lg">
                 <span className={privacyBlur}>{archivedBatches.length + 1}</span> دفعات
@@ -3064,7 +3121,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     </span>
                     <span>·</span>
                     <span className={privacyBlur}>
-                      {liveActiveBatch.circlesSummary?.map(c => c.circleName).join(' ، ') || 'حلقات مشكاة الغيم'}
+                      {liveActiveBatch.circlesSummary?.map(c => c.circleName).join(' ، ') || `حلقات ${trackDisplayLabel}`}
                     </span>
                   </p>
                 </div>
@@ -3785,7 +3842,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                               )}
                             </div>
                             <p className="text-[11px] text-stone-500 truncate mt-0.5">
-                              {cs.teacherName ? <>المعلمة: <span className={privacyBlur}>{cs.teacherName}</span></> : 'حلقة مشكاة الغيم'}
+                              {cs.teacherName ? <>المعلمة: <span className={privacyBlur}>{cs.teacherName}</span></> : `حلقة ${trackDisplayLabel}`}
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -4720,7 +4777,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                   required
                   value={batchName}
                   onChange={e => setBatchName(e.target.value)}
-                  placeholder="مثال: دفعة (٢٢) - مشكاة الغيم"
+                  placeholder={`مثال: دفعة (٢٢) - ${trackDisplayLabel}`}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2D5CC] text-sm focus:outline-none focus:border-[#8E5364]"
                 />
               </div>

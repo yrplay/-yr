@@ -2,7 +2,7 @@ import React from 'react';
 import { useApp } from '../context/AppContext';
 import {
   LayoutDashboard, Layers, Users, Calendar, CalendarPlus, CheckSquare,
-  BookOpenCheck, Sparkles, Trophy, FileText, Sliders,
+  BookOpenCheck, BookOpen, Sparkles, Trophy, FileText, Sliders,
   UserCheck, BarChart3, UserCog, Settings, X, History,
   CreditCard, ClipboardList, Award, ShieldCheck, LogOut
 } from 'lucide-react';
@@ -29,6 +29,7 @@ export type ViewType =
   | 'monthly_plans'
   | 'attendance'
   | 'recitation'
+  | 'weekly-sessions'
   | 'atqini'
   | 'challenges'
   | 'exams'
@@ -84,6 +85,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     settings
   }).length;
   const mishkatBatchesCount = Array.isArray(settings?.mishkatBatches) ? settings.mishkatBatches.length : 0;
+  const deletedSaqaaBatchKeysSet = new Set(settings?.deletedSaqaaBatchKeys || []);
+  const saqaaSavedBatchesCount = Array.isArray(settings?.saqaaBatches)
+    ? settings.saqaaBatches.filter(b => b && !deletedSaqaaBatchKeysSet.has(b.id)).length
+    : 0;
+  const saqaaBatchesCount =
+    saqaaSavedBatchesCount > 0
+      ? saqaaSavedBatchesCount
+      : selectedTrackObj?.cohortSettings?.cohorts?.length || 0;
   const resolvedUpcomingTrackId =
     activeTrackId ||
     tracks.find(t => isMishkatTrack(t) && !t.isArchived)?.id ||
@@ -144,6 +153,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
         },
         { id: 'settings', label: 'الإعدادات', icon: Settings, adminOnly: true }
       ]
+    : isSaqaaMode
+    ? [
+        { id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard },
+        { id: 'tracks_circles', label: 'الحلقات', icon: Layers, badge: tracksCirclesBadge },
+        {
+          id: 'batches',
+          label: 'الدفعات',
+          icon: Award,
+          badge: saqaaBatchesCount > 0 ? saqaaBatchesCount : undefined
+        },
+        {
+          id: 'upcoming-cohorts',
+          label: 'الدورات القادمة',
+          icon: CalendarPlus,
+          badge: upcomingCohortsCount > 0 ? upcomingCohortsCount : undefined
+        },
+        { id: 'subscriptions', label: 'الاشتراكات', icon: CreditCard, adminOnly: true },
+        { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
+        { id: 'monthly_plans', label: 'الخطط', icon: Calendar },
+        { id: 'attendance', label: 'سجل الحضور', icon: CheckSquare },
+        { id: 'recitation', label: 'البطاقة اليومية', icon: BookOpenCheck },
+        { id: 'weekly-sessions', label: 'الجلسات الأسبوعية', icon: BookOpen },
+        { id: 'challenges', label: 'التحديات', icon: Trophy },
+        { id: 'exams', label: 'الاختبارات', icon: FileText },
+        { id: 'grading', label: 'الدرجات', icon: Sliders },
+        { id: 'portfolio', label: 'ملف الإنجاز', icon: UserCheck },
+        { id: 'reports', label: 'التقارير', icon: BarChart3 },
+        { id: 'teachers', label: 'المعلمات', icon: UserCog, adminOnly: true },
+        { id: 'supervisors', label: 'المشرفات', icon: ShieldCheck, adminOnly: true },
+        {
+          id: 'staff-attendance',
+          label: 'مهام الكادر',
+          icon: ClipboardList,
+          badge: computedUnreadCount > 0 ? computedUnreadCount : undefined
+        },
+        { id: 'settings', label: 'الإعدادات', icon: Settings, adminOnly: true }
+      ]
     : [
         { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
         {
@@ -172,12 +218,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         },
         {
           id: 'attendance',
-          label: isSaqaaMode ? 'الحضور والتحضير المبكر (البطاقة اليومية)' : 'الحضور والتحضير المبكر',
+          label: 'الحضور والتحضير المبكر',
           icon: CheckSquare
         },
         {
           id: 'recitation',
-          label: isSaqaaMode ? 'بطاقة الإنجاز اليومية والتسميع' : 'سجل الحفظ والتسميع',
+          label: 'سجل الحفظ والتسميع',
           icon: BookOpenCheck
         },
         { id: 'atqini', label: 'واجبات «أتقني» للتجويد', icon: Sparkles, accent: 'text-[#9E5B6D]' },
@@ -201,8 +247,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const canAccessStaffProfiles = hasAdminAccess || !!currentUser?.permissions?.canAccessStaff || !!currentUser?.permissions?.canManageUsers;
   const menuItems = rawMenuItems.filter(item => {
     if (isSaqaaMode && item.id === 'atqini') return false;
-    if (item.id === 'batches' && !isMishkatMode) return false;
-    if ((item.id === 'teachers' || item.id === 'supervisors') && !isMishkatMode) return false;
+    if (item.id === 'batches' && !isMishkatMode && !isSaqaaMode) return false;
+    if ((item.id === 'teachers' || item.id === 'supervisors') && !isMishkatMode && !isSaqaaMode) return false;
+    if (item.id === 'weekly-sessions' && !isSaqaaMode) return false;
     if (item.id === 'subscriptions') return canAccessFinances;
     if (item.id === 'staff' || item.id === 'teachers' || item.id === 'supervisors') return canAccessStaffProfiles;
     if (item.adminOnly) return hasAdminAccess;

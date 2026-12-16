@@ -1804,47 +1804,98 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
             </div>
           </div>
 
-          {/* Section 3: Atqini (Tajweed) */}
-          <div
-            onClick={() => onNavigateToSection?.('atqini')}
-            className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
-            title="انقر للانتقال مباشرة إلى منصة واجبات أتقني للتجويد"
-          >
-            <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-              <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
-                <Sparkles className="w-4 h-4" style={{ color: customPrimaryColor }} />
-                <span>واجبات «أتقني» للتجويد</span>
-              </h4>
-              <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
-                فتح واجبات أتقني ↗
-              </span>
-            </div>
+          {/* Section 3: Atqini (Tajweed) OR Saqaa Weekly Sessions */}
+          {isSaqaaTrack(track) ? (
+            (() => {
+              const studentWeeklySessions = (settings?.saqaaWeeklySessions || [])
+                .filter(ws => ws && ws.studentId === student.id)
+                .sort((a, b) => (Date.parse(b.date || b.updatedAt || '') || 0) - (Date.parse(a.date || a.updatedAt || '') || 0));
+              const presentSessions = studentWeeklySessions.filter(ws => ws.attendanceStatus === 'present');
+              const totalWeeklyPages = studentWeeklySessions.reduce((sum, ws) => sum + (Number(ws.pagesCount) || 0), 0);
+              const gradedSessions = studentWeeklySessions.filter(ws => ws.attendanceStatus !== 'absent_unexcused');
+              const avgWeeklyGrade = gradedSessions.length > 0
+                ? (gradedSessions.reduce((sum, ws) => sum + (Number(ws.evaluationGrade) || 0), 0) / gradedSessions.length).toFixed(1)
+                : '0';
+              const latestSession = studentWeeklySessions[0];
+              return (
+                <div
+                  onClick={() => onNavigateToSection?.('weekly-sessions')}
+                  className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+                  title="انقر للانتقال مباشرة إلى صفحة الجلسات الأسبوعية"
+                >
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                    <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                      <BookOpen className="w-4 h-4" style={{ color: customPrimaryColor }} />
+                      <span>الجلسات الأسبوعية (سقاء الغيم)</span>
+                    </h4>
+                    <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
+                      فتح الجلسات الأسبوعية ↗
+                    </span>
+                  </div>
 
-            <div className="space-y-1.5 text-stone-600">
-              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                <span>الواجبات المنجزة:</span>
-                <strong className="text-stone-900">{score?.atqiniCompletedCount} واجبات مكتملة</strong>
+                  <div className="space-y-1.5 text-stone-600">
+                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                      <span>عدد الجلسات الحضورية:</span>
+                      <strong className="text-stone-900">{presentSessions.length} من {studentWeeklySessions.length} جلسات</strong>
+                    </div>
+                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                      <span>إجمالي الأوجه المسمّعة أسبوعياً:</span>
+                      <strong className="text-[#9A5643]">{totalWeeklyPages} وجه</strong>
+                    </div>
+                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                      <span>آخر مقرر مسمّع:</span>
+                      <strong className="text-stone-800 truncate max-w-[180px]">{latestSession?.surahOrPortion || 'لم يُرصد بعد'}</strong>
+                    </div>
+                    <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                      <span>متوسط التقييم الأسبوعي:</span>
+                      <span style={{ color: customPrimaryColor }}>{avgWeeklyGrade} من 10</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div
+              onClick={() => onNavigateToSection?.('atqini')}
+              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+              title="انقر للانتقال مباشرة إلى منصة واجبات أتقني للتجويد"
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" style={{ color: customPrimaryColor }} />
+                  <span>واجبات «أتقني» للتجويد</span>
+                </h4>
+                <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
+                  فتح واجبات أتقني ↗
+                </span>
               </div>
-              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                <span>استخراج الأمثلة من المحفوظ:</span>
-                <strong className="text-emerald-700 inline-flex items-center gap-1">
-                  <span>متقن</span>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                </strong>
-              </div>
-              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                <span>تطبيق الأحكام أثناء التسميع:</span>
-                <strong className="text-emerald-700 inline-flex items-center gap-1">
-                  <span>ممتاز</span>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                </strong>
-              </div>
-              <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
-                <span>درجة التجويد «أتقني»:</span>
-                <span style={{ color: customPrimaryColor }}>{atqiniEarnedScore} من {atqiniMaxScore} نقطة</span>
+
+              <div className="space-y-1.5 text-stone-600">
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>الواجبات المنجزة:</span>
+                  <strong className="text-stone-900">{score?.atqiniCompletedCount} واجبات مكتملة</strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>استخراج الأمثلة من المحفوظ:</span>
+                  <strong className="text-emerald-700 inline-flex items-center gap-1">
+                    <span>متقن</span>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>تطبيق الأحكام أثناء التسميع:</span>
+                  <strong className="text-emerald-700 inline-flex items-center gap-1">
+                    <span>ممتاز</span>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  </strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                  <span>درجة التجويد «أتقني»:</span>
+                  <span style={{ color: customPrimaryColor }}>{atqiniEarnedScore} من {atqiniMaxScore} نقطة</span>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Section 4: Challenges & Peer Review */}
           <div

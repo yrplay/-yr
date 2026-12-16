@@ -1082,15 +1082,51 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
       return;
     }
     const nextEarly = !existingAtt?.earlyPrepCardSent;
+    const isManualAbsenceOrExcuse = Boolean(
+      existingAtt &&
+        (existingAtt.status === 'absent_unexcused' || existingAtt.status === 'absent_excused') &&
+        !existingAtt.isManuallyCleared
+    );
+
+    if (isSaqaaMode && nextEarly && isManualAbsenceOrExcuse) {
+      await saveAttendance({
+        ...(existingAtt || {}),
+        studentId: student.id,
+        circleId: selectedCircleId || student.circleId || '',
+        date: selectedDate,
+        status: existingAtt!.status,
+        earlyPrepCardSent: false,
+        achievementCardSent: true,
+        autoMarkedByDailyCard: false,
+        reason: existingAtt?.reason,
+        isManuallyCleared: false
+      });
+      showToast?.(
+        `تم توثيق البطاقة للطالبة «${student.name}» مع الحفاظ على حالة (${
+          existingAtt?.status === 'absent_excused' ? 'معتذرة' : 'غائبة'
+        }) المرصودة يدوياً`
+      );
+      return;
+    }
+
+    const shouldAutoMark =
+      isSaqaaMode &&
+      nextEarly &&
+      (!existingAtt ||
+        existingAtt.status === 'unrecorded' ||
+        existingAtt.isManuallyCleared ||
+        existingAtt.autoMarkedByDailyCard);
 
     await saveAttendance({
       ...(existingAtt || {}),
       studentId: student.id,
       circleId: selectedCircleId || student.circleId || '',
       date: selectedDate,
-      status: 'present',
+      status: isSaqaaMode && !nextEarly ? (existingAtt?.status || 'present') : 'present',
       earlyPrepCardSent: nextEarly,
       achievementCardSent: isSaqaaMode && nextEarly ? true : !!existingAtt?.achievementCardSent,
+      autoMarkedByDailyCard: shouldAutoMark ? true : !!existingAtt?.autoMarkedByDailyCard,
+      reason: shouldAutoMark ? 'تحضير تلقائي عبر البطاقة اليومية' : existingAtt?.reason,
       isManuallyCleared: false
     });
   };
@@ -1104,6 +1140,99 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
       return;
     }
     const nextCard = !existingAtt?.achievementCardSent;
+
+    if (isSaqaaMode) {
+      const isManualAbsenceOrExcuse = Boolean(
+        existingAtt &&
+          (existingAtt.status === 'absent_unexcused' || existingAtt.status === 'absent_excused') &&
+          !existingAtt.isManuallyCleared
+      );
+      const wasAutoSynced = Boolean(
+        existingAtt?.autoMarkedByDailyCard ||
+          (existingAtt?.reason || '').includes('تحضير تلقائي عبر البطاقة اليومية')
+      );
+
+      if (nextCard) {
+        if (isManualAbsenceOrExcuse && existingAtt) {
+          await saveAttendance({
+            ...existingAtt,
+            studentId: student.id,
+            circleId: selectedCircleId || student.circleId || '',
+            date: selectedDate,
+            status: existingAtt.status,
+            achievementCardSent: true,
+            earlyPrepCardSent: false,
+            autoMarkedByDailyCard: false,
+            reason: existingAtt.reason,
+            isManuallyCleared: false
+          });
+          showToast?.(
+            `تم اعتماد «أنجزت» للطالبة «${student.name}» مع الحفاظ على حالة (${
+              existingAtt.status === 'absent_excused' ? 'معتذرة' : 'غائبة'
+            }) المرصودة يدوياً في سجل الحضور`
+          );
+          return;
+        }
+
+        const shouldAutoMarkPresent =
+          !existingAtt ||
+          existingAtt.status === 'unrecorded' ||
+          Boolean(existingAtt.isManuallyCleared) ||
+          wasAutoSynced;
+
+        await saveAttendance({
+          ...(existingAtt || {}),
+          studentId: student.id,
+          circleId: selectedCircleId || student.circleId || '',
+          date: selectedDate,
+          status: 'present',
+          achievementCardSent: true,
+          earlyPrepCardSent: !!existingAtt?.earlyPrepCardSent,
+          autoMarkedByDailyCard: shouldAutoMarkPresent,
+          reason: shouldAutoMarkPresent ? 'تحضير تلقائي عبر البطاقة اليومية' : existingAtt?.reason,
+          isManuallyCleared: false
+        });
+        showToast?.(
+          shouldAutoMarkPresent
+            ? `تم اعتماد «أنجزت» وتحويل «${student.name}» إلى حاضرة تلقائياً في سجل الحضور ✓`
+            : `تم اعتماد «أنجزت» للطالبة «${student.name}» ✓`
+        );
+        return;
+      }
+
+      // Unchecking "أنجزت"
+      if (wasAutoSynced) {
+        await saveAttendance({
+          ...(existingAtt || {}),
+          studentId: student.id,
+          circleId: selectedCircleId || student.circleId || '',
+          date: selectedDate,
+          status: 'unrecorded',
+          achievementCardSent: false,
+          earlyPrepCardSent: false,
+          autoMarkedByDailyCard: false,
+          reason: undefined,
+          isManuallyCleared: false
+        });
+        showToast?.(`تم إلغاء «أنجزت» والتراجع عن التحضير التلقائي للطالبة «${student.name}»`);
+        return;
+      }
+
+      await saveAttendance({
+        ...(existingAtt || {}),
+        studentId: student.id,
+        circleId: selectedCircleId || student.circleId || '',
+        date: selectedDate,
+        status: existingAtt?.status || 'unrecorded',
+        achievementCardSent: false,
+        earlyPrepCardSent: existingAtt?.status === 'present' ? !!existingAtt?.earlyPrepCardSent : false,
+        autoMarkedByDailyCard: false,
+        reason: existingAtt?.reason,
+        isManuallyCleared: false
+      });
+      showToast?.(`تم إلغاء علامة البطاقة مع الإبقاء على حالة الحضور المرصودة يدوياً للطالبة «${student.name}»`);
+      return;
+    }
 
     await saveAttendance({
       ...(existingAtt || {}),
@@ -1349,28 +1478,62 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                         <span className="privacy-student-name">{st.name}</span>
                         <FileText className="w-3.5 h-3.5 text-stone-400 group-hover:text-[#8E5364] transition opacity-70" />
                       </h4>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          handleQuickTogglePresent(st);
-                        }}
-                        title={isPresent ? 'الطالبة مسجلة حاضرة — انقري لتغيير الحالة' : 'انقري لتسجيل الطالبة حاضرة مباشرة'}
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
-                          isPresent
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-800/50'
-                            : 'bg-stone-100 dark:bg-stone-800 text-stone-500 border-stone-200 dark:border-stone-700 hover:border-emerald-300 hover:text-emerald-700'
-                        }`}
-                      >
-                        {isPresent ? (
-                          <>
-                            <span>{isSaqaaMode ? 'بطاقة منجزة' : 'حاضرة'}</span>
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          </>
-                        ) : (
-                          <span>{isSaqaaMode ? 'اعتماد البطاقة +' : 'تسجيل حضور +'}</span>
-                        )}
-                      </button>
+                      {isSaqaaMode ? (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleQuickToggleAchievementCard(st);
+                          }}
+                          title={
+                            isAchievementCard
+                              ? 'تم اعتماد «أنجزت» ومزامنة الحضور — انقري للتراجع'
+                              : 'انقري لاعتماد «أنجزت» وتحويل الطالبة لحاضرة تلقائياً في سجل الحضور'
+                          }
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                            isAchievementCard
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-800/50'
+                              : 'bg-[#FAF6F2] dark:bg-stone-800 text-stone-600 border-[#E2D5CC] dark:border-stone-700 hover:border-emerald-300 hover:text-emerald-700'
+                          }`}
+                        >
+                          {isAchievementCard ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              <span>أنجزت</span>
+                            </>
+                          ) : (
+                            <span>أنجزت +</span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleQuickTogglePresent(st);
+                          }}
+                          title={isPresent ? 'الطالبة مسجلة حاضرة — انقري لتغيير الحالة' : 'انقري لتسجيل الطالبة حاضرة مباشرة'}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                            isPresent
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-800/50'
+                              : 'bg-stone-100 dark:bg-stone-800 text-stone-500 border-stone-200 dark:border-stone-700 hover:border-emerald-300 hover:text-emerald-700'
+                          }`}
+                        >
+                          {isPresent ? (
+                            <>
+                              <span>حاضرة</span>
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            </>
+                          ) : (
+                            <span>تسجيل حضور +</span>
+                          )}
+                        </button>
+                      )}
+                      {isSaqaaMode && (attRecord?.status === 'absent_unexcused' || attRecord?.status === 'absent_excused') && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                          <span>{attRecord.status === 'absent_excused' ? 'معتذرة في سجل الحضور' : 'غائبة في سجل الحضور'}</span>
+                        </span>
+                      )}
                       {isSaqaaMode && missedCardsCount >= 2 && (
                         <span className="px-2 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3 text-theme-primary" />
@@ -1513,15 +1676,16 @@ export const DailyMemorizationView: React.FC<DailyMemorizationViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleQuickToggleAchievementCard(st)}
-                        title="بطاقة الإنجاز اليومية"
-                        aria-label="بطاقة الإنجاز اليومية"
-                        className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 select-none border ${
+                        title={isAchievementCard ? 'إلغاء «أنجزت» (بطاقة الإنجاز اليومية)' : 'اعتماد «أنجزت» وتحويل الحضور تلقائياً'}
+                        aria-label="أنجزت — بطاقة الإنجاز اليومية"
+                        className={`h-9 px-3 rounded-xl inline-flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95 select-none border text-xs font-bold whitespace-nowrap ${
                           isAchievementCard
-                            ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-xs'
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs'
                             : 'bg-[#FAF6F2] dark:bg-stone-800 hover:bg-[#F3ECE5] text-theme-primary border-[#E2D5CC] dark:border-stone-700 hover:border-theme-primary'
                         }`}
                       >
-                        <ClipboardCheck className="w-4 h-4" />
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>أنجزت</span>
                       </button>
                     )}
 

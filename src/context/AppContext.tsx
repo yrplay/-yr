@@ -6,7 +6,7 @@ import {
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
   CertificateDefaultsConfig, MishkatBatchRecord, MishkatCycleConfig,
   MishkatBatchStudentSnapshot, MishkatBatchCircleSummary, PaymentStatus,
-  UpcomingCohortRecord, UpcomingCohortStudent,
+  UpcomingCohortRecord, UpcomingCohortStudent, SaqaaWeeklySessionRecord,
   TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isMishkatTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
 } from '../types';
 import initialData from '../data/initialData';
@@ -333,6 +333,9 @@ const MISHKAT_BATCHES_LOCAL_KEY = 'ghaith_mishkat_batches_v1';
 const MISHKAT_DELETED_BATCHES_LOCAL_KEY = 'ghaith_mishkat_deleted_batches_v1';
 const UPCOMING_COHORTS_LOCAL_KEY = 'ghaith_upcoming_cohorts_v1';
 const UPCOMING_DELETED_COHORTS_LOCAL_KEY = 'ghaith_deleted_upcoming_cohorts_v1';
+const SAQAA_BATCHES_LOCAL_KEY = 'ghaith_saqaa_batches_v1';
+const SAQAA_DELETED_BATCHES_LOCAL_KEY = 'ghaith_saqaa_deleted_batches_v1';
+const SAQAA_WEEKLY_SESSIONS_LOCAL_KEY = 'ghaith_saqaa_weekly_sessions_v1';
 
 const readLocalCertificateDefaults = (): CertificateDefaultsConfig | undefined => {
   if (typeof window === 'undefined') return undefined;
@@ -563,6 +566,92 @@ const mergeUpcomingCohorts = (
   if (!sawAny) return undefined;
   return Array.from(byId.values()).sort(
     (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+  );
+};
+
+const readLocalSaqaaBatches = (): MishkatBatchRecord[] | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(SAQAA_BATCHES_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalSaqaaBatches = (batches?: MishkatBatchRecord[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(batches)) return;
+  try {
+    localStorage.setItem(SAQAA_BATCHES_LOCAL_KEY, JSON.stringify(batches));
+  } catch {}
+};
+
+const readLocalDeletedSaqaaBatchKeys = (): string[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(SAQAA_DELETED_BATCHES_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeLocalDeletedSaqaaBatchKeys = (keys?: string[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(keys)) return;
+  try {
+    localStorage.setItem(SAQAA_DELETED_BATCHES_LOCAL_KEY, JSON.stringify(Array.from(new Set(keys))));
+  } catch {}
+};
+
+const readLocalSaqaaWeeklySessions = (): SaqaaWeeklySessionRecord[] | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(SAQAA_WEEKLY_SESSIONS_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalSaqaaWeeklySessions = (sessions?: SaqaaWeeklySessionRecord[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(sessions)) return;
+  try {
+    localStorage.setItem(SAQAA_WEEKLY_SESSIONS_LOCAL_KEY, JSON.stringify(sessions));
+  } catch {}
+};
+
+const mergeSaqaaWeeklySessions = (
+  ...lists: Array<SaqaaWeeklySessionRecord[] | undefined | null>
+): SaqaaWeeklySessionRecord[] | undefined => {
+  const byKey = new Map<string, SaqaaWeeklySessionRecord>();
+  let sawAny = false;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    sawAny = true;
+    for (const item of list) {
+      if (!item || !item.id) continue;
+      const key = `${item.studentId}__${item.weekKey || item.date}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, item);
+      } else {
+        const itemTime = Date.parse(item.updatedAt || '') || 0;
+        const exTime = Date.parse(existing.updatedAt || '') || 0;
+        if (itemTime >= exTime) {
+          byKey.set(key, { ...existing, ...item });
+        }
+      }
+    }
+  }
+  if (!sawAny) return undefined;
+  return Array.from(byKey.values()).sort(
+    (a, b) => (Date.parse(b.updatedAt || b.date || '') || 0) - (Date.parse(a.updatedAt || a.date || '') || 0)
   );
 };
 
@@ -1589,6 +1678,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       initialCached?.settings?.upcomingCohorts,
       readLocalUpcomingCohorts()
     );
+    const mergedInitialDeletedSaqaaBatchKeys = mergeDeletedMishkatBatchKeys(
+      initialCached?.settings?.deletedSaqaaBatchKeys,
+      readLocalDeletedSaqaaBatchKeys()
+    );
+    const mergedInitialSaqaaBatches = mergeMishkatBatches(
+      new Set(mergedInitialDeletedSaqaaBatchKeys),
+      initialCached?.settings?.saqaaBatches,
+      readLocalSaqaaBatches()
+    );
+    const mergedInitialSaqaaWeeklySessions = mergeSaqaaWeeklySessions(
+      initialCached?.settings?.saqaaWeeklySessions,
+      readLocalSaqaaWeeklySessions()
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
@@ -1609,6 +1711,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (mergedInitialUpcomingCohorts) {
       hydrated.upcomingCohorts = mergedInitialUpcomingCohorts;
+    }
+    if (mergedInitialDeletedSaqaaBatchKeys.length > 0) {
+      hydrated.deletedSaqaaBatchKeys = mergedInitialDeletedSaqaaBatchKeys;
+    }
+    if (mergedInitialSaqaaBatches) {
+      hydrated.saqaaBatches = mergedInitialSaqaaBatches;
+    }
+    if (mergedInitialSaqaaWeeklySessions) {
+      hydrated.saqaaWeeklySessions = mergedInitialSaqaaWeeklySessions;
     }
     const localLogo = readLocalInstitutionLogo();
     if (localLogo) {
@@ -2245,6 +2356,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalUpcomingCohorts(mergedUpcomingCohortsPending);
       }
 
+      const mergedDeletedSaqaaBatchKeysPending = mergeDeletedMishkatBatchKeys(
+        readLocalDeletedSaqaaBatchKeys(),
+        incomingSettings.deletedSaqaaBatchKeys,
+        localSettings.deletedSaqaaBatchKeys
+      );
+      if (mergedDeletedSaqaaBatchKeysPending.length > 0) {
+        writeLocalDeletedSaqaaBatchKeys(mergedDeletedSaqaaBatchKeysPending);
+      }
+
+      const mergedSaqaaBatchesPending = mergeMishkatBatches(
+        new Set(mergedDeletedSaqaaBatchKeysPending),
+        readLocalSaqaaBatches(),
+        incomingSettings.saqaaBatches,
+        localSettings.saqaaBatches
+      );
+      if (mergedSaqaaBatchesPending) {
+        writeLocalSaqaaBatches(mergedSaqaaBatchesPending);
+      }
+
+      const mergedSaqaaWeeklySessionsPending = mergeSaqaaWeeklySessions(
+        readLocalSaqaaWeeklySessions(),
+        incomingSettings.saqaaWeeklySessions,
+        localSettings.saqaaWeeklySessions
+      );
+      if (mergedSaqaaWeeklySessionsPending) {
+        writeLocalSaqaaWeeklySessions(mergedSaqaaWeeklySessionsPending);
+      }
+
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
           ...localSettings,
@@ -2257,6 +2396,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...(mergedMishkatBatchesPending ? { mishkatBatches: mergedMishkatBatchesPending } : {}),
           ...(mergedDeletedUpcomingIdsPending.length > 0 ? { deletedUpcomingCohortIds: mergedDeletedUpcomingIdsPending } : {}),
           ...(mergedUpcomingCohortsPending ? { upcomingCohorts: mergedUpcomingCohortsPending } : {}),
+          ...(mergedDeletedSaqaaBatchKeysPending.length > 0 ? { deletedSaqaaBatchKeys: mergedDeletedSaqaaBatchKeysPending } : {}),
+          ...(mergedSaqaaBatchesPending ? { saqaaBatches: mergedSaqaaBatchesPending } : {}),
+          ...(mergedSaqaaWeeklySessionsPending ? { saqaaWeeklySessions: mergedSaqaaWeeklySessionsPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -2745,6 +2887,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalUpcomingCohorts(mergedUpcomingCohorts);
       }
 
+      const mergedDeletedSaqaaBatchKeys = mergeDeletedMishkatBatchKeys(
+        readLocalDeletedSaqaaBatchKeys(),
+        localSettings.deletedSaqaaBatchKeys,
+        incomingSettings.deletedSaqaaBatchKeys
+      );
+      if (mergedDeletedSaqaaBatchKeys.length > 0) {
+        writeLocalDeletedSaqaaBatchKeys(mergedDeletedSaqaaBatchKeys);
+      }
+
+      const mergedSaqaaBatches = mergeMishkatBatches(
+        new Set(mergedDeletedSaqaaBatchKeys),
+        readLocalSaqaaBatches(),
+        localSettings.saqaaBatches,
+        incomingSettings.saqaaBatches
+      );
+      if (mergedSaqaaBatches) {
+        writeLocalSaqaaBatches(mergedSaqaaBatches);
+      }
+
+      const mergedSaqaaWeeklySessions = mergeSaqaaWeeklySessions(
+        readLocalSaqaaWeeklySessions(),
+        localSettings.saqaaWeeklySessions,
+        incomingSettings.saqaaWeeklySessions
+      );
+      if (mergedSaqaaWeeklySessions) {
+        writeLocalSaqaaWeeklySessions(mergedSaqaaWeeklySessions);
+      }
+
       const localLogoCache = readLocalInstitutionLogo();
       const localLogoTime = Math.max(
         Date.parse(String(localSettings.logoUpdatedAt || '')) || 0,
@@ -2789,6 +2959,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(mergedMishkatBatches ? { mishkatBatches: mergedMishkatBatches } : {}),
         ...(mergedDeletedUpcomingIds.length > 0 ? { deletedUpcomingCohortIds: mergedDeletedUpcomingIds } : {}),
         ...(mergedUpcomingCohorts ? { upcomingCohorts: mergedUpcomingCohorts } : {}),
+        ...(mergedDeletedSaqaaBatchKeys.length > 0 ? { deletedSaqaaBatchKeys: mergedDeletedSaqaaBatchKeys } : {}),
+        ...(mergedSaqaaBatches ? { saqaaBatches: mergedSaqaaBatches } : {}),
+        ...(mergedSaqaaWeeklySessions ? { saqaaWeeklySessions: mergedSaqaaWeeklySessions } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -6005,6 +6178,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       status: finalStatus,
       isManuallyCleared: record.isManuallyCleared ?? false,
       autoMarkedByChallenge: record.autoMarkedByChallenge ?? false,
+      autoMarkedByDailyCard: record.autoMarkedByDailyCard ?? false,
       weeklyStarOverride: record.weeklyStarOverride !== undefined ? record.weeklyStarOverride : existingAtt?.weeklyStarOverride,
       earlyPrepCardSent: isAbsentOrUnrecorded ? false : !!record.earlyPrepCardSent,
       achievementCardSent: isAbsentOrUnrecorded
@@ -7499,6 +7673,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (Array.isArray(newSettings.upcomingCohorts)) {
       writeLocalUpcomingCohorts(newSettings.upcomingCohorts);
     }
+    if (Array.isArray(newSettings.deletedSaqaaBatchKeys)) {
+      writeLocalDeletedSaqaaBatchKeys(newSettings.deletedSaqaaBatchKeys);
+      next.deletedSaqaaBatchKeys = Array.from(new Set(newSettings.deletedSaqaaBatchKeys));
+    }
+    if (Array.isArray(newSettings.saqaaBatches)) {
+      writeLocalSaqaaBatches(newSettings.saqaaBatches);
+    }
+    if (Array.isArray(newSettings.saqaaWeeklySessions)) {
+      writeLocalSaqaaWeeklySessions(newSettings.saqaaWeeklySessions);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -7518,6 +7702,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = 'تحديث دورة الاشتراك والتسعير التلقائي لمسار مشكاة الغيم';
       } else if (newSettings.mishkatBatches) {
         summary = 'تحديث سجل دفعات مسار مشكاة الغيم';
+      } else if (newSettings.saqaaBatches) {
+        summary = 'تحديث سجل دفعات مسار سقاء الغيم';
+      } else if (newSettings.saqaaWeeklySessions) {
+        summary = 'تسجيل وتحديث الجلسات الأسبوعية لمسار سقاء الغيم';
       } else if (newSettings.upcomingCohorts) {
         summary = 'تحديث سجلات الدورات القادمة وتجهيز المسجلات';
       }
@@ -7562,7 +7750,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nowIso = new Date().toISOString();
 
     const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
-    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const allTracksList: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const allCirclesList: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const batchTrackObj =
+      allTracksList.find(t => t.id === batch.trackId) ||
+      allTracksList.find(t => t.id === allCirclesList.find(c => (batch.circleIds || []).includes(c.id))?.trackId);
+    const isSaqaaBatchTarget = Boolean(batchTrackObj && isSaqaaTrack(batchTrackObj));
+    const existingBatches = isSaqaaBatchTarget
+      ? (Array.isArray(baseSettings.saqaaBatches) ? baseSettings.saqaaBatches : [])
+      : (Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : []);
 
     const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length
       ? masterStateRef.current.monthlyPlans
@@ -7751,16 +7947,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? masterStateRef.current.studentExamResults
         : studentExamResults;
 
-    const mishkatTrackIdForSnap =
+    const targetTrackIdForSnap =
+      batch.trackId ||
       nextCircles.find(c => batchCircleSet.has(c.id))?.trackId ||
-      (masterStateRef.current.tracks || tracks).find((t: Track) => isMishkatTrack(t))?.id ||
+      (masterStateRef.current.tracks || tracks).find((t: Track) => (isSaqaaBatchTarget ? isSaqaaTrack(t) : isMishkatTrack(t)))?.id ||
       't-1';
 
     const autoSnapshots =
       batch.challengesSnapshot && batch.atqiniSnapshot && batch.examsSnapshot
         ? null
         : buildBatchCycleSnapshots({
-            trackId: mishkatTrackIdForSnap,
+            trackId: targetTrackIdForSnap,
             circleIds: batch.circleIds || [],
             studentIds: batch.studentIds || [],
             circles: nextCircles,
@@ -7780,6 +7977,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const normalizedBatch: MishkatBatchRecord = {
       ...batch,
+      ...(isSaqaaBatchTarget ? { trackId: targetTrackIdForSnap } : {}),
       ...(autoSnapshots
         ? {
             challengeIds: batch.challengeIds || autoSnapshots.challengeIds,
@@ -7805,19 +8003,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       normalizedBatch,
       ...existingBatches.filter(b => b.id !== normalizedBatch.id)
     ];
-    writeLocalMishkatBatches(nextBatches);
+    if (isSaqaaBatchTarget) {
+      writeLocalSaqaaBatches(nextBatches);
+    } else {
+      writeLocalMishkatBatches(nextBatches);
+    }
 
-    const nextCycleCfg = options?.nextCycleConfig
+    const nextCycleCfg = !isSaqaaBatchTarget && options?.nextCycleConfig
       ? { ...options.nextCycleConfig, updatedAt: nowIso }
       : baseSettings.mishkatCycleConfig;
-    if (nextCycleCfg) {
+    if (!isSaqaaBatchTarget && nextCycleCfg) {
       writeLocalMishkatCycleConfig(nextCycleCfg);
     }
 
     const nextSettings: InstitutionSettings = {
       ...baseSettings,
-      mishkatBatches: nextBatches,
-      ...(nextCycleCfg ? { mishkatCycleConfig: nextCycleCfg } : {})
+      ...(isSaqaaBatchTarget ? { saqaaBatches: nextBatches } : { mishkatBatches: nextBatches }),
+      ...(!isSaqaaBatchTarget && nextCycleCfg ? { mishkatCycleConfig: nextCycleCfg } : {})
     };
 
     masterStateRef.current.settings = nextSettings;
@@ -7884,7 +8086,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nextLogs = appendAuditEntry(
       'archive',
       'batch',
-      `أرشفة شاملة لدفعة مشكاة الغيم: ${batch.name} (${batch.cycleLabel}) — طالبات: ${batch.initialStudentCount} • تحديات: ${challengeIdsToArchive.size} • تجويد: ${atqiniIdsToArchive.size} • اختبارات: ${examIdsToArchive.size}`,
+      `أرشفة شاملة لدفعة ${isSaqaaBatchTarget ? 'سقاء الغيم' : 'مشكاة الغيم'}: ${batch.name} (${batch.cycleLabel}) — طالبات: ${batch.initialStudentCount} • تحديات: ${challengeIdsToArchive.size} • تجويد: ${atqiniIdsToArchive.size} • اختبارات: ${examIdsToArchive.size}`,
       batch.id
     );
 
@@ -7913,12 +8115,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nowIso = new Date().toISOString();
 
     const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
-    const existingBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const existingMishkatBatches = Array.isArray(baseSettings.mishkatBatches) ? baseSettings.mishkatBatches : [];
+    const existingSaqaaBatches = Array.isArray(baseSettings.saqaaBatches) ? baseSettings.saqaaBatches : [];
+    const foundInSaqaa = existingSaqaaBatches.some(b => b.id === batchId);
+    const inferredTrackObj =
+      currentTracks.find(t => t.id === batchOverride?.trackId) ||
+      currentTracks.find(t => t.id === currentCircles.find(c => (batchOverride?.circleIds || []).includes(c.id))?.trackId);
+    const isSaqaaBatchTarget = foundInSaqaa || Boolean(inferredTrackObj && isSaqaaTrack(inferredTrackObj));
+    const existingBatches = isSaqaaBatchTarget ? existingSaqaaBatches : existingMishkatBatches;
     const targetBatch = batchOverride || existingBatches.find(b => b.id === batchId);
     if (!targetBatch) return null;
 
-    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
-    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
     const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
     const currentPlans: MonthlyPlan[] = masterStateRef.current.monthlyPlans?.length ? masterStateRef.current.monthlyPlans : monthlyPlans;
     const currentChallenges: Challenge[] = masterStateRef.current.challenges?.length ? masterStateRef.current.challenges : challenges;
@@ -7943,12 +8152,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       masterStateRef.current.attendanceRecords || attendanceRecords || []
     );
 
-    const mishkatTrackIdForBatch =
+    const targetTrackIdForBatch =
+      targetBatch.trackId ||
       currentCircles.find(c => (targetBatch.circleIds || []).includes(c.id))?.trackId ||
-      currentTracks.find(t => isMishkatTrack(t))?.id ||
+      currentTracks.find(t => (isSaqaaBatchTarget ? isSaqaaTrack(t) : isMishkatTrack(t)))?.id ||
       't-1';
 
-    const matched = findCycleTargetsForBatchSync(targetBatch, mishkatTrackIdForBatch, {
+    const matched = findCycleTargetsForBatchSync(targetBatch, targetTrackIdForBatch, {
       circles: currentCircles,
       students: currentStudents,
       monthlyPlans: currentPlans,
@@ -8059,7 +8269,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : currentAtt;
 
     const cycleSnapshots = buildBatchCycleSnapshots({
-      trackId: mishkatTrackIdForBatch,
+      trackId: targetTrackIdForBatch,
       circleIds: targetBatch.circleIds || [],
       studentIds: targetBatch.studentIds || (targetBatch.studentsSnapshot || []).map(s => s.studentId),
       circles: currentCircles,
@@ -8079,6 +8289,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const syncedBatch: MishkatBatchRecord = {
       ...targetBatch,
+      ...(isSaqaaBatchTarget ? { trackId: targetTrackIdForBatch } : {}),
       isAutoDerived: false,
       challengeIds: cycleSnapshots.challengeIds,
       atqiniIds: cycleSnapshots.atqiniIds,
@@ -8098,12 +8309,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       syncedBatch,
       ...existingBatches.filter(b => b.id !== syncedBatch.id)
     ];
-    writeLocalMishkatBatches(nextBatches);
+    if (isSaqaaBatchTarget) {
+      writeLocalSaqaaBatches(nextBatches);
+    } else {
+      writeLocalMishkatBatches(nextBatches);
+    }
 
     const nextSettings: InstitutionSettings = {
       ...baseSettings,
-      mishkatBatches: nextBatches,
-      ...(isArchivedTarget && isJumadaBatch22Record(syncedBatch)
+      ...(isSaqaaBatchTarget ? { saqaaBatches: nextBatches } : { mishkatBatches: nextBatches }),
+      ...(!isSaqaaBatchTarget && isArchivedTarget && isJumadaBatch22Record(syncedBatch)
         ? { jumadaBatch22MigratedAt: baseSettings.jumadaBatch22MigratedAt || nowIso }
         : {})
     };

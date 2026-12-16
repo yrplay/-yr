@@ -164,6 +164,8 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
     [selectedTrackId, tracks]
   );
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
   const isMishkatMode = isMishkatTrack(selectedTrackObj);
   const mishkatTrack = React.useMemo(
     () =>
@@ -173,7 +175,11 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
     [selectedTrackObj, tracks]
   );
   const effectiveMishkatMode =
-    isMishkatMode || sectionFilter === 'teachers' || sectionFilter === 'supervisors';
+    isMishkatMode ||
+    (!activeTrackId && !isSaqaaMode && (sectionFilter === 'teachers' || sectionFilter === 'supervisors'));
+  const isTrackScopedSplitMode = effectiveMishkatMode || isSaqaaMode;
+  const scopedTrackShortLabel = isSaqaaMode ? 'سقاء الغيم' : 'مشكاة الغيم';
+  const scopedTrackFullLabel = isSaqaaMode ? 'مسار سقاء الغيم' : 'مشكاة الغيم للحفظ الحر';
 
   const mishkatArchivedBatchIds = React.useMemo(
     () =>
@@ -198,7 +204,6 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
     [circles, tracks]
   );
 
-  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
   const effectiveTrackId =
     activeTrackId ||
     ((sectionFilter === 'teachers' || sectionFilter === 'supervisors') && mishkatTrack
@@ -788,19 +793,19 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
       ? 'المعلمات'
       : sectionFilter === 'supervisors'
       ? 'المشرفات'
-      : effectiveMishkatMode
-      ? 'معلمات ومشرفات مشكاة الغيم'
+      : isTrackScopedSplitMode
+      ? `معلمات ومشرفات ${scopedTrackShortLabel}`
       : 'المعلمات والمشرفات';
 
-  const pageBadge = effectiveMishkatMode
-    ? 'مشكاة الغيم للحفظ الحر'
+  const pageBadge = isTrackScopedSplitMode
+    ? scopedTrackFullLabel
     : 'إدارة الكادر والصلاحيات';
 
   const pageSubtitle =
     sectionFilter === 'teachers'
-      ? 'سجل معلمات الحلقات النشطة في مسار مشكاة الغيم للحفظ الحر، إحصائيات حلقاتهن، الصلاحيات، والرموز السرية'
+      ? `سجل معلمات الحلقات النشطة في ${scopedTrackFullLabel}، إحصائيات حلقاتهن، الصلاحيات، والرموز السرية`
       : sectionFilter === 'supervisors'
-      ? 'سجل مشرفات الحلقات النشطة في مسار مشكاة الغيم للحفظ الحر، متابعة حلقاتهن، الصلاحيات، والرموز السرية'
+      ? `سجل مشرفات الحلقات النشطة في ${scopedTrackFullLabel}، متابعة حلقاتهن، الصلاحيات، والرموز السرية`
       : 'إدارة بيانات المعلمات والمشرفات، الرموز السرية للدخول (PIN)، الصلاحيات، إسناد الحلقات، والتواقيع المعتمدة للشهادات';
 
   const addButtonLabel =
@@ -892,7 +897,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           <>
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
               <div className="flex items-center justify-between text-stone-500 mb-2">
-                <span className="text-xs font-semibold">معلمات مشكاة الغيم</span>
+                <span className="text-xs font-semibold">معلمات {scopedTrackShortLabel}</span>
                 <div className="w-8 h-8 rounded-xl bg-[#FBF1F3] text-[#8E5364] flex items-center justify-center">
                   <UserCheck className="w-4 h-4" />
                 </div>
@@ -903,7 +908,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
 
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
               <div className="flex items-center justify-between text-stone-500 mb-2">
-                <span className="text-xs font-semibold">حلقات مشكاة المسندة</span>
+                <span className="text-xs font-semibold">حلقات {scopedTrackShortLabel} المسندة</span>
                 <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
                   <Layers className="w-4 h-4" />
                 </div>
@@ -920,7 +925,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                 </div>
               </div>
               <div className="text-2xl font-bold text-stone-900">{scopedStudentsInAssignedCirclesCount}</div>
-              <div className="text-[11px] text-stone-400 mt-1">في حلقات مشكاة الغيم فقط</div>
+              <div className="text-[11px] text-stone-400 mt-1">في حلقات {scopedTrackShortLabel} فقط</div>
             </div>
 
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
@@ -938,13 +943,13 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           <>
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
               <div className="flex items-center justify-between text-stone-500 mb-2">
-                <span className="text-xs font-semibold">مشرفات مشكاة الغيم</span>
+                <span className="text-xs font-semibold">مشرفات {scopedTrackShortLabel}</span>
                 <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
                   <Shield className="w-4 h-4" />
                 </div>
               </div>
               <div className="text-2xl font-bold text-stone-900">{supervisorsCount}</div>
-              <div className="text-[11px] text-stone-400 mt-1">متابعة حلقات مشكاة الغيم فقط</div>
+              <div className="text-[11px] text-stone-400 mt-1">متابعة حلقات {scopedTrackShortLabel} فقط</div>
             </div>
 
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
@@ -966,7 +971,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                 </div>
               </div>
               <div className="text-2xl font-bold text-stone-900">{scopedStudentsInAssignedCirclesCount}</div>
-              <div className="text-[11px] text-stone-400 mt-1">في حلقات مشكاة الغيم فقط</div>
+              <div className="text-[11px] text-stone-400 mt-1">في حلقات {scopedTrackShortLabel} فقط</div>
             </div>
 
             <div className="bg-white p-4 sm:p-5 rounded-2xl border border-[#E8DFD8] shadow-2xs">
@@ -1037,13 +1042,13 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           </div>
           <h3 className="text-sm font-bold text-stone-800">
             {sectionFilter === 'supervisors'
-              ? 'لا توجد مشرفات مسندات لحلقات مشكاة الغيم حالياً'
+              ? `لا توجد مشرفات مسندات لحلقات ${scopedTrackShortLabel} حالياً`
               : sectionFilter === 'teachers'
-              ? 'لا توجد معلمات مسندات لحلقات مشكاة الغيم حالياً'
+              ? `لا توجد معلمات مسندات لحلقات ${scopedTrackShortLabel} حالياً`
               : 'لا توجد سجلات مطابقة في هذا القسم'}
           </h3>
           <p className="text-xs text-stone-500 max-w-md mx-auto">
-            يمكنكِ إضافة {sectionFilter === 'supervisors' ? 'مشرفة' : 'معلمة'} جديدة وإسناد حلقات مسار مشكاة الغيم إليها مباشرة.
+            يمكنكِ إضافة {sectionFilter === 'supervisors' ? 'مشرفة' : 'معلمة'} جديدة وإسناد حلقات {scopedTrackFullLabel} إليها مباشرة.
           </p>
         </div>
       ) : viewMode === 'table' ? (
@@ -1053,9 +1058,9 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
               <Table className="w-4 h-4 text-[#8E5364]" />
               <h3 className="font-bold text-stone-900 text-sm">
                 {sectionFilter === 'teachers'
-                  ? 'بيانات معلمات مشكاة الغيم'
+                  ? `بيانات معلمات ${scopedTrackShortLabel}`
                   : sectionFilter === 'supervisors'
-                  ? 'بيانات مشرفات مشكاة الغيم'
+                  ? `بيانات مشرفات ${scopedTrackShortLabel}`
                   : 'بيانات الكادر التعليمي والإداري'}
               </h3>
             </div>
@@ -1080,7 +1085,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                   <th className="py-3.5 px-4 font-bold">الجوال</th>
                   <th className="py-3.5 px-4 font-bold">الرمز السري للدخول (PIN)</th>
                   <th className="py-3.5 px-4 font-bold">
-                    {effectiveMishkatMode ? 'حلقات مشكاة الغيم' : 'الحلقات المسندة'}
+                    {isTrackScopedSplitMode ? `حلقات ${scopedTrackShortLabel}` : 'الحلقات المسندة'}
                   </th>
                   <th className="py-3.5 px-4 font-bold text-center">التوقيع</th>
                 </tr>
@@ -1181,7 +1186,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                       <td className="py-3.5 px-4">
                         {hasFullAccess(user) ? (
                           <span className="text-[11px] font-semibold text-stone-500">
-                            {effectiveMishkatMode ? 'جميع حلقات مشكاة الغيم' : 'جميع الحلقات والمسارات'}
+                            {isTrackScopedSplitMode ? `جميع حلقات ${scopedTrackShortLabel}` : 'جميع الحلقات والمسارات'}
                           </span>
                         ) : assignedCircles.length > 0 ? (
                           <div className="space-y-1">
@@ -1195,7 +1200,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                                 </span>
                               ))}
                             </div>
-                            {effectiveMishkatMode && (
+                            {isTrackScopedSplitMode && (
                               <div className="text-[10px] font-semibold text-[#8E5364]">
                                 {assignedCircles.length} حلقة • {userStudentsCount} طالبة
                               </div>
@@ -1367,9 +1372,9 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-stone-700 flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5 text-[#8E5364]" />
-                        <span>{effectiveMishkatMode ? 'حلقات مشكاة الغيم:' : 'الحلقات المسندة:'}</span>
+                        <span>{isTrackScopedSplitMode ? `حلقات ${scopedTrackShortLabel}:` : 'الحلقات المسندة:'}</span>
                       </span>
-                      {effectiveMishkatMode && !hasFullAccess(user) && assignedCircles.length > 0 && (
+                      {isTrackScopedSplitMode && !hasFullAccess(user) && assignedCircles.length > 0 && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FBF1F3] text-[#8E5364] border border-[#E8D5D8]">
                           {userStudentsCount} طالبة
                         </span>
@@ -1377,7 +1382,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                     </div>
                     {hasFullAccess(user) ? (
                       <div className="px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-semibold text-stone-600">
-                        {effectiveMishkatMode ? 'جميع حلقات مشكاة الغيم' : 'جميع الحلقات والمسارات'}
+                        {isTrackScopedSplitMode ? `جميع حلقات ${scopedTrackShortLabel}` : 'جميع الحلقات والمسارات'}
                       </div>
                     ) : assignedCircles.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
@@ -1636,8 +1641,8 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
               {staffForm.role !== 'leader' && staffForm.role !== 'owner' && staffForm.role !== 'developer' && (
                 <div className="p-4 rounded-2xl bg-[#FAF8F6] border border-[#EFE8E2] space-y-2.5">
                   <label className="block text-xs font-bold text-stone-800">
-                    {effectiveMishkatMode
-                      ? `حلقات مشكاة الغيم المسندة (${staffForm.circleIds.length} محددة):`
+                    {isTrackScopedSplitMode
+                      ? `حلقات ${scopedTrackShortLabel} المسندة (${staffForm.circleIds.length} محددة):`
                       : `الحلقات المسندة (${staffForm.circleIds.length} محددة):`}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-1">

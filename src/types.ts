@@ -642,6 +642,7 @@ export interface AttendanceRecord {
   isManuallyCleared?: boolean;
   weeklyStarOverride?: boolean;
   autoMarkedByChallenge?: boolean;
+  autoMarkedByDailyCard?: boolean;
   challengeId?: string;
   reason?: string;
   isArchived?: boolean;
@@ -1022,6 +1023,7 @@ export interface MishkatBatchExamSnapshot {
 
 export interface MishkatBatchRecord {
   id: string;
+  trackId?: string;
   name: string; // e.g. "دفعة (٢٢) - مشكاة الغيم ⭐️"
   themeIcon?: string;
   accentColor?: string;
@@ -1149,6 +1151,26 @@ export interface UpcomingCohortRecord {
   updatedAt: string;
 }
 
+export type SaqaaWeeklyAttendanceStatus = 'present' | 'absent_unexcused' | 'absent_excused';
+
+export interface SaqaaWeeklySessionRecord {
+  id: string;
+  trackId: string;
+  circleId: string;
+  studentId: string;
+  date: string;
+  hijriDateLabel?: string;
+  weekKey: string;
+  weekLabel?: string;
+  surahOrPortion: string;
+  pagesCount: number;
+  evaluationGrade: number;
+  attendanceStatus: SaqaaWeeklyAttendanceStatus;
+  notes?: string;
+  recordedBy?: string;
+  updatedAt: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -1189,6 +1211,9 @@ export interface InstitutionSettings {
   mishkatCycleConfig?: MishkatCycleConfig;
   mishkatBatches?: MishkatBatchRecord[];
   deletedMishkatBatchKeys?: string[];
+  saqaaBatches?: MishkatBatchRecord[];
+  deletedSaqaaBatchKeys?: string[];
+  saqaaWeeklySessions?: SaqaaWeeklySessionRecord[];
   jumadaBatch22MigratedAt?: string;
   upcomingCohorts?: UpcomingCohortRecord[];
   deletedUpcomingCohortIds?: string[];

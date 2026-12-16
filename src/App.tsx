@@ -24,12 +24,13 @@ import { TrackDetailPage } from './views/TrackDetailPage';
 import { SubscriptionsFinancialsView } from './views/SubscriptionsFinancialsView';
 import { BatchesView } from './views/BatchesView';
 import { UpcomingCohortsView } from './views/UpcomingCohortsView';
+import { SaqaaWeeklySessionsView } from './views/SaqaaWeeklySessionsView';
 import { StaffLoginGate } from './components/StaffLoginGate';
 import { Footer } from './components/Footer';
 import { CheckCircle2, AlertCircle, Info, Lock, X, BellRing, MessageSquare, Clock, Pin } from 'lucide-react';
 import { UpdateNotification } from './components/UpdateNotification';
 import { isLocalDemoMode } from './demoMode';
-import { hasFullAccess, isMishkatTrack } from './types';
+import { hasFullAccess, isMishkatTrack, isSaqaaTrack } from './types';
 import { syncInstitutionLogoAsPWAAppIcon } from './services/pwaIconSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -62,7 +63,7 @@ import { getTodayISO } from './utils/hijriDate';
 
 const VIEW_TYPES: ViewType[] = [
   'dashboard', 'tracks_circles', 'batches', 'upcoming-cohorts', 'track_detail', 'students', 'subscriptions',
-  'monthly_plans', 'attendance', 'recitation', 'atqini', 'challenges',
+  'monthly_plans', 'attendance', 'recitation', 'weekly-sessions', 'atqini', 'challenges',
   'exams', 'grading', 'portfolio', 'reports', 'staff', 'teachers', 'supervisors', 'staff-attendance', 'settings'
 ];
 
@@ -143,11 +144,17 @@ const AppContent: React.FC = () => {
         ? tracks.find(t => t.id === globalTrackId) || null
         : null;
     const activeIsMishkat = isMishkatTrack(activeTrack);
-    if (currentView === 'batches' && !activeIsMishkat) {
+    const activeIsSaqaa = isSaqaaTrack(activeTrack);
+    const supportsSplitBatchesAndStaff = activeIsMishkat || activeIsSaqaa;
+    if (currentView === 'batches' && !supportsSplitBatchesAndStaff) {
       setCurrentView('dashboard');
-    } else if ((currentView === 'teachers' || currentView === 'supervisors') && !activeIsMishkat) {
+    } else if (currentView === 'weekly-sessions' && !activeIsSaqaa) {
+      setCurrentView('dashboard');
+    } else if (currentView === 'atqini' && activeIsSaqaa) {
+      setCurrentView('dashboard');
+    } else if ((currentView === 'teachers' || currentView === 'supervisors') && !supportsSplitBatchesAndStaff) {
       setCurrentView('staff');
-    } else if (currentView === 'staff' && activeIsMishkat) {
+    } else if (currentView === 'staff' && supportsSplitBatchesAndStaff) {
       setCurrentView('teachers');
     }
   }, [currentView, globalTrackId, tracks]);
@@ -821,6 +828,12 @@ const AppContent: React.FC = () => {
               onSelectStudent={handleSelectStudentForPortfolio}
             />
           </div>
+
+          {currentView === 'weekly-sessions' && (
+            <SaqaaWeeklySessionsView
+              onSelectStudent={handleSelectStudentForPortfolio}
+            />
+          )}
 
           {currentView === 'atqini' && (
             <AtqiniView />

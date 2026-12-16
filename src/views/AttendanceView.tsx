@@ -915,6 +915,11 @@ export const AttendanceView: React.FC = () => {
       if (existing.autoMarkedByChallenge) {
         syncSource = 'تلقائي - عدم إنجاز التحدي';
       }
+    } else if (
+      existing?.status === 'present' &&
+      (existing.autoMarkedByDailyCard || (existing.reason || '').includes('تحضير تلقائي عبر البطاقة اليومية'))
+    ) {
+      syncSource = 'تحضير تلقائي عبر البطاقة اليومية';
     } else if (isSelectedDateThursday && hasChallengeActivity) {
       syncSource = 'تلقائي - تحديات الخميس';
     } else if (hasDailyRecitation) {
@@ -962,6 +967,8 @@ export const AttendanceView: React.FC = () => {
       showToast?.('سجل الحضور لهذا اليوم مؤرشف ومقفل — استعد الحلقة أولاً للتعديل', 'error');
       return;
     }
+    const existingReason = rec.reason || '';
+    const cleanManualReason = existingReason.includes('تحضير تلقائي عبر البطاقة اليومية') ? undefined : existingReason;
     await saveAttendance({
       ...rec,
       studentId,
@@ -972,7 +979,8 @@ export const AttendanceView: React.FC = () => {
       achievementCardSent: status === 'present' ? !!rec.achievementCardSent : false,
       isManuallyCleared: false,
       autoMarkedByChallenge: false,
-      reason: status === 'absent_excused' ? (reasonInputs[studentId] || rec.reason || '') : undefined
+      autoMarkedByDailyCard: false,
+      reason: status === 'absent_excused' ? (reasonInputs[studentId] || cleanManualReason || '') : undefined
     });
   };
 
@@ -983,14 +991,60 @@ export const AttendanceView: React.FC = () => {
       return;
     }
     const nextCard = !rec.achievementCardSent;
+    const isManualAbsenceOrExcuse = Boolean(
+      (rec.status === 'absent_unexcused' || rec.status === 'absent_excused') && !rec.isManuallyCleared
+    );
+    const wasAutoSynced = Boolean(
+      rec.autoMarkedByDailyCard || (rec.reason || '').includes('تحضير تلقائي عبر البطاقة اليومية')
+    );
+
+    if (nextCard && isManualAbsenceOrExcuse) {
+      await saveAttendance({
+        ...rec,
+        studentId,
+        circleId: activeCircle?.id || rec.circleId || '',
+        date: selectedDate,
+        status: rec.status,
+        achievementCardSent: true,
+        earlyPrepCardSent: false,
+        autoMarkedByDailyCard: false,
+        reason: rec.reason,
+        isManuallyCleared: false
+      });
+      showToast?.('تم اعتماد بطاقة الإنجاز مع الإبقاء على حالة الغياب/الاعتذار المرصودة يدوياً');
+      return;
+    }
+
+    if (!nextCard && wasAutoSynced) {
+      await saveAttendance({
+        ...rec,
+        studentId,
+        circleId: activeCircle?.id || rec.circleId || '',
+        date: selectedDate,
+        status: 'unrecorded',
+        achievementCardSent: false,
+        earlyPrepCardSent: false,
+        autoMarkedByDailyCard: false,
+        reason: undefined,
+        isManuallyCleared: false
+      });
+      showToast?.('تم إلغاء بطاقة الإنجاز والتراجع عن التحضير التلقائي لهذا اليوم');
+      return;
+    }
+
+    const shouldAutoMarkPresent =
+      nextCard && (!rec.status || rec.status === 'unrecorded' || Boolean(rec.isManuallyCleared) || wasAutoSynced);
+
     await saveAttendance({
       ...rec,
       studentId,
       circleId: activeCircle?.id || rec.circleId || '',
       date: selectedDate,
-      status: nextCard ? 'present' : (rec.status && rec.status !== 'unrecorded' ? rec.status : 'present'),
+      status: nextCard ? 'present' : (rec.status && rec.status !== 'unrecorded' ? rec.status : 'unrecorded'),
       achievementCardSent: nextCard,
       earlyPrepCardSent: nextCard ? !!rec.earlyPrepCardSent : false,
+      autoMarkedByDailyCard: shouldAutoMarkPresent,
+      reason: shouldAutoMarkPresent ? 'تحضير تلقائي عبر البطاقة اليومية' : rec.reason,
       isManuallyCleared: false
     });
     showToast?.(
