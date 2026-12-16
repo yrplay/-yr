@@ -6,6 +6,7 @@ import {
   TrackGradingConfig, InstitutionSettings, AuditLog, StudentSubscription,
   CertificateDefaultsConfig, MishkatBatchRecord, MishkatCycleConfig,
   MishkatBatchStudentSnapshot, MishkatBatchCircleSummary, PaymentStatus,
+  UpcomingCohortRecord, UpcomingCohortStudent,
   TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isMishkatTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
 } from '../types';
 import initialData from '../data/initialData';
@@ -251,6 +252,11 @@ interface AppContextType {
       nextCycleConfig?: MishkatCycleConfig;
     }
   ) => Promise<void>;
+  launchUpcomingCohort: (cohortId: string) => Promise<{
+    activatedCount: number;
+    newCount: number;
+    continuingCount: number;
+  }>;
   downloadBackup: () => void;
   restoreBackup: (backupData: any) => Promise<boolean>;
   resetSampleData: () => Promise<void>;
@@ -311,6 +317,8 @@ const CERTIFICATE_DEFAULTS_LOCAL_KEY = 'ghaith_certificate_defaults_v1';
 const MISHKAT_CYCLE_LOCAL_KEY = 'ghaith_mishkat_cycle_v1';
 const MISHKAT_BATCHES_LOCAL_KEY = 'ghaith_mishkat_batches_v1';
 const MISHKAT_DELETED_BATCHES_LOCAL_KEY = 'ghaith_mishkat_deleted_batches_v1';
+const UPCOMING_COHORTS_LOCAL_KEY = 'ghaith_upcoming_cohorts_v1';
+const UPCOMING_DELETED_COHORTS_LOCAL_KEY = 'ghaith_deleted_upcoming_cohorts_v1';
 
 const readLocalCertificateDefaults = (): CertificateDefaultsConfig | undefined => {
   if (typeof window === 'undefined') return undefined;
@@ -446,6 +454,86 @@ const mergeMishkatBatches = (
     sawAny = true;
     for (const item of list) {
       if (!item || !item.id || deletedKeys.has(item.id)) continue;
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, item);
+      } else {
+        const itemTime = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        const exTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+        if (itemTime >= exTime) {
+          byId.set(item.id, { ...existing, ...item });
+        }
+      }
+    }
+  }
+  if (!sawAny) return undefined;
+  return Array.from(byId.values()).sort(
+    (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+  );
+};
+
+const readLocalUpcomingCohorts = (): UpcomingCohortRecord[] | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(UPCOMING_COHORTS_LOCAL_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writeLocalUpcomingCohorts = (cohorts?: UpcomingCohortRecord[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(cohorts)) return;
+  try {
+    localStorage.setItem(UPCOMING_COHORTS_LOCAL_KEY, JSON.stringify(cohorts));
+  } catch {}
+};
+
+const readLocalDeletedUpcomingCohortIds = (): string[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(UPCOMING_DELETED_COHORTS_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeLocalDeletedUpcomingCohortIds = (ids?: string[] | null) => {
+  if (typeof window === 'undefined' || !Array.isArray(ids)) return;
+  try {
+    localStorage.setItem(UPCOMING_DELETED_COHORTS_LOCAL_KEY, JSON.stringify(Array.from(new Set(ids))));
+  } catch {}
+};
+
+const mergeDeletedUpcomingCohortIds = (
+  ...lists: Array<string[] | undefined | null>
+): string[] => {
+  const set = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const id of list) {
+      if (typeof id === 'string' && id.trim()) set.add(id.trim());
+    }
+  }
+  return Array.from(set);
+};
+
+const mergeUpcomingCohorts = (
+  deletedIds: Set<string>,
+  ...lists: Array<UpcomingCohortRecord[] | undefined | null>
+): UpcomingCohortRecord[] | undefined => {
+  const byId = new Map<string, UpcomingCohortRecord>();
+  let sawAny = false;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    sawAny = true;
+    for (const item of list) {
+      if (!item || !item.id || deletedIds.has(item.id)) continue;
       const existing = byId.get(item.id);
       if (!existing) {
         byId.set(item.id, item);
@@ -1474,6 +1562,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       initialCached?.settings?.mishkatBatches,
       readLocalMishkatBatches()
     );
+    const mergedInitialDeletedUpcomingIds = mergeDeletedUpcomingCohortIds(
+      initialCached?.settings?.deletedUpcomingCohortIds,
+      readLocalDeletedUpcomingCohortIds()
+    );
+    const mergedInitialUpcomingCohorts = mergeUpcomingCohorts(
+      new Set(mergedInitialDeletedUpcomingIds),
+      initialCached?.settings?.upcomingCohorts,
+      readLocalUpcomingCohorts()
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
@@ -1488,6 +1585,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (mergedInitialMishkatBatches) {
       hydrated.mishkatBatches = mergedInitialMishkatBatches;
+    }
+    if (mergedInitialDeletedUpcomingIds.length > 0) {
+      hydrated.deletedUpcomingCohortIds = mergedInitialDeletedUpcomingIds;
+    }
+    if (mergedInitialUpcomingCohorts) {
+      hydrated.upcomingCohorts = mergedInitialUpcomingCohorts;
     }
     const localLogo = readLocalInstitutionLogo();
     if (localLogo) {
@@ -2104,6 +2207,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalMishkatBatches(mergedMishkatBatchesPending);
       }
 
+      const mergedDeletedUpcomingIdsPending = mergeDeletedUpcomingCohortIds(
+        readLocalDeletedUpcomingCohortIds(),
+        incomingSettings.deletedUpcomingCohortIds,
+        localSettings.deletedUpcomingCohortIds
+      );
+      if (mergedDeletedUpcomingIdsPending.length > 0) {
+        writeLocalDeletedUpcomingCohortIds(mergedDeletedUpcomingIdsPending);
+      }
+
+      const mergedUpcomingCohortsPending = mergeUpcomingCohorts(
+        new Set(mergedDeletedUpcomingIdsPending),
+        readLocalUpcomingCohorts(),
+        incomingSettings.upcomingCohorts,
+        localSettings.upcomingCohorts
+      );
+      if (mergedUpcomingCohortsPending) {
+        writeLocalUpcomingCohorts(mergedUpcomingCohortsPending);
+      }
+
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
           ...localSettings,
@@ -2114,6 +2236,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...(mergedMishkatCyclePending ? { mishkatCycleConfig: mergedMishkatCyclePending } : {}),
           ...(mergedDeletedBatchKeysPending.length > 0 ? { deletedMishkatBatchKeys: mergedDeletedBatchKeysPending } : {}),
           ...(mergedMishkatBatchesPending ? { mishkatBatches: mergedMishkatBatchesPending } : {}),
+          ...(mergedDeletedUpcomingIdsPending.length > 0 ? { deletedUpcomingCohortIds: mergedDeletedUpcomingIdsPending } : {}),
+          ...(mergedUpcomingCohortsPending ? { upcomingCohorts: mergedUpcomingCohortsPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -2583,6 +2707,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         writeLocalMishkatBatches(mergedMishkatBatches);
       }
 
+      const mergedDeletedUpcomingIds = mergeDeletedUpcomingCohortIds(
+        readLocalDeletedUpcomingCohortIds(),
+        localSettings.deletedUpcomingCohortIds,
+        incomingSettings.deletedUpcomingCohortIds
+      );
+      if (mergedDeletedUpcomingIds.length > 0) {
+        writeLocalDeletedUpcomingCohortIds(mergedDeletedUpcomingIds);
+      }
+
+      const mergedUpcomingCohorts = mergeUpcomingCohorts(
+        new Set(mergedDeletedUpcomingIds),
+        readLocalUpcomingCohorts(),
+        localSettings.upcomingCohorts,
+        incomingSettings.upcomingCohorts
+      );
+      if (mergedUpcomingCohorts) {
+        writeLocalUpcomingCohorts(mergedUpcomingCohorts);
+      }
+
       const localLogoCache = readLocalInstitutionLogo();
       const localLogoTime = Math.max(
         Date.parse(String(localSettings.logoUpdatedAt || '')) || 0,
@@ -2625,6 +2768,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(mergedMishkatCycle ? { mishkatCycleConfig: mergedMishkatCycle } : {}),
         ...(mergedDeletedBatchKeys.length > 0 ? { deletedMishkatBatchKeys: mergedDeletedBatchKeys } : {}),
         ...(mergedMishkatBatches ? { mishkatBatches: mergedMishkatBatches } : {}),
+        ...(mergedDeletedUpcomingIds.length > 0 ? { deletedUpcomingCohortIds: mergedDeletedUpcomingIds } : {}),
+        ...(mergedUpcomingCohorts ? { upcomingCohorts: mergedUpcomingCohorts } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -7016,6 +7161,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (Array.isArray(newSettings.mishkatBatches)) {
       writeLocalMishkatBatches(newSettings.mishkatBatches);
     }
+    if (Array.isArray(newSettings.deletedUpcomingCohortIds)) {
+      writeLocalDeletedUpcomingCohortIds(newSettings.deletedUpcomingCohortIds);
+      next.deletedUpcomingCohortIds = Array.from(new Set(newSettings.deletedUpcomingCohortIds));
+    }
+    if (Array.isArray(newSettings.upcomingCohorts)) {
+      writeLocalUpcomingCohorts(newSettings.upcomingCohorts);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -7035,6 +7187,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = 'تحديث دورة الاشتراك والتسعير التلقائي لمسار مشكاة الغيم';
       } else if (newSettings.mishkatBatches) {
         summary = 'تحديث سجل دفعات مسار مشكاة الغيم';
+      } else if (newSettings.upcomingCohorts) {
+        summary = 'تحديث سجلات الدورات القادمة وتجهيز المسجلات';
       }
       const nextLogs = appendAuditEntry('update', 'settings', summary, 'settings-main');
       const res = await persistState({
@@ -7204,6 +7358,345 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     showToast(`تم حفظ واعتماد «${batch.name}» في سجل الدفعات بنجاح ✅`);
+  };
+
+  const launchUpcomingCohort = async (cohortId: string) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    hasPendingLocalChangesRef.current = true;
+    const nowIso = new Date().toISOString();
+    const todayIso = getTodayISO();
+    const currentHijri = getHijriParts();
+    const defaultJoinHijri = `${currentHijri.year}-${String(currentHijri.month).padStart(2, '0')}-${String(currentHijri.day).padStart(2, '0')}`;
+
+    const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
+    const existingCohorts = Array.isArray(baseSettings.upcomingCohorts) ? baseSettings.upcomingCohorts : [];
+    const targetCohort = existingCohorts.find(c => c.id === cohortId);
+    if (!targetCohort) {
+      throw new Error('الدورة القادمة غير موجودة');
+    }
+    if (targetCohort.status === 'activated') {
+      return { activatedCount: 0, newCount: 0, continuingCount: 0 };
+    }
+
+    const currentTracks: Track[] = masterStateRef.current.tracks?.length ? masterStateRef.current.tracks : tracks;
+    const currentCircles: Circle[] = masterStateRef.current.circles?.length ? masterStateRef.current.circles : circles;
+    const currentStudents: Student[] = masterStateRef.current.students?.length ? masterStateRef.current.students : students;
+    const currentSubs: StudentSubscription[] = masterStateRef.current.studentSubscriptions?.length
+      ? masterStateRef.current.studentSubscriptions
+      : studentSubscriptions;
+
+    const targetTrack = currentTracks.find(t => t.id === targetCohort.trackId);
+    const isMishkat = isMishkatTrack(targetTrack);
+    const trackActiveCircles = currentCircles.filter(
+      c => c.trackId === targetCohort.trackId && !c.isArchived && (c as any).status !== 'archived'
+    );
+    const fallbackCircleId = trackActiveCircles[0]?.id || currentCircles.find(c => c.trackId === targetCohort.trackId)?.id || '';
+
+    const cycleRangeLabel = formatHijriDateRangeLabel(targetCohort.startDateHijri, targetCohort.endDateHijri);
+    const cycleLabel = cycleRangeLabel || targetCohort.name;
+    const subscriptionCycleMonth = cycleRangeLabel
+      ? `${targetCohort.name} (${cycleRangeLabel})`
+      : targetCohort.name;
+    const newBatchId = isMishkat ? `batch-${Date.now()}` : undefined;
+
+    const launchablePreStudents = (targetCohort.students || []).filter(
+      st => st && st.paymentStatus !== 'cancelled_before_start'
+    );
+
+    const nextStudentsMap = new Map<string, Student>();
+    for (const s of currentStudents) {
+      if (s && s.id) nextStudentsMap.set(s.id, s);
+    }
+
+    const usedCodes = new Set(currentStudents.map(s => String(s.code || '').trim()).filter(Boolean));
+    const genUniqueCode = () => {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = `GH-${Math.floor(100 + Math.random() * 900)}`;
+        if (!usedCodes.has(candidate)) {
+          usedCodes.add(candidate);
+          return candidate;
+        }
+      }
+      const fallback = `GH-${String(Date.now()).slice(-4)}`;
+      usedCodes.add(fallback);
+      return fallback;
+    };
+
+    const nextSubsMap = new Map<string, StudentSubscription>();
+    for (const sub of currentSubs) {
+      if (sub && sub.id) nextSubsMap.set(sub.id, sub);
+    }
+
+    const activatedStudentIds: string[] = [];
+    const batchCircleIdsSet = new Set<string>();
+    const manualStudentOrigins: Record<string, 'continuing' | 'new'> = {};
+    const batchCircleCounts = new Map<string, { circleName: string; teacherName?: string; count: number }>();
+
+    let newCount = 0;
+    let continuingCount = 0;
+    let totalExpected = 0;
+    let totalCollected = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    let exemptCount = 0;
+
+    launchablePreStudents.forEach((pre: UpcomingCohortStudent, idx: number) => {
+      const targetCircleId = pre.targetCircleId || fallbackCircleId;
+      const targetCircle = currentCircles.find(c => c.id === targetCircleId);
+      const resolvedTrackId = targetCircle?.trackId || targetCohort.trackId;
+      if (targetCircleId) {
+        batchCircleIdsSet.add(targetCircleId);
+        const existingCC = batchCircleCounts.get(targetCircleId);
+        batchCircleCounts.set(targetCircleId, {
+          circleName: targetCircle?.name || existingCC?.circleName || 'حلقة غير محددة',
+          teacherName: targetCircle?.teacherName || existingCC?.teacherName,
+          count: (existingCC?.count || 0) + 1
+        });
+      }
+
+      const trimmedName = (pre.name || '').trim();
+      const trimmedPhone = (pre.phone || '').trim();
+      const trimmedPartner = (pre.partnerName || '').trim();
+      const trimmedNotes = (pre.notes || '').trim();
+
+      let resolvedStudentId = '';
+
+      if (pre.enrollmentType === 'continuing') {
+        continuingCount++;
+        const sourceStudent =
+          (pre.sourceStudentId ? nextStudentsMap.get(pre.sourceStudentId) : undefined) ||
+          Array.from(nextStudentsMap.values()).find(
+            s =>
+              s.trackId === resolvedTrackId &&
+              s.name.trim().replace(/\s+/g, ' ') === trimmedName.replace(/\s+/g, ' ')
+          );
+
+        if (sourceStudent) {
+          resolvedStudentId = sourceStudent.id;
+          const updated: Student = {
+            ...sourceStudent,
+            name: trimmedName || sourceStudent.name,
+            phone: trimmedPhone || sourceStudent.phone || '',
+            circleId: targetCircleId || sourceStudent.circleId,
+            trackId: resolvedTrackId || sourceStudent.trackId,
+            status: 'active',
+            archived: false,
+            ...(trimmedPartner ? { externalPartnerName: trimmedPartner } : {}),
+            ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+            ...(newBatchId ? { batchId: newBatchId } : {}),
+            restoredAt: nowIso,
+            updatedAt: nowIso
+          };
+          delete updated.archivedAt;
+          delete updated.archivedReason;
+          nextStudentsMap.set(resolvedStudentId, updated);
+        }
+      } else {
+        newCount++;
+      }
+
+      if (!resolvedStudentId) {
+        resolvedStudentId = `s-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+        const created: Student = {
+          id: resolvedStudentId,
+          code: genUniqueCode(),
+          name: trimmedName || 'طالبة مسجلة',
+          phone: trimmedPhone,
+          joinDate: defaultJoinHijri,
+          status: 'active',
+          archived: false,
+          trackId: resolvedTrackId,
+          circleId: targetCircleId,
+          ...(trimmedPartner ? { externalPartnerName: trimmedPartner } : {}),
+          notes: trimmedNotes,
+          ...(newBatchId ? { batchId: newBatchId } : {}),
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        nextStudentsMap.set(resolvedStudentId, created);
+      }
+
+      activatedStudentIds.push(resolvedStudentId);
+      manualStudentOrigins[resolvedStudentId] = pre.enrollmentType === 'continuing' ? 'continuing' : 'new';
+
+      const regPrice = Math.max(0, Number(targetCohort.registrationPrice) || 0);
+      let subStatus: PaymentStatus = 'pending';
+      let requiredAmount = regPrice;
+      let paidAmount = 0;
+
+      if (pre.paymentStatus === 'paid') {
+        subStatus = 'paid';
+        paidAmount = regPrice;
+        totalExpected += regPrice;
+        totalCollected += regPrice;
+        paidCount++;
+      } else if (pre.paymentStatus === 'exempt') {
+        subStatus = 'exempt';
+        requiredAmount = 0;
+        paidAmount = 0;
+        exemptCount++;
+      } else {
+        subStatus = 'pending';
+        totalExpected += regPrice;
+        pendingCount++;
+      }
+
+      const subId = `sub_${resolvedStudentId}_${targetCohort.id}`;
+      const newSub: StudentSubscription = {
+        id: subId,
+        studentId: resolvedStudentId,
+        trackId: resolvedTrackId,
+        cycleMonth: subscriptionCycleMonth,
+        requiredAmount,
+        paidAmount,
+        status: subStatus,
+        paymentMethod: subStatus === 'exempt' ? 'exempt' : 'bank_transfer',
+        paymentDate: todayIso,
+        receiptNumber: '',
+        signatureUrl: '',
+        ...(newBatchId ? { batchId: newBatchId } : {}),
+        notes: `تسجيل ${targetCohort.name}`,
+        updatedAt: nowIso
+      };
+      nextSubsMap.set(subId, newSub);
+    });
+
+    const nextStudents = Array.from(nextStudentsMap.values());
+    const nextSubs = Array.from(nextSubsMap.values());
+
+    const nextCohorts = existingCohorts.map(c =>
+      c.id === cohortId
+        ? {
+            ...c,
+            status: 'activated' as const,
+            activatedAt: nowIso,
+            ...(newBatchId ? { activatedBatchId: newBatchId } : {}),
+            updatedAt: nowIso
+          }
+        : c
+    );
+    writeLocalUpcomingCohorts(nextCohorts);
+
+    let nextBatches = Array.isArray(baseSettings.mishkatBatches) ? [...baseSettings.mishkatBatches] : [];
+    let nextCycleCfg = baseSettings.mishkatCycleConfig;
+
+    if (isMishkat && newBatchId) {
+      const circlesSummary: MishkatBatchCircleSummary[] = Array.from(batchCircleCounts.entries()).map(
+        ([circleId, info]) => ({
+          circleId,
+          circleName: info.circleName,
+          teacherName: info.teacherName,
+          studentCount: info.count,
+          withdrawnCount: 0,
+          avgScorePercent: 0,
+          avgAttendanceRate: 0
+        })
+      );
+
+      const newActiveBatch: MishkatBatchRecord = {
+        id: newBatchId,
+        name: targetCohort.name,
+        themeIcon: targetCohort.themeIcon || '🌙',
+        accentColor: targetCohort.accentColor || '#8E5364',
+        cycleLabel,
+        startDateHijri: targetCohort.startDateHijri,
+        endDateHijri: targetCohort.endDateHijri,
+        status: 'active',
+        initialStudentCount: launchablePreStudents.length,
+        activeStudentCount: launchablePreStudents.length,
+        continuingStudentCount: continuingCount,
+        newStudentCount: newCount,
+        withdrawnCount: 0,
+        manualStudentOrigins,
+        hasExplicitCircleSelection: true,
+        customDefaultFee: Math.max(0, Number(targetCohort.registrationPrice) || 0),
+        circleIds: Array.from(batchCircleIdsSet),
+        studentIds: activatedStudentIds,
+        planIds: [],
+        circlesSummary,
+        financialSummary: {
+          totalExpected,
+          totalCollected,
+          totalRemaining: Math.max(0, totalExpected - totalCollected),
+          paidCount,
+          partialCount: 0,
+          pendingCount,
+          exemptCount
+        },
+        statsSummary: {
+          successRatePercent: 0,
+          attendanceRatePercent: 0,
+          planCompletionPercent: 0
+        },
+        notes: targetCohort.notes || '',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      nextBatches = [newActiveBatch, ...nextBatches.filter(b => b.id !== newBatchId)];
+      writeLocalMishkatBatches(nextBatches);
+
+      const baseCfg = {
+        ...DEFAULT_MISHKAT_CYCLE_CONFIG,
+        ...(baseSettings.mishkatCycleConfig || {})
+      };
+      nextCycleCfg = {
+        ...baseCfg,
+        cycleLabel,
+        activeBatchId: newBatchId,
+        activeBatchName: targetCohort.name,
+        generalPrice: Math.max(0, Number(targetCohort.registrationPrice) || baseCfg.generalPrice),
+        updatedAt: nowIso
+      };
+      writeLocalMishkatCycleConfig(nextCycleCfg);
+    }
+
+    const nextSettings: InstitutionSettings = {
+      ...baseSettings,
+      upcomingCohorts: nextCohorts,
+      ...(isMishkat && newBatchId
+        ? {
+            mishkatBatches: nextBatches,
+            mishkatCycleConfig: nextCycleCfg
+          }
+        : {})
+    };
+
+    masterStateRef.current.students = nextStudents;
+    masterStateRef.current.studentSubscriptions = nextSubs;
+    masterStateRef.current.settings = nextSettings;
+    setStudents(nextStudents);
+    setStudentSubscriptions(nextSubs);
+    setSettings(nextSettings);
+
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STUDENTS_LOCAL_KEY, JSON.stringify(nextStudents));
+        localStorage.setItem(SUBSCRIPTIONS_LOCAL_KEY, JSON.stringify(nextSubs));
+      }
+    } catch {}
+
+    const nextLogs = appendAuditEntry(
+      'create',
+      'upcoming_cohort',
+      `تفعيل وانطلاق الدورة: ${targetCohort.name} — إجمالي الطالبات: ${launchablePreStudents.length} (مستجدات: ${newCount}، مستمرات: ${continuingCount})`,
+      targetCohort.id
+    );
+
+    await persistState({
+      students: nextStudents,
+      studentSubscriptions: nextSubs,
+      settings: nextSettings,
+      auditLogs: nextLogs,
+      _immediateSync: true
+    });
+
+    showToast(`تم تفعيل وانطلاق «${targetCohort.name}» بنجاح! (${launchablePreStudents.length} طالبة) 🎉`);
+    return {
+      activatedCount: launchablePreStudents.length,
+      newCount,
+      continuingCount
+    };
   };
 
   const downloadBackup = async () => {
@@ -8548,6 +9041,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateGradingConfig,
         updateSettings,
         closeCurrentMishkatCycleAsBatch,
+        launchUpcomingCohort,
         downloadBackup,
         restoreBackup,
         resetSampleData,

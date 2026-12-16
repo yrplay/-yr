@@ -770,6 +770,46 @@ const buildMergedCorePayload = (remoteRaw: any, statePayload: any): Record<strin
       ? remoteSettings.logoUpdatedAt
       : incomingSettings.logoUpdatedAt || remoteSettings.logoUpdatedAt;
 
+  const mergedDeletedUpcomingCohortIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(remoteSettings.deletedUpcomingCohortIds)
+          ? remoteSettings.deletedUpcomingCohortIds
+          : []),
+        ...(Array.isArray(incomingSettings.deletedUpcomingCohortIds)
+          ? incomingSettings.deletedUpcomingCohortIds
+          : [])
+      ]
+        .filter((x: any) => typeof x === 'string' && x.trim())
+        .map((x: string) => x.trim())
+    )
+  );
+  const deletedUpcomingCohortSet = new Set(mergedDeletedUpcomingCohortIds);
+  const upcomingCohortsMap = new Map<string, any>();
+  let sawUpcomingCohorts = false;
+  for (const list of [remoteSettings.upcomingCohorts, incomingSettings.upcomingCohorts]) {
+    if (!Array.isArray(list)) continue;
+    sawUpcomingCohorts = true;
+    for (const item of list) {
+      if (!item || !item.id || deletedUpcomingCohortSet.has(item.id)) continue;
+      const existing = upcomingCohortsMap.get(item.id);
+      if (!existing) {
+        upcomingCohortsMap.set(item.id, item);
+      } else {
+        const itemTime = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+        const exTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+        if (itemTime >= exTime) {
+          upcomingCohortsMap.set(item.id, { ...existing, ...item });
+        }
+      }
+    }
+  }
+  const mergedUpcomingCohorts = sawUpcomingCohorts
+    ? Array.from(upcomingCohortsMap.values()).sort(
+        (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+      )
+    : undefined;
+
   const finalPayload: Record<string, any> = {
     ...remoteData,
     ...incomingState,
@@ -779,6 +819,10 @@ const buildMergedCorePayload = (remoteRaw: any, statePayload: any): Record<strin
       ...incomingSettings,
       ...(resolvedLogoUrl !== undefined ? { logoUrl: resolvedLogoUrl } : {}),
       ...(resolvedLogoUpdatedAt ? { logoUpdatedAt: resolvedLogoUpdatedAt } : {}),
+      ...(mergedDeletedUpcomingCohortIds.length > 0
+        ? { deletedUpcomingCohortIds: mergedDeletedUpcomingCohortIds }
+        : {}),
+      ...(mergedUpcomingCohorts ? { upcomingCohorts: mergedUpcomingCohorts } : {}),
       welcomeMessages: mergedWelcomeMessages,
       staffWelcomeConfigs: mergedStaffWelcomeConfigs,
       dashboardHeroConfigs: mergedDashboardHeroConfigs,

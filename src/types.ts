@@ -993,6 +993,46 @@ export interface MishkatBatchRecord {
   updatedAt: string;
 }
 
+export type UpcomingCohortEnrollmentType = 'new' | 'continuing';
+
+export type UpcomingCohortPaymentStatus =
+  | 'paid'
+  | 'pending'
+  | 'exempt'
+  | 'cancelled_before_start';
+
+export interface UpcomingCohortStudent {
+  id: string;
+  enrollmentType: UpcomingCohortEnrollmentType;
+  sourceStudentId?: string;
+  name: string;
+  phone?: string;
+  partnerName?: string;
+  targetCircleId: string;
+  paymentStatus: UpcomingCohortPaymentStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpcomingCohortRecord {
+  id: string;
+  trackId: string;
+  name: string;
+  themeIcon?: string;
+  accentColor?: string;
+  startDateHijri: string;
+  endDateHijri: string;
+  registrationPrice: number;
+  notes?: string;
+  status: 'upcoming' | 'activated';
+  students: UpcomingCohortStudent[];
+  activatedAt?: string;
+  activatedBatchId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -1033,6 +1073,8 @@ export interface InstitutionSettings {
   mishkatCycleConfig?: MishkatCycleConfig;
   mishkatBatches?: MishkatBatchRecord[];
   deletedMishkatBatchKeys?: string[];
+  upcomingCohorts?: UpcomingCohortRecord[];
+  deletedUpcomingCohortIds?: string[];
   defaultMasteryGuide?: MasteryGuideConfig;
   defaultSubscriptionFee?: number;
   currency?: string;

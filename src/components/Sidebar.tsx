@@ -1,7 +1,7 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  LayoutDashboard, Layers, Users, Calendar, CheckSquare,
+  LayoutDashboard, Layers, Users, Calendar, CalendarPlus, CheckSquare,
   BookOpenCheck, Sparkles, Trophy, FileText, Sliders,
   UserCheck, BarChart3, UserCog, Settings, X, History,
   CreditCard, ClipboardList, Award, ShieldCheck, LogOut
@@ -22,6 +22,7 @@ export type ViewType =
   | 'dashboard'
   | 'tracks_circles'
   | 'batches'
+  | 'upcoming-cohorts'
   | 'track_detail'
   | 'students'
   | 'subscriptions'
@@ -83,6 +84,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     settings
   }).length;
   const mishkatBatchesCount = Array.isArray(settings?.mishkatBatches) ? settings.mishkatBatches.length : 0;
+  const resolvedUpcomingTrackId =
+    activeTrackId ||
+    tracks.find(t => isMishkatTrack(t) && !t.isArchived)?.id ||
+    tracks.find(t => !t.isArchived)?.id ||
+    '';
+  const deletedUpcomingIds = new Set(settings?.deletedUpcomingCohortIds || []);
+  const upcomingCohortsCount = Array.isArray(settings?.upcomingCohorts)
+    ? settings.upcomingCohorts.filter(
+        c =>
+          c &&
+          !deletedUpcomingIds.has(c.id) &&
+          c.status === 'upcoming' &&
+          (!resolvedUpcomingTrackId || c.trackId === resolvedUpcomingTrackId)
+      ).length
+    : 0;
 
   const computedUnreadCount =
     currentView === 'staff-attendance'
@@ -100,6 +116,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'الدفعات',
           icon: Award,
           badge: mishkatBatchesCount > 0 ? mishkatBatchesCount : undefined
+        },
+        {
+          id: 'upcoming-cohorts',
+          label: 'الدورات القادمة',
+          icon: CalendarPlus,
+          badge: upcomingCohortsCount > 0 ? upcomingCohortsCount : undefined
         },
         { id: 'subscriptions', label: 'الاشتراكات', icon: CreditCard, adminOnly: true },
         { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
@@ -129,6 +151,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'المسارات والحلقات',
           icon: Layers,
           badge: tracksCirclesBadge
+        },
+        {
+          id: 'upcoming-cohorts',
+          label: 'الدورات القادمة',
+          icon: CalendarPlus,
+          badge: upcomingCohortsCount > 0 ? upcomingCohortsCount : undefined
         },
         {
           id: 'subscriptions',

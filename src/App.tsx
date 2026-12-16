@@ -23,6 +23,7 @@ import { SettingsView } from './views/SettingsView';
 import { TrackDetailPage } from './views/TrackDetailPage';
 import { SubscriptionsFinancialsView } from './views/SubscriptionsFinancialsView';
 import { BatchesView } from './views/BatchesView';
+import { UpcomingCohortsView } from './views/UpcomingCohortsView';
 import { StaffLoginGate } from './components/StaffLoginGate';
 import { Footer } from './components/Footer';
 import { CheckCircle2, AlertCircle, Info, Lock, X, BellRing, MessageSquare, Clock, Pin } from 'lucide-react';
@@ -60,7 +61,7 @@ import {
 import { getTodayISO } from './utils/hijriDate';
 
 const VIEW_TYPES: ViewType[] = [
-  'dashboard', 'tracks_circles', 'batches', 'track_detail', 'students', 'subscriptions',
+  'dashboard', 'tracks_circles', 'batches', 'upcoming-cohorts', 'track_detail', 'students', 'subscriptions',
   'monthly_plans', 'attendance', 'recitation', 'atqini', 'challenges',
   'exams', 'grading', 'portfolio', 'reports', 'staff', 'teachers', 'supervisors', 'staff-attendance', 'settings'
 ];
@@ -782,6 +783,8 @@ const AppContent: React.FC = () => {
               onNavigateToSection={(s) => setCurrentView(s as ViewType)}
             />
           )}
+
+          {currentView === 'upcoming-cohorts' && <UpcomingCohortsView />}
 
           {currentView === 'track_detail' && (
             <TrackDetailPage
