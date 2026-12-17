@@ -165,7 +165,10 @@ export interface MasteryGuideConfig {
 export interface TrackCustomRequirement {
   id: string;
   title: string;
+  description?: string;
+  badgeText?: string;
   enabled: boolean;
+  systemKey?: 'earlyPreparation' | 'thursdayChallenges' | 'atqiniHomeworkRequired';
 }
 
 // 2. نظام العمل ورسوم الاشتراك التابعة للمسار
@@ -177,6 +180,8 @@ export interface TrackSystemRules {
   detailedWorkflowText: string;     // نص يشرح آلية ونظام المسار
   masteryGuide: MasteryGuideConfig; // معايير الدليل الخاصة بالمسار
   customRequirements?: TrackCustomRequirement[];
+  workflowRulesInitialized?: boolean;
+  saqaaMethodCardsInitialized?: boolean;
   dailyCumulativeRevision?: string;
   weeklyExamRuleText?: string;
 }
@@ -270,6 +275,53 @@ export const isMishkatTrack = (
   return name.includes('مشكاة الغيم') || track.id === 't-1' || code === 'MG-MEM';
 };
 
+export type WeeklyExamDayPreset =
+  | 'saturday'
+  | 'sunday'
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday';
+
+export const WEEKLY_EXAM_DAY_OPTIONS: Array<{
+  key: WeeklyExamDayPreset;
+  label: string;
+  buttonLabel: string;
+  dayIndex: number;
+}> = [
+  { key: 'saturday', label: 'السبت', buttonLabel: 'يوم السبت', dayIndex: 6 },
+  { key: 'sunday', label: 'الأحد', buttonLabel: 'يوم الأحد', dayIndex: 0 },
+  { key: 'monday', label: 'الاثنين', buttonLabel: 'يوم الاثنين', dayIndex: 1 },
+  { key: 'tuesday', label: 'الثلاثاء', buttonLabel: 'يوم الثلاثاء', dayIndex: 2 },
+  { key: 'wednesday', label: 'الأربعاء', buttonLabel: 'يوم الأربعاء', dayIndex: 3 },
+  { key: 'thursday', label: 'الخميس', buttonLabel: 'يوم الخميس', dayIndex: 4 }
+];
+
+export const resolveWeeklyExamDayLabel = (weeklyExamDay?: string): string => {
+  const raw = (weeklyExamDay || '').trim();
+  if (!raw) return 'السبت';
+  const preset = WEEKLY_EXAM_DAY_OPTIONS.find(d => d.key === raw);
+  if (preset) return preset.label;
+  if (raw === 'friday') return 'الجمعة';
+  return raw.replace(/^يوم\s+/, '').trim() || raw;
+};
+
+export const resolveWeeklyExamDayIndex = (weeklyExamDay?: string): number => {
+  const raw = (weeklyExamDay || '').trim();
+  if (!raw) return 6;
+  const preset = WEEKLY_EXAM_DAY_OPTIONS.find(d => d.key === raw);
+  if (preset) return preset.dayIndex;
+  if (raw === 'friday') return 5;
+  if (raw.includes('الأحد') || raw.includes('الاحد') || raw.includes('أحد')) return 0;
+  if (raw.includes('الاثنين') || raw.includes('الإثنين') || raw.includes('اثنين')) return 1;
+  if (raw.includes('الثلاثاء') || raw.includes('ثلاثاء')) return 2;
+  if (raw.includes('الأربعاء') || raw.includes('الاربعاء') || raw.includes('أربعاء')) return 3;
+  if (raw.includes('الخميس') || raw.includes('خميس')) return 4;
+  if (raw.includes('الجمعة') || raw.includes('جمعة')) return 5;
+  if (raw.includes('السبت') || raw.includes('سبت')) return 6;
+  return -1;
+};
+
 // 4. الحلقات القرآنية
 export interface Circle {
   id: string;
@@ -282,7 +334,7 @@ export interface Circle {
   supervisorName?: string;
   maxStudents: number;
   scheduleDays: string[];
-  weeklyExamDay?: 'saturday' | 'sunday';
+  weeklyExamDay?: WeeklyExamDayPreset | string;
   cohortId?: string;
   cohortStatus?: CohortStatus;
   cohortLabel?: string;
@@ -389,6 +441,7 @@ export interface MonthlyPlan {
   weeklyExamDays?: string[];
   thursdayChallengeOptional?: boolean;
   thursdayChallengeEnabled?: boolean;
+  planChallengeRules?: Array<{ id: string; title: string; enabled: boolean }>;
   status: 'active' | 'archived';
   isArchived?: boolean;
   archivedManually?: boolean;
@@ -719,12 +772,20 @@ export interface ChallengeTask {
   maxPoints?: number;
 }
 
-export type ChallengeType = 'thursday_challenge' | 'peer_review' | 'ramadan_competition' | string;
+export type ChallengeType =
+  | 'daily'
+  | 'group_competitive'
+  | 'individual_competitive'
+  | 'thursday_challenge'
+  | 'peer_review'
+  | 'ramadan_competition'
+  | string;
 
 export interface Challenge {
   id: string;
   trackId: string;
   circleId?: string;
+  targetGroupNames?: string[];
   title: string;
   type: ChallengeType;
   description: string;
@@ -816,9 +877,24 @@ export interface StudentExamResult {
 }
 
 // 14. إعدادات نظام الدرجات والمعايير
+export type GradingCategoryType =
+  | 'attendance'
+  | 'early_prep'
+  | 'memorization'
+  | 'revision'
+  | 'conditions'
+  | 'atqini'
+  | 'thursday_challenge'
+  | 'daily_card'
+  | 'cumulative_revision'
+  | 'weekly_session'
+  | 'continuous_challenges'
+  | 'exam'
+  | 'custom';
+
 export interface GradingCategoryItem {
   id: string;
-  category: 'attendance' | 'memorization' | 'conditions' | 'atqini' | 'thursday_challenge' | 'exam' | 'custom';
+  category: GradingCategoryType;
   name: string;
   weightPercentage: number;
   maxScore: number;
@@ -840,6 +916,7 @@ export type GradingItemConfig = GradingCategoryItem;
 export interface TrackGradingConfig {
   id: string;
   trackId: string;
+  saqaaSchemaVersion?: number;
   calculationMethod: 'weighted_percentage' | 'total_points' | 'points_ratio';
   recitationFormula: {
     baseScore?: number;
@@ -869,6 +946,142 @@ export interface TrackGradingConfig {
   items: GradingCategoryItem[];
   gradeScale: GradeScaleItem[];
 }
+
+export const DEFAULT_GRADE_SCALE: GradeScaleItem[] = [
+  { minPercentage: 95, label: 'ممتاز مرتفع', letter: 'أ+', color: '#2D5A43' },
+  { minPercentage: 90, label: 'ممتاز', letter: 'أ', color: '#3E6B48' },
+  { minPercentage: 85, label: 'جيد جداً مرتفع', letter: 'ب+', color: '#4A6E5D' },
+  { minPercentage: 80, label: 'جيد جداً', letter: 'ب', color: '#6A7B68' },
+  { minPercentage: 75, label: 'جيد مرتفع', letter: 'ج+', color: '#8E7D5B' },
+  { minPercentage: 70, label: 'جيد', letter: 'ج', color: '#A88450' },
+  { minPercentage: 60, label: 'مقبول', letter: 'د', color: '#B8624E' },
+  { minPercentage: 0, label: 'يحتاج لمتابعة', letter: 'هـ', color: '#9E3C3C' }
+];
+
+export const isLegacyMishkatClonedSaqaaConfig = (
+  cfg?: Partial<TrackGradingConfig> | null
+): boolean => {
+  if (!cfg || !Array.isArray(cfg.items) || cfg.items.length === 0) return true;
+  if ((cfg.saqaaSchemaVersion ?? 0) >= 2) return false;
+  return cfg.items.some(item => {
+    const cat = String(item.category || '');
+    const code = String(item.code || '');
+    const name = String(item.name || '');
+    return (
+      cat === 'conditions' ||
+      cat === 'atqini' ||
+      cat === 'thursday_challenge' ||
+      cat === 'revision' ||
+      code === 'conditions' ||
+      code === 'atqini' ||
+      code === 'thursday_challenge' ||
+      code === 'revision' ||
+      name.includes('استيفاء شروط الحفظ') ||
+      name.includes('أتقني') ||
+      name.includes('تحدي الخميس') ||
+      name.includes('المراجعة اليومية والتمكين')
+    );
+  });
+};
+
+export const buildDefaultSaqaaGradingConfig = (
+  trackId: string,
+  baseTemplate?: Partial<TrackGradingConfig> | null
+): TrackGradingConfig => ({
+  id: baseTemplate?.id && baseTemplate.trackId === trackId ? baseTemplate.id : `gc-${trackId}`,
+  trackId,
+  saqaaSchemaVersion: 2,
+  calculationMethod: baseTemplate?.calculationMethod || 'weighted_percentage',
+  items: [
+    {
+      id: 'saqaa-gi-daily-card',
+      code: 'daily_card',
+      name: 'البطاقة اليومية (الحفظ الذاتي ٥ أيام)',
+      category: 'daily_card',
+      maxScore: 25,
+      weightPercentage: 25,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'إنجاز الورد اليومي والمهام (الاستماع للقارئ، السرد الذاتي نظراً وغيباً وفي الصلاة ومع الرفيقة).'
+    },
+    {
+      id: 'saqaa-gi-early-prep',
+      code: 'early_prep',
+      name: 'الإنجاز المبكر',
+      category: 'early_prep',
+      maxScore: 10,
+      weightPercentage: 10,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'إنجاز البطاقة اليومية خلال أيام الحفظ الذاتي الخمسة (من ٥ فجراً إلى ٥ عصراً).'
+    },
+    {
+      id: 'saqaa-gi-cumulative-rev',
+      code: 'cumulative_revision',
+      name: 'المراجعة التراكمية اليومية',
+      category: 'cumulative_revision',
+      maxScore: 15,
+      weightPercentage: 15,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'سحب المحفوظ السابق يوماً بيوم بدءاً من اليوم الثاني في الدورة.'
+    },
+    {
+      id: 'saqaa-gi-weekly-session',
+      code: 'weekly_session',
+      name: 'الجلسات الأسبوعية (التسميع والحضور)',
+      category: 'weekly_session',
+      maxScore: 25,
+      weightPercentage: 25,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'حضور جلسة التسميع الأسبوعية (السبت أو الخميس) وإتقان التسميع عند المعلمة.'
+    },
+    {
+      id: 'saqaa-gi-continuous-challenges',
+      code: 'continuous_challenges',
+      name: 'التحديات المستمرة',
+      category: 'continuous_challenges',
+      maxScore: 10,
+      weightPercentage: 10,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'التحديات المتنوعة (يومية، تنافسية بين المجموعات، أو فردية بين الطالبات).'
+    },
+    {
+      id: 'saqaa-gi-exam',
+      code: 'exam',
+      name: 'الاختبار الشهري الختامي',
+      category: 'exam',
+      maxScore: 15,
+      weightPercentage: 15,
+      isMandatory: true,
+      includesInFinalGrade: true,
+      description: 'درجة الاختبار الختامي في نهاية الدورة.'
+    }
+  ],
+  recitationFormula: baseTemplate?.recitationFormula || {
+    baseGrade: 10,
+    deductionPerMistake: 0.5,
+    deductionPerHint: 0.25,
+    deductionPerTajweedError: 0.25,
+    maxDeduction: 10,
+    minGrade: 0,
+    newMemorizationWeight: 60,
+    revisionWeight: 40
+  },
+  attendanceRules: baseTemplate?.attendanceRules || {
+    presentScore: 5,
+    absentUnexcusedScore: 0,
+    absentExcusedScore: 2.5,
+    earlyPrepBonus: 1,
+    perfectWeekBonus: 5
+  },
+  gradeScale:
+    Array.isArray(baseTemplate?.gradeScale) && baseTemplate!.gradeScale!.length > 0
+      ? baseTemplate!.gradeScale!
+      : DEFAULT_GRADE_SCALE
+});
 
 export interface CertificateDefaultsConfig {
   primaryColor?: string;
@@ -1151,7 +1364,7 @@ export interface UpcomingCohortRecord {
   updatedAt: string;
 }
 
-export type SaqaaWeeklyAttendanceStatus = 'present' | 'absent_unexcused' | 'absent_excused';
+export type SaqaaWeeklyAttendanceStatus = 'present' | 'absent_unexcused' | 'absent_excused' | 'unrecorded';
 
 export interface SaqaaWeeklySessionRecord {
   id: string;
@@ -1165,7 +1378,7 @@ export interface SaqaaWeeklySessionRecord {
   surahOrPortion: string;
   pagesCount: number;
   evaluationGrade: number;
-  attendanceStatus: SaqaaWeeklyAttendanceStatus;
+  attendanceStatus?: SaqaaWeeklyAttendanceStatus | null;
   notes?: string;
   recordedBy?: string;
   updatedAt: string;

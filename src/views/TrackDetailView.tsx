@@ -132,8 +132,123 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
   });
   const [newRequirementTitle, setNewRequirementTitle] = useState('');
 
+  const buildSaqaaDefaultMethodCards = (trackObj?: Track | null): TrackCustomRequirement[] => [
+    {
+      id: 'saqaa-method-daily-self',
+      title: 'آلية الحفظ الذاتي والمهام اليومية (٥ أيام أسبوعياً)',
+      badgeText: '٥ أيام أسبوعياً',
+      description:
+        'تسميع السبت: حفظ ذاتي من الأحد إلى الخميس | تسميع الخميس: حفظ ذاتي من السبت إلى الأربعاء (المهام: الاستماع للقارئ، السرد الذاتي نظراً، السرد غيباً، السرد في الصلاة، السرد مع الرفيقة، والمراجعة التراكمية).',
+      enabled: true
+    },
+    {
+      id: 'saqaa-method-cumulative-rev',
+      title: 'المراجعة التراكمية اليومية',
+      badgeText: 'أساسي يومياً',
+      description:
+        'تبدأ يومياً من اليوم الثاني في الدورة حتى نهاية الأسبوع الرابع، بسحب المحفوظ السابق يوماً بيوم (مثلاً: يوم الأربعاء تحفظ جديدها وتراجع الأحد والاثنين والثلاثاء).',
+      enabled: true
+    },
+    {
+      id: 'saqaa-method-weekly-recitation',
+      title: 'التسميع الأسبوعي (جلسة واحدة)',
+      badgeText: 'جلسة أسبوعية',
+      description:
+        'التحضير بالملصق في يوم التسميع (السبت أو الخميس) بدون أي مهام يومية (لا استماع ولا سرد ولا حفظ جديد) — تسميع مباشر عند المعلمة فقط.',
+      enabled: true
+    },
+    {
+      id: 'saqaa-method-early-achievement',
+      title: 'الإنجاز المبكر',
+      badgeText: trackObj?.systemRules?.earlyPreparation !== false ? 'مفعلة وإلزامية' : 'اختيارية',
+      description: 'خلال أيام الحفظ الذاتي الخمسة فقط (للإنجاز من ٥ فجراً إلى ٥ عصراً).',
+      enabled: trackObj?.systemRules?.earlyPreparation ?? true,
+      systemKey: 'earlyPreparation'
+    },
+    {
+      id: 'saqaa-method-continuous-challenges',
+      title: 'التحديات المستمرة',
+      badgeText: 'مستمرة ومرنة',
+      description:
+        'تحديات متنوعة ومستمرة (يومية، تنافسية بين المجموعات، وفردية بين الطالبات) بدون تقييدها بيوم الخميس.',
+      enabled: trackObj?.systemRules?.thursdayChallenges ?? true,
+      systemKey: 'thursdayChallenges'
+    }
+  ];
+
+  const saqaaMethodCards = useMemo<TrackCustomRequirement[]>(() => {
+    if (!isSaqaa || !track) return [];
+    const saved = Array.isArray(track.systemRules?.customRequirements)
+      ? track.systemRules.customRequirements
+      : [];
+    if (track.systemRules?.saqaaMethodCardsInitialized) {
+      return saved;
+    }
+    const defaults = buildSaqaaDefaultMethodCards(track);
+    const legacyDefaultIds = new Set(['rule-early-prep', 'rule-thursday-challenges']);
+    const extraSaved = saved.filter(
+      item => !legacyDefaultIds.has(item.id) && !defaults.some(d => d.id === item.id)
+    );
+    return [...defaults, ...extraSaved];
+  }, [isSaqaa, track]);
+
+  const [editingMethodCardId, setEditingMethodCardId] = useState<string | null>(null);
+  const [methodCardDraft, setMethodCardDraft] = useState<{
+    title: string;
+    badgeText: string;
+    description: string;
+    enabled: boolean;
+  }>({ title: '', badgeText: '', description: '', enabled: true });
+  const [addingMethodCard, setAddingMethodCard] = useState(false);
+  const [newMethodCardDraft, setNewMethodCardDraft] = useState<{
+    title: string;
+    badgeText: string;
+    description: string;
+    enabled: boolean;
+  }>({ title: '', badgeText: 'مفعّل', description: '', enabled: true });
+
+  const sanitizeCustomRequirementsForSave = (list: TrackCustomRequirement[]): TrackCustomRequirement[] =>
+    list
+      .map(item => {
+        const clean: TrackCustomRequirement = {
+          id: item.id || `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: (item.title || '').trim(),
+          description: (item.description || '').trim(),
+          badgeText: (item.badgeText || '').trim(),
+          enabled: item.enabled !== false
+        };
+        if (item.systemKey) {
+          clean.systemKey = item.systemKey;
+        }
+        return clean;
+      })
+      .filter(item => item.title.length > 0);
+
+  const persistSaqaaMethodCards = async (nextCards: TrackCustomRequirement[]) => {
+    if (!track) return;
+    const cleaned = sanitizeCustomRequirementsForSave(nextCards);
+    const earlyCard = cleaned.find(
+      r => r.systemKey === 'earlyPreparation' || r.id === 'saqaa-method-early-achievement' || r.id === 'rule-early-prep'
+    );
+    const challengeCard = cleaned.find(
+      r => r.systemKey === 'thursdayChallenges' || r.id === 'saqaa-method-continuous-challenges' || r.id === 'rule-thursday-challenges'
+    );
+    await updateTrackSystemRules(track.id, {
+      ...(earlyCard ? { earlyPreparation: earlyCard.enabled } : {}),
+      ...(challengeCard ? { thursdayChallenges: challengeCard.enabled } : {}),
+      customRequirements: cleaned,
+      workflowRulesInitialized: true,
+      saqaaMethodCardsInitialized: true
+    });
+  };
+
   const handleOpenEditModal = () => {
     if (track) {
+      const resolvedReqs: TrackCustomRequirement[] = isSaqaa
+        ? saqaaMethodCards.map(r => ({ ...r }))
+        : Array.isArray(track.systemRules?.customRequirements)
+        ? track.systemRules.customRequirements.map(r => ({ ...r }))
+        : [];
       setEditFormData({
         name: track.name || '',
         description: track.description || '',
@@ -145,10 +260,8 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
         minorRevAmount: track.systemRules?.masteryGuide?.minorRevisionAmount || 'آخر ٣ أوجه',
         tamkeenRevAmount: track.systemRules?.masteryGuide?.tamkeenRevisionAmount || 'ربع حزب',
         dailyCumulativeRevision: track.systemRules?.dailyCumulativeRevision || 'المراجعة التراكمية اليومية المستمرة طوال ٥ أيام الحفظ الذاتي',
-        weeklyExamRuleText: track.systemRules?.weeklyExamRuleText || 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
-        customRequirements: Array.isArray(track.systemRules?.customRequirements)
-          ? track.systemRules.customRequirements.map(r => ({ ...r }))
-          : [],
+        weeklyExamRuleText: track.systemRules?.weeklyExamRuleText || 'التسميع والاختبار الأسبوعي يوم السبت أو الخميس (صفر حفظ جديد)',
+        customRequirements: resolvedReqs,
         criteriaList: unifiedCriteriaList.map(c => ({ ...c }))
       });
     }
@@ -209,20 +322,30 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
     const reciteItem = editFormData.criteriaList.find(c => c.id === 'crit-recite' || c.title.includes('نظراً'));
     const repeatItem = editFormData.criteriaList.find(c => c.id === 'crit-repeat' || c.title.includes('تكرار'));
 
+    const cleanedCustomReqs = sanitizeCustomRequirementsForSave(editFormData.customRequirements);
+    const earlyRule = cleanedCustomReqs.find(
+      r => r.systemKey === 'earlyPreparation' || r.id === 'saqaa-method-early-achievement' || r.id === 'rule-early-prep'
+    );
+    const thursdayRule = cleanedCustomReqs.find(
+      r => r.systemKey === 'thursdayChallenges' || r.id === 'saqaa-method-continuous-challenges' || r.id === 'rule-thursday-challenges'
+    );
+
     await updateTrack(track.id, {
       name: editFormData.name,
       description: editFormData.description,
       systemRules: {
-        earlyPreparation: editFormData.earlyPrep,
+        earlyPreparation: isSaqaa ? (earlyRule ? earlyRule.enabled : false) : editFormData.earlyPrep,
         atqiniHomeworkRequired: isSaqaa ? false : editFormData.atqiniReq,
-        thursdayChallenges: editFormData.thursdayChallenges,
+        thursdayChallenges: isSaqaa ? (thursdayRule ? thursdayRule.enabled : false) : editFormData.thursdayChallenges,
         customPlansAllowed: editFormData.customPlans,
         detailedWorkflowText: editFormData.workflowText,
         ...(isSaqaa
           ? {
               dailyCumulativeRevision: editFormData.dailyCumulativeRevision,
               weeklyExamRuleText: editFormData.weeklyExamRuleText,
-              customRequirements: editFormData.customRequirements
+              customRequirements: cleanedCustomReqs,
+              workflowRulesInitialized: true,
+              saqaaMethodCardsInitialized: true
             }
           : {}),
         masteryGuide: {
@@ -575,154 +698,304 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
       {/* تبويب الضوابط والآلية المنهجية */}
       {activeTab === 'rules' && (
         <div className="bg-white dark:bg-stone-900 p-6 rounded-3xl border border-[#E2D5CC] dark:border-stone-800 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-bold text-stone-800 dark:text-stone-100 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-[#8E5364]" />
               <span>الضوابط التعليمية والمنهجية المعتمدة للمسار</span>
             </h3>
-            <button
-              type="button"
-              onClick={handleOpenEditModal}
-              className="text-xs font-bold text-[#8E5364] dark:text-[#E8BDC8] hover:underline flex items-center gap-1 cursor-pointer"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>تعديل الضوابط</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {isSaqaa && canEditCriteria && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingMethodCard(true);
+                    setNewMethodCardDraft({ title: '', badgeText: 'مفعّل', description: '', enabled: true });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#FAF6F2] hover:bg-[#F2ECE6] text-[#8E5364] border border-[#E2D5CC] text-xs font-bold flex items-center gap-1 cursor-pointer transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>إضافة بطاقة ضابط</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenEditModal}
+                className="text-xs font-bold text-[#8E5364] dark:text-[#E8BDC8] hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>تعديل الضوابط</span>
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+          {isSaqaa && addingMethodCard && (
+            <div className="p-4 rounded-2xl bg-[#FCFAF8] border border-[#E5C3B3] space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-[#8E5364]" />
-                  ساعة التحضير المبكر
-                </span>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                  track.systemRules?.earlyPreparation 
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300' 
-                    : 'bg-stone-200 text-stone-600'
-                }`}>
-                  {track.systemRules?.earlyPreparation ? 'مفعلة وإلزامية' : 'اختيارية'}
-                </span>
+                <span className="font-bold text-[#7B3F30]">إضافة بطاقة ضابط منهجي جديدة</span>
+                <button
+                  type="button"
+                  onClick={() => setAddingMethodCard(false)}
+                  className="text-stone-400 hover:text-stone-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <p className="text-[11px] text-stone-500 leading-relaxed">
-                إرسال بطاقة التحضير المسبق وتوثيق التكرار والاستماع قبل انطلاق الحلقة بربع ساعة لنيل نقاط التميز.
-              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  placeholder="عنوان البطاقة..."
+                  value={newMethodCardDraft.title}
+                  onChange={e => setNewMethodCardDraft(prev => ({ ...prev, title: e.target.value }))}
+                  className="sm:col-span-2 px-3 py-2 bg-white border border-stone-200 rounded-xl font-bold outline-hidden"
+                />
+                <input
+                  type="text"
+                  placeholder="الوسم (مثلاً: مفعّل)"
+                  value={newMethodCardDraft.badgeText}
+                  onChange={e => setNewMethodCardDraft(prev => ({ ...prev, badgeText: e.target.value }))}
+                  className="px-3 py-2 bg-white border border-stone-200 rounded-xl font-bold outline-hidden"
+                />
+              </div>
+              <textarea
+                rows={2}
+                placeholder="شرح الضابط والآلية المعتمدة..."
+                value={newMethodCardDraft.description}
+                onChange={e => setNewMethodCardDraft(prev => ({ ...prev, description: e.target.value }))}
+                className="w-full px-3 py-2 bg-white border border-stone-200 rounded-xl outline-hidden"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer font-bold text-stone-700">
+                  <input
+                    type="checkbox"
+                    checked={newMethodCardDraft.enabled}
+                    onChange={e => setNewMethodCardDraft(prev => ({ ...prev, enabled: e.target.checked }))}
+                    className="accent-[#8E5364] rounded"
+                  />
+                  <span>مفعّل</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAddingMethodCard(false)}
+                    className="px-3 py-1.5 rounded-xl bg-stone-100 text-stone-600 font-bold cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!newMethodCardDraft.title.trim()) return;
+                      const createdCard: TrackCustomRequirement = {
+                        id: `saqaa-method-${Date.now()}`,
+                        title: newMethodCardDraft.title.trim(),
+                        badgeText: newMethodCardDraft.badgeText.trim() || (newMethodCardDraft.enabled ? 'مفعّل' : 'اختياري'),
+                        description: newMethodCardDraft.description.trim(),
+                        enabled: newMethodCardDraft.enabled
+                      };
+                      await persistSaqaaMethodCards([...saqaaMethodCards, createdCard]);
+                      setAddingMethodCard(false);
+                    }}
+                    className="px-4 py-1.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white font-bold cursor-pointer"
+                  >
+                    حفظ البطاقة
+                  </button>
+                </div>
+              </div>
             </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {!isSaqaa && (
+              <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#8E5364]" />
+                    ساعة التحضير المبكر
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    track.systemRules?.earlyPreparation 
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300' 
+                      : 'bg-stone-200 text-stone-600'
+                  }`}>
+                    {track.systemRules?.earlyPreparation ? 'مفعلة وإلزامية' : 'اختيارية'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-500 leading-relaxed">
+                  إرسال بطاقة التحضير المسبق وتوثيق التكرار والاستماع قبل انطلاق الحلقة بربع ساعة لنيل نقاط التميز.
+                </p>
+              </div>
+            )}
 
             {isSaqaa ? (
               <>
-                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-theme-primary" />
-                      المراجعة التراكمية اليومية
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3]">
-                        أساسي يومياً
-                      </span>
-                      {canEditCriteria && (
-                        <button
-                          type="button"
-                          onClick={handleOpenEditModal}
-                          title="تعديل"
-                          aria-label="تعديل المراجعة التراكمية اليومية"
-                          className="p-1 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                {saqaaMethodCards.map((card, cardIdx) => {
+                  const isEditingThis = editingMethodCardId === card.id;
+                  const resolvedBadge =
+                    (card.badgeText || '').trim() || (card.enabled ? 'مفعّل' : 'اختياري');
+                  return (
+                    <div
+                      key={card.id}
+                      className={`p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border transition space-y-2.5 ${
+                        isEditingThis
+                          ? 'border-[#8E5364] ring-1 ring-[#8E5364]/20 sm:col-span-2'
+                          : 'border-stone-200 dark:border-stone-700'
+                      }`}
+                    >
+                      {isEditingThis ? (
+                        <div className="space-y-2.5 text-xs">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={methodCardDraft.title}
+                              onChange={e =>
+                                setMethodCardDraft(prev => ({ ...prev, title: e.target.value }))
+                              }
+                              placeholder="عنوان البطاقة"
+                              className="sm:col-span-2 px-3 py-1.5 bg-white border border-stone-200 rounded-xl font-bold outline-hidden"
+                            />
+                            <input
+                              type="text"
+                              value={methodCardDraft.badgeText}
+                              onChange={e =>
+                                setMethodCardDraft(prev => ({ ...prev, badgeText: e.target.value }))
+                              }
+                              placeholder="حالة / وسم البطاقة"
+                              className="px-3 py-1.5 bg-white border border-stone-200 rounded-xl font-bold outline-hidden"
+                            />
+                          </div>
+                          <textarea
+                            rows={3}
+                            value={methodCardDraft.description}
+                            onChange={e =>
+                              setMethodCardDraft(prev => ({ ...prev, description: e.target.value }))
+                            }
+                            placeholder="تفصيل وشرح الضابط..."
+                            className="w-full px-3 py-2 bg-white border border-stone-200 rounded-xl leading-relaxed outline-hidden"
+                          />
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <label className="inline-flex items-center gap-2 cursor-pointer font-bold text-stone-700">
+                              <input
+                                type="checkbox"
+                                checked={methodCardDraft.enabled}
+                                onChange={e =>
+                                  setMethodCardDraft(prev => ({ ...prev, enabled: e.target.checked }))
+                                }
+                                className="accent-[#8E5364] rounded"
+                              />
+                              <span>مفعّل</span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMethodCardId(null)}
+                                className="px-3 py-1.5 bg-stone-200/70 hover:bg-stone-200 text-stone-700 rounded-xl font-bold cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!methodCardDraft.title.trim()) return;
+                                  const nextList = saqaaMethodCards.map(item =>
+                                    item.id === card.id
+                                      ? {
+                                          ...item,
+                                          title: methodCardDraft.title.trim(),
+                                          badgeText: methodCardDraft.badgeText.trim(),
+                                          description: methodCardDraft.description.trim(),
+                                          enabled: methodCardDraft.enabled
+                                        }
+                                      : item
+                                  );
+                                  await persistSaqaaMethodCards(nextList);
+                                  setEditingMethodCardId(null);
+                                }}
+                                className="px-4 py-1.5 bg-[#8E5364] hover:bg-[#744251] text-white rounded-xl font-bold cursor-pointer flex items-center gap-1"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>حفظ</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-bold text-xs text-stone-800 dark:text-stone-100 flex items-center gap-1.5 leading-snug">
+                              {cardIdx === 0 ? (
+                                <BookOpen className="w-3.5 h-3.5 text-[#9A5643] shrink-0" />
+                              ) : cardIdx === 1 ? (
+                                <Layers className="w-3.5 h-3.5 text-[#8E5364] shrink-0" />
+                              ) : cardIdx === 2 ? (
+                                <Calendar className="w-3.5 h-3.5 text-[#2D5A43] shrink-0" />
+                              ) : cardIdx === 3 ? (
+                                <Clock className="w-3.5 h-3.5 text-[#8E5364] shrink-0" />
+                              ) : (
+                                <Award className="w-3.5 h-3.5 text-[#9A5643] shrink-0" />
+                              )}
+                              <span>{card.title}</span>
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  card.enabled
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : 'bg-stone-200 text-stone-600'
+                                }`}
+                              >
+                                {resolvedBadge}
+                              </span>
+                              {canEditCriteria && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMethodCardId(card.id);
+                                      setMethodCardDraft({
+                                        title: card.title || '',
+                                        badgeText: card.badgeText || resolvedBadge,
+                                        description: card.description || '',
+                                        enabled: card.enabled !== false
+                                      });
+                                    }}
+                                    title={`تعديل ${card.title}`}
+                                    aria-label={`تعديل ${card.title}`}
+                                    className="p-1 text-[#8E5364] hover:bg-white rounded-lg cursor-pointer transition"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      persistSaqaaMethodCards(
+                                        saqaaMethodCards.filter(item => item.id !== card.id)
+                                      )
+                                    }
+                                    title={`حذف ${card.title}`}
+                                    aria-label={`حذف ${card.title}`}
+                                    className="p-1 text-stone-400 hover:text-rose-600 hover:bg-white rounded-lg cursor-pointer transition"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          {card.description && (
+                            <p className="text-[11px] text-stone-600 dark:text-stone-300 leading-relaxed">
+                              {card.description}
+                            </p>
+                          )}
+                        </>
                       )}
                     </div>
+                  );
+                })}
+                {saqaaMethodCards.length === 0 && (
+                  <div className="sm:col-span-2 p-6 text-center rounded-2xl bg-[#FAF7F5] border border-dashed border-[#E2D5CC] text-xs text-stone-500">
+                    لا توجد بطاقات ضوابط حالياً — اضغطي على «إضافة بطاقة ضابط» لإضافة ضابط جديد.
                   </div>
-                  <p className="text-[11px] text-stone-600 leading-relaxed">
-                    {track.systemRules?.dailyCumulativeRevision || 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي خلال ٥ أيام العمل.'}
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-theme-primary" />
-                      التسميع والاختبار الأسبوعي
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EBF3EE] text-[#2D5A43]">
-                        السبت أو الأحد
-                      </span>
-                      {canEditCriteria && (
-                        <button
-                          type="button"
-                          onClick={handleOpenEditModal}
-                          title="تعديل"
-                          aria-label="تعديل التسميع والاختبار الأسبوعي"
-                          className="p-1 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-stone-600 leading-relaxed">
-                    {track.systemRules?.weeklyExamRuleText || 'لقاء التسميع والاختبار الأسبوعي لمحفوظ الأسبوع (صفر حفظ جديد يوم الاختبار، والجمعة إجازة).'}
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-stone-700 dark:text-stone-200 flex items-center gap-1.5">
-                      <Award className="w-3.5 h-3.5 text-amber-600" />
-                      تحديات الخميس (اختياري)
-                    </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      track.systemRules?.thursdayChallenges
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                        : 'bg-stone-200 text-stone-600'
-                    }`}>
-                      {track.systemRules?.thursdayChallenges ? 'مفعلة اختيارياً' : 'غير مفعلة'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-stone-500 leading-relaxed">
-                    مراجعة ومنافسات اختيارية يوم الخميس دون تعطيل جدول الخمسة أيام للحفظ الذاتي.
-                  </p>
-                </div>
-
-                {(track.systemRules?.customRequirements || []).map(req => (
-                  <div key={req.id} className="p-4 rounded-2xl bg-[#FAF7F5] dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 flex items-center justify-between gap-2">
-                    <div className="space-y-1">
-                      <span className="font-bold text-xs text-stone-700 dark:text-stone-200 block">{req.title}</span>
-                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        req.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
-                      }`}>
-                        {req.enabled ? 'مفعّل' : 'اختياري'}
-                      </span>
-                    </div>
-                    {canEditCriteria && (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={handleOpenEditModal}
-                          title="تعديل"
-                          className="p-1.5 text-theme-primary hover:bg-white rounded-lg cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateTrackSystemRules(track.id, {
-                              customRequirements: (track.systemRules?.customRequirements || []).filter(item => item.id !== req.id)
-                            })
-                          }
-                          title="حذف"
-                          className="p-1.5 text-stone-400 hover:text-rose-600 hover:bg-white rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                )}
               </>
             ) : (
               <>
@@ -1107,70 +1380,80 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                 <h4 className="font-bold text-stone-800 dark:text-stone-200 mb-1">الضوابط المقررة:</h4>
                 {isSaqaa ? (
                   <>
-                    <div className="space-y-2">
-                      <div>
-                        <label className="block text-[11px] text-stone-500 mb-1 font-bold">المراجعة التراكمية اليومية</label>
-                        <input
-                          type="text"
-                          value={editFormData.dailyCumulativeRevision}
-                          onChange={e => setEditFormData({ ...editFormData, dailyCumulativeRevision: e.target.value })}
-                          className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-stone-500 mb-1 font-bold">التسميع والاختبار الأسبوعي</label>
-                        <input
-                          type="text"
-                          value={editFormData.weeklyExamRuleText}
-                          onChange={e => setEditFormData({ ...editFormData, weeklyExamRuleText: e.target.value })}
-                          className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2 font-bold"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5 pt-2 border-t border-stone-200/70">
-                      <span className="block text-[11px] font-bold text-stone-600">بنود وضوابط إضافية (إضافة / تعديل / حذف)</span>
+                    <div className="space-y-2.5 pt-1">
+                      <span className="block text-[11px] font-bold text-stone-600">بطاقات الضوابط التعليمية والمنهجية (تعديل / إضافة / حذف)</span>
                       {editFormData.customRequirements.map((req, idx) => (
-                        <div key={req.id} className="flex items-center gap-1.5 bg-white dark:bg-stone-900 p-2 rounded-xl border border-stone-200">
-                          <input
-                            type="checkbox"
-                            checked={req.enabled}
+                        <div key={req.id} className="space-y-2 bg-white dark:bg-stone-900 p-3 rounded-xl border border-stone-200">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={req.enabled}
+                              onChange={e =>
+                                setEditFormData(prev => ({
+                                  ...prev,
+                                  customRequirements: prev.customRequirements.map((r, i) =>
+                                    i === idx ? { ...r, enabled: e.target.checked } : r
+                                  )
+                                }))
+                              }
+                              className="accent-[#8E5364] rounded"
+                            />
+                            <input
+                              type="text"
+                              value={req.title}
+                              onChange={e =>
+                                setEditFormData(prev => ({
+                                  ...prev,
+                                  customRequirements: prev.customRequirements.map((r, i) =>
+                                    i === idx ? { ...r, title: e.target.value } : r
+                                  )
+                                }))
+                              }
+                              placeholder="عنوان الضابط..."
+                              className="flex-1 text-xs font-bold bg-stone-50 border border-stone-200 rounded-lg px-2 py-1 outline-hidden"
+                            />
+                            <input
+                              type="text"
+                              value={req.badgeText || ''}
+                              onChange={e =>
+                                setEditFormData(prev => ({
+                                  ...prev,
+                                  customRequirements: prev.customRequirements.map((r, i) =>
+                                    i === idx ? { ...r, badgeText: e.target.value } : r
+                                  )
+                                }))
+                              }
+                              placeholder="الوسم..."
+                              className="w-24 text-[11px] font-bold bg-stone-50 border border-stone-200 rounded-lg px-2 py-1 outline-hidden"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditFormData(prev => ({
+                                  ...prev,
+                                  customRequirements: prev.customRequirements.filter((_, i) => i !== idx)
+                                }))
+                              }
+                              title="حذف الضابط"
+                              className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={req.description || ''}
                             onChange={e =>
                               setEditFormData(prev => ({
                                 ...prev,
                                 customRequirements: prev.customRequirements.map((r, i) =>
-                                  i === idx ? { ...r, enabled: e.target.checked } : r
+                                  i === idx ? { ...r, description: e.target.value } : r
                                 )
                               }))
                             }
-                            className="accent-[#8E5364] rounded"
+                            placeholder="شرح الضابط والآلية..."
+                            className="w-full text-[11px] text-stone-600 bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1.5 outline-hidden"
                           />
-                          <input
-                            type="text"
-                            value={req.title}
-                            onChange={e =>
-                              setEditFormData(prev => ({
-                                ...prev,
-                                customRequirements: prev.customRequirements.map((r, i) =>
-                                  i === idx ? { ...r, title: e.target.value } : r
-                                )
-                              }))
-                            }
-                            className="flex-1 text-xs font-bold bg-transparent outline-hidden"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditFormData(prev => ({
-                                ...prev,
-                                customRequirements: prev.customRequirements.filter((_, i) => i !== idx)
-                              }))
-                            }
-                            title="حذف الضابط"
-                            className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       ))}
                       <div className="flex items-center gap-1.5">
@@ -1178,7 +1461,7 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                           type="text"
                           value={newRequirementTitle}
                           onChange={e => setNewRequirementTitle(e.target.value)}
-                          placeholder="أضيفي ضابطاً أو متطلباً جديداً..."
+                          placeholder="أضيفي ضابطاً أو بطاقة جديدة..."
                           className="flex-1 bg-white dark:bg-stone-900 border border-stone-200 rounded-xl px-2.5 py-1.5 text-xs outline-hidden"
                         />
                         <button
@@ -1189,7 +1472,13 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                               ...prev,
                               customRequirements: [
                                 ...prev.customRequirements,
-                                { id: `req-${Date.now()}`, title: newRequirementTitle.trim(), enabled: true }
+                                {
+                                  id: `saqaa-method-${Date.now()}`,
+                                  title: newRequirementTitle.trim(),
+                                  badgeText: 'مفعّل',
+                                  description: '',
+                                  enabled: true
+                                }
                               ]
                             }));
                             setNewRequirementTitle('');
@@ -1225,18 +1514,18 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                   </div>
                 )}
 
-                <div className="space-y-1.5 pt-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editFormData.earlyPrep}
-                      onChange={e => setEditFormData({ ...editFormData, earlyPrep: e.target.checked })}
-                      className="accent-[#8E5364] rounded"
-                    />
-                    <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">تفعيل التحضير المبكر وإلزامية إرسال البطاقة</span>
-                  </label>
+                {!isSaqaa && (
+                  <div className="space-y-1.5 pt-2">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editFormData.earlyPrep}
+                        onChange={e => setEditFormData({ ...editFormData, earlyPrep: e.target.checked })}
+                        className="accent-[#8E5364] rounded"
+                      />
+                      <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">تفعيل التحضير المبكر وإلزامية إرسال البطاقة</span>
+                    </label>
 
-                  {!isSaqaa && (
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
@@ -1246,20 +1535,20 @@ export const TrackDetailView: React.FC<TrackDetailViewProps> = ({
                       />
                       <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">إلزامية واجب «أتقني» للتجويد الصوتي</span>
                     </label>
-                  )}
 
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editFormData.thursdayChallenges}
-                      onChange={e => setEditFormData({ ...editFormData, thursdayChallenges: e.target.checked })}
-                      className="accent-[#8E5364] rounded"
-                    />
-                    <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">
-                      {isSaqaa ? 'تفعيل تحديات يوم الخميس (اختياري)' : 'تفعيل تحديات يوم الخميس والمراجعة الثنائية'}
-                    </span>
-                  </label>
-                </div>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editFormData.thursdayChallenges}
+                        onChange={e => setEditFormData({ ...editFormData, thursdayChallenges: e.target.checked })}
+                        className="accent-[#8E5364] rounded"
+                      />
+                      <span className="text-[11px] text-stone-700 dark:text-stone-300 font-bold">
+                        تفعيل تحديات يوم الخميس والمراجعة الثنائية
+                      </span>
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
 

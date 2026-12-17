@@ -172,7 +172,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'subscriptions', label: 'الاشتراكات', icon: CreditCard, adminOnly: true },
         { id: 'students', label: 'شؤون الطالبات', icon: Users, badge: studentsBadge },
         { id: 'monthly_plans', label: 'الخطط', icon: Calendar },
-        { id: 'attendance', label: 'سجل الحضور', icon: CheckSquare },
         { id: 'recitation', label: 'البطاقة اليومية', icon: BookOpenCheck },
         { id: 'weekly-sessions', label: 'الجلسات الأسبوعية', icon: BookOpen },
         { id: 'challenges', label: 'التحديات', icon: Trophy },

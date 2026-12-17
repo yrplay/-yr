@@ -1,13 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { FileSpreadsheet, Printer, Calendar, BarChart3 } from 'lucide-react';
+import { FileSpreadsheet, Printer, Calendar, BarChart3, MessageCircle } from 'lucide-react';
 import { formatHijriDate, formatHijriShort, getHijriParts } from '../utils/hijriDate';
+import { isSaqaaTrack } from '../types';
 import {
   normalizeActiveTrackId,
   stripTrackThemeSuffix,
   getTrackScopedCircles,
   getTrackScopedStudents
 } from '../services/trackScope';
+import { SaqaaWarningModal, SaqaaWarningModalTarget } from '../components/SaqaaWarningModal';
+import { getSaqaaStudentAbsenceSummary, SaqaaStudentAbsenceSummary } from '../utils/saqaaWarnings';
 
 const REPORT_TITLES: Record<string, string> = {
   comprehensive_scores: 'التقرير الشامل للدرجات والنسب والترتيب',
@@ -18,6 +21,16 @@ const REPORT_TITLES: Record<string, string> = {
   exams: 'تقرير نتائج الاختبارات الشهرية',
   outstanding: 'تقرير نجمات المقرأة المتميزات',
   at_risk: 'تقرير الطالبات بحاجة لمتابعة ورعاية'
+};
+
+const SAQAA_REPORT_TITLES: Record<string, string> = {
+  comprehensive_scores: 'التقرير الشامل للدرجات والنسب والتقدير (سقاء الغيم)',
+  attendance: 'تقرير البطاقة اليومية والإنجاز المبكر (5 فجراً - 5 عصراً)',
+  memorization: 'تقرير الحفظ الجديد والمراجعة التراكمية والجلسات الأسبوعية',
+  challenges: 'تقرير التحديات المستمرة',
+  exams: 'تقرير نتائج الاختبار الختامي',
+  outstanding: 'تقرير نجمات سقاء الغيم المتميزات',
+  at_risk: 'تقرير الإنذارات والاستبعاد والمتابعة (سقاء الغيم)'
 };
 
 const HIJRI_WEEKS = [
@@ -48,6 +61,7 @@ export const ReportsView: React.FC = () => {
   );
   const [selectedHijriMonth, setSelectedHijriMonth] = useState<string>('all');
   const [selectedHijriWeek, setSelectedHijriWeek] = useState<string>('all');
+  const [warningModalTarget, setWarningModalTarget] = useState<SaqaaWarningModalTarget | null>(null);
 
   useEffect(() => {
     if (globalSelectedTrackId && globalSelectedTrackId !== 'all') {
@@ -59,6 +73,15 @@ export const ReportsView: React.FC = () => {
   }, [globalSelectedTrackId]);
 
   const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const selectedTrackObj = activeTrackId ? tracks.find(t => t.id === activeTrackId) || null : null;
+  const isSaqaaReportMode = isSaqaaTrack(selectedTrackObj);
+
+  useEffect(() => {
+    if (isSaqaaReportMode && reportType === 'atqini') {
+      setReportType('comprehensive_scores');
+    }
+  }, [isSaqaaReportMode, reportType]);
+
   const visibleTracks = globalTrackObj ? [globalTrackObj] : tracks;
   const visibleCircles = useMemo(
     () => getTrackScopedCircles({ circles, tracks, activeTrackId, settings }),
@@ -98,9 +121,15 @@ export const ReportsView: React.FC = () => {
     dailyRecords.forEach(r => {
       if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.date || r.recordedAt);
     });
-    studentAtqiniSubmissions.forEach(r => {
-      if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.updatedAt || r.submittedAt);
-    });
+    if (!isSaqaaReportMode) {
+      studentAtqiniSubmissions.forEach(r => {
+        if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.updatedAt || r.submittedAt);
+      });
+    } else {
+      (settings?.saqaaWeeklySessions || []).forEach(ws => {
+        if (ws && (!activeTrackId || trackStudentIdSet.has(ws.studentId))) addDate(ws.date || ws.updatedAt);
+      });
+    }
     studentChallengeSubmissions.forEach(r => {
       if (!activeTrackId || trackStudentIdSet.has(r.studentId)) addDate(r.updatedAt || r.evaluatedAt);
     });
@@ -111,7 +140,7 @@ export const ReportsView: React.FC = () => {
     return Array.from(map.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
       .map(([key, label]) => ({ key, label }));
-  }, [activeTrackId, trackStudents, attendanceRecords, dailyRecords, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults]);
+  }, [activeTrackId, trackStudents, attendanceRecords, dailyRecords, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults, isSaqaaReportMode, settings?.saqaaWeeklySessions]);
 
   const matchesHijriFilter = (dateStr?: string): boolean => {
     if (selectedHijriMonth === 'all' && selectedHijriWeek === 'all') return true;
@@ -160,26 +189,41 @@ export const ReportsView: React.FC = () => {
       if (g && (r.status === 'present' || r.status === 'late')) g.attendanceCount++;
     });
 
-    dailyRecords.forEach(r => {
-      if (!studentIdSet.has(r.studentId)) return;
-      const g = ensureGroup(r.date || r.recordedAt);
-      if (g) g.recitationCount++;
-    });
+    if (isSaqaaReportMode) {
+      (settings?.saqaaWeeklySessions || []).forEach(ws => {
+        if (!ws || !studentIdSet.has(ws.studentId)) return;
+        const g = ensureGroup(ws.date || ws.updatedAt);
+        if (g && ws.attendanceStatus === 'present') g.recitationCount++;
+      });
+    } else {
+      dailyRecords.forEach(r => {
+        if (!studentIdSet.has(r.studentId)) return;
+        const g = ensureGroup(r.date || r.recordedAt);
+        if (g) g.recitationCount++;
+      });
 
-    studentAtqiniSubmissions.forEach(r => {
-      if (!studentIdSet.has(r.studentId)) return;
-      const g = ensureGroup(r.updatedAt || r.submittedAt);
-      if (g && (r.isCompletedCorrectly || r.status === 'completed')) g.homeworkCount++;
-    });
+      studentAtqiniSubmissions.forEach(r => {
+        if (!studentIdSet.has(r.studentId)) return;
+        const g = ensureGroup(r.updatedAt || r.submittedAt);
+        if (g && (r.isCompletedCorrectly || r.status === 'completed')) g.homeworkCount++;
+      });
+    }
 
     return Array.from(groups.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
       .map(([key, val]) => ({ key, ...val }));
-  }, [filteredStudents, attendanceRecords, dailyRecords, studentAtqiniSubmissions, selectedHijriMonth, selectedHijriWeek]);
+  }, [filteredStudents, attendanceRecords, dailyRecords, studentAtqiniSubmissions, selectedHijriMonth, selectedHijriWeek, isSaqaaReportMode, settings?.saqaaWeeklySessions]);
 
-  const reportTitle = REPORT_TITLES[reportType] || REPORT_TITLES.comprehensive_scores;
+  const reportTitle = isSaqaaReportMode
+    ? (SAQAA_REPORT_TITLES[reportType] || SAQAA_REPORT_TITLES.comprehensive_scores)
+    : (REPORT_TITLES[reportType] || REPORT_TITLES.comprehensive_scores);
   const reportHeaders: string[] = [];
   const reportRows: (string | number)[][] = [];
+  const saqaaRowAlerts: Array<{
+    student: (typeof students)[number];
+    circleName: string;
+    summary: SaqaaStudentAbsenceSummary;
+  } | null> = [];
   const circleById = new Map(circles.map(circle => [circle.id, circle]));
   const studentById = new Map(students.map(student => [student.id, student]));
   const appendStudentHeader = () => reportHeaders.push('الكود', 'اسم الطالبة', 'الحلقة');
@@ -191,50 +235,125 @@ export const ReportsView: React.FC = () => {
   const isDateFiltered = selectedHijriMonth !== 'all' || selectedHijriWeek !== 'all';
 
   if (reportType === 'attendance') {
-    appendStudentHeader();
-    reportHeaders.push('أيام الحضور', 'غياب دون عذر', 'غياب بعذر', 'نسبة الحضور', 'بطاقات التحضير المبكر', 'آخر تحضير (هجري)');
-    filteredStudents.forEach(student => {
-      const score = allStudentScores[student.id];
-      const studentAtt = attendanceRecords.filter(
-        r => r.studentId === student.id && matchesHijriFilter(r.date || r.recordedAt)
+    if (isSaqaaReportMode) {
+      reportHeaders.push(
+        'اسم الطالبة',
+        'الحلقة',
+        'أنجزت البطاقة',
+        'بعذر',
+        'لم تنجز (بدون عذر)',
+        'نسبة إنجاز البطاقة',
+        'الإنجاز المبكر (5 فجراً - 5 عصراً)',
+        'حالة الالتزام / التنبيه',
+        'آخر رصد (هجري)'
       );
-      const latestRec = studentAtt[studentAtt.length - 1];
-      const latestHijri = latestRec ? formatHijriShort(latestRec.date || latestRec.recordedAt) : '—';
+      filteredStudents.forEach(student => {
+        const circle = circleById.get(student.circleId);
+        const saqaaSummary = getSaqaaStudentAbsenceSummary(
+          student.id,
+          attendanceRecords,
+          settings?.saqaaWeeklySessions
+        );
+        const studentAtt = attendanceRecords.filter(
+          r => r.studentId === student.id && !r.isArchived && matchesHijriFilter(r.date || r.recordedAt)
+        );
+        const latestRec = studentAtt[studentAtt.length - 1];
+        const latestHijri = latestRec ? formatHijriShort(latestRec.date || latestRec.recordedAt) : '—';
+        reportRows.push([
+          student.name,
+          circle?.name || '',
+          saqaaSummary.dailyCompletedCount,
+          saqaaSummary.dailyExcusedCount,
+          saqaaSummary.dailyUnexcusedCount,
+          `${saqaaSummary.dailyCompletionRate}%`,
+          saqaaSummary.dailyEarlyCount,
+          saqaaSummary.complianceBadge,
+          latestHijri
+        ]);
+        saqaaRowAlerts.push({ student, circleName: circle?.name || '', summary: saqaaSummary });
+      });
+    } else {
+      appendStudentHeader();
+      reportHeaders.push('أيام الحضور', 'غياب دون عذر', 'غياب بعذر', 'نسبة الحضور', 'بطاقات التحضير المبكر', 'آخر تحضير (هجري)');
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const studentAtt = attendanceRecords.filter(
+          r => r.studentId === student.id && matchesHijriFilter(r.date || r.recordedAt)
+        );
+        const latestRec = studentAtt[studentAtt.length - 1];
+        const latestHijri = latestRec ? formatHijriShort(latestRec.date || latestRec.recordedAt) : '—';
 
-      if (isDateFiltered) {
-        const present = studentAtt.filter(r => r.status === 'present' || r.status === 'late').length;
-        const unexcused = studentAtt.filter(r => r.status === 'absent_unexcused').length;
-        const excused = studentAtt.filter(r => r.status === 'absent_excused').length;
-        const early = studentAtt.filter(r => r.earlyPrepCardSent).length;
-        const total = studentAtt.length;
-        const rate = total > 0 ? Math.round(((present + excused) / total) * 100) : 0;
-        reportRows.push([
-          ...appendStudent(student), present, unexcused, excused, `${rate}%`, early, latestHijri
-        ]);
-      } else {
-        reportRows.push([
-          ...appendStudent(student), score?.presentCount ?? 0, score?.absentUnexcusedCount ?? 0,
-          score?.absentExcusedCount ?? 0, `${score?.attendanceRate ?? 0}%`, score?.earlyPrepCount ?? 0, latestHijri
-        ]);
-      }
-    });
+        if (isDateFiltered) {
+          const present = studentAtt.filter(r => r.status === 'present' || r.status === 'late').length;
+          const unexcused = studentAtt.filter(r => r.status === 'absent_unexcused').length;
+          const excused = studentAtt.filter(r => r.status === 'absent_excused').length;
+          const early = studentAtt.filter(r => r.earlyPrepCardSent).length;
+          const total = studentAtt.length;
+          const rate = total > 0 ? Math.round(((present + excused) / total) * 100) : 0;
+          reportRows.push([
+            ...appendStudent(student), present, unexcused, excused, `${rate}%`, early, latestHijri
+          ]);
+        } else {
+          reportRows.push([
+            ...appendStudent(student), score?.presentCount ?? 0, score?.absentUnexcusedCount ?? 0,
+            score?.absentExcusedCount ?? 0, `${score?.attendanceRate ?? 0}%`, score?.earlyPrepCount ?? 0, latestHijri
+          ]);
+        }
+        saqaaRowAlerts.push(null);
+      });
+    }
   } else if (reportType === 'memorization') {
-    appendStudentHeader();
-    reportHeaders.push('أيام التسميع المسجلة', 'الحفظ الجديد المنجز (ص)', 'المراجعة المنجزة (ص)', 'درجة التسميع', 'الأخطاء', 'التنبيهات', 'أخطاء التجويد', 'آخر تسميع (هجري)');
-    filteredStudents.forEach(student => {
-      const score = allStudentScores[student.id];
-      const records = dailyRecords.filter(
-        record => record.studentId === student.id && matchesHijriFilter(record.date || record.recordedAt)
+    if (isSaqaaReportMode) {
+      reportHeaders.push(
+        'اسم الطالبة',
+        'الحلقة',
+        'أيام البطاقة المنجزة',
+        'حفظ جديد (ص)',
+        'المراجعة التراكمية',
+        'الجلسات الأسبوعية',
+        'حالة الالتزام / التنبيه'
       );
-      const latestRec = records[records.length - 1];
-      const latestHijri = latestRec ? formatHijriShort(latestRec.date || latestRec.recordedAt) : '—';
-      reportRows.push([
-        ...appendStudent(student), records.length, score?.newMemorizationPagesDone ?? 0,
-        score?.revisionPagesDone ?? 0, `${score?.memorizationScore ?? 0} / ${score?.memorizationMax ?? 0}`,
-        score?.memorizationMistakesTotal ?? 0, score?.hintsTotal ?? 0, score?.tajweedErrorsTotal ?? 0, latestHijri
-      ]);
-    });
-  } else if (reportType === 'atqini') {
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const circle = circleById.get(student.circleId);
+        const saqaaSummary = getSaqaaStudentAbsenceSummary(
+          student.id,
+          attendanceRecords,
+          settings?.saqaaWeeklySessions
+        );
+        const autoSyncedPages = (score?.newMemorizationPagesDone ?? 0) > 0
+          ? (score?.newMemorizationPagesDone ?? 0)
+          : Number((saqaaSummary.dailyCompletedCount * (student.dailyMemorizationTarget === 'full_page' ? 1 : 0.5)).toFixed(2));
+        reportRows.push([
+          student.name,
+          circle?.name || '',
+          saqaaSummary.dailyCompletedCount,
+          autoSyncedPages,
+          `${score?.saqaaCumulativeDaysDone ?? 0} / ${score?.saqaaCumulativeDaysEligible ?? 0} يوم (${score?.saqaaCumulativeRevScore ?? 0} / ${score?.saqaaCumulativeRevMax ?? 15})`,
+          `${saqaaSummary.latestWeeklyStatus} — ${saqaaSummary.weeklyRecordedCount > 0 ? `${saqaaSummary.weeklyAvgGrade} / 10` : '—'}`,
+          saqaaSummary.complianceBadge
+        ]);
+        saqaaRowAlerts.push({ student, circleName: circle?.name || '', summary: saqaaSummary });
+      });
+    } else {
+      appendStudentHeader();
+      reportHeaders.push('أيام التسميع المسجلة', 'الحفظ الجديد المنجز (ص)', 'المراجعة المنجزة (ص)', 'درجة التسميع', 'الأخطاء', 'التنبيهات', 'أخطاء التجويد', 'آخر تسميع (هجري)');
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const records = dailyRecords.filter(
+          record => record.studentId === student.id && matchesHijriFilter(record.date || record.recordedAt)
+        );
+        const latestRec = records[records.length - 1];
+        const latestHijri = latestRec ? formatHijriShort(latestRec.date || latestRec.recordedAt) : '—';
+        reportRows.push([
+          ...appendStudent(student), records.length, score?.newMemorizationPagesDone ?? 0,
+          score?.revisionPagesDone ?? 0, `${score?.memorizationScore ?? 0} / ${score?.memorizationMax ?? 0}`,
+          score?.memorizationMistakesTotal ?? 0, score?.hintsTotal ?? 0, score?.tajweedErrorsTotal ?? 0, latestHijri
+        ]);
+        saqaaRowAlerts.push(null);
+      });
+    }
+  } else if (reportType === 'atqini' && !isSaqaaReportMode) {
     appendStudentHeader();
     reportHeaders.push('عدد الواجبات', 'المكتملة', 'قيد الإنجاز', 'لم تبدأ', 'درجة أتقني', 'التقييمات المرصودة', 'آخر تحديث (هجري)');
     filteredStudents.forEach(student => {
@@ -252,10 +371,15 @@ export const ReportsView: React.FC = () => {
         submissions.filter(submission => submission.status === 'not_started').length,
         `${score?.atqiniScore ?? 0} / ${score?.atqiniMax ?? 0}`, ratings || '—', latestHijri
       ]);
+      saqaaRowAlerts.push(null);
     });
   } else if (reportType === 'challenges') {
     appendStudentHeader();
-    reportHeaders.push('عدد المشاركات', 'المهام المنجزة', 'مجموع نقاط المشاركات', 'درجة التحديات', 'نقاط المراجعة الثنائية', 'آخر رصد (هجري)');
+    if (isSaqaaReportMode) {
+      reportHeaders.push('عدد المشاركات', 'المهام المنجزة', 'نقاط التحديات المستمرة', 'الدرجة الموزونة', 'آخر رصد (هجري)');
+    } else {
+      reportHeaders.push('عدد المشاركات', 'المهام المنجزة', 'مجموع نقاط المشاركات', 'درجة التحديات', 'نقاط المراجعة الثنائية', 'آخر رصد (هجري)');
+    }
     filteredStudents.forEach(student => {
       const score = allStudentScores[student.id];
       const submissions = studentChallengeSubmissions.filter(
@@ -268,10 +392,18 @@ export const ReportsView: React.FC = () => {
       const totalPoints = submissions.reduce((sum, submission) => sum + (submission.totalPointsEarned || 0), 0);
       const latestSub = submissions[submissions.length - 1];
       const latestHijri = latestSub ? formatHijriShort(latestSub.updatedAt || latestSub.evaluatedAt) : '—';
-      reportRows.push([
-        ...appendStudent(student), submissions.length, completedTasks, totalPoints,
-        `${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 0}`, score?.peerReviewScore ?? 0, latestHijri
-      ]);
+      if (isSaqaaReportMode) {
+        reportRows.push([
+          ...appendStudent(student), submissions.length, completedTasks, totalPoints,
+          `${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 0}`, latestHijri
+        ]);
+      } else {
+        reportRows.push([
+          ...appendStudent(student), submissions.length, completedTasks, totalPoints,
+          `${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 0}`, score?.peerReviewScore ?? 0, latestHijri
+        ]);
+      }
+      saqaaRowAlerts.push(null);
     });
   } else if (reportType === 'exams') {
     reportHeaders.push('الكود', 'اسم الطالبة', 'الحلقة', 'الاختبار', 'المقرر', 'حالة الاختبار', 'الدرجة', 'الدرجة العظمى', 'نسبة الاختبار', 'أخطاء الحفظ', 'أخطاء التجويد', 'التنبيهات', 'تاريخ التقييم (هجري)');
@@ -307,6 +439,7 @@ export const ReportsView: React.FC = () => {
           hasNumScore ? (result.warningsCount ?? 0) : '—',
           exam?.examDateHijri || formatHijriShort(result.evaluatedAt)
         ]);
+        saqaaRowAlerts.push(null);
       });
   } else if (reportType === 'outstanding') {
     appendStudentHeader();
@@ -317,49 +450,145 @@ export const ReportsView: React.FC = () => {
         ...appendStudent(student), `${score?.finalPercentage ?? 0}%`, score?.gradeLabel || '',
         score?.rankInCircle ?? '', `${score?.totalEarnedPoints ?? 0} / ${score?.totalPossiblePoints ?? 0}`
       ]);
+      saqaaRowAlerts.push(null);
     });
   } else if (reportType === 'at_risk') {
-    appendStudentHeader();
-    reportHeaders.push('النسبة النهائية', 'التقدير', 'غياب متكرر', 'لا توجد سجلات حفظ مرصودة', 'السبب المستند إلى السجل');
-    filteredStudents.filter(student => {
-      const score = allStudentScores[student.id];
-      return !!score?.hasFrequentAbsence || !!score?.hasUnrecordedLogs || (score?.finalPercentage ?? 0) < 60;
-    }).forEach(student => {
-      const score = allStudentScores[student.id];
-      const reasons = [
-        score?.hasFrequentAbsence ? 'غياب دون عذر متكرر' : '',
-        score?.hasUnrecordedLogs ? 'لا توجد سجلات تسميع' : '',
-        (score?.finalPercentage ?? 0) < 60 ? 'النسبة أقل من 60%' : ''
-      ].filter(Boolean).join('، ');
-      reportRows.push([
-        ...appendStudent(student), `${score?.finalPercentage ?? 0}%`, score?.gradeLabel || '',
-        score?.hasFrequentAbsence ? 'نعم' : 'لا', score?.hasUnrecordedLogs ? 'نعم' : 'لا', reasons
-      ]);
-    });
+    if (isSaqaaReportMode) {
+      reportHeaders.push(
+        'اسم الطالبة',
+        'الحلقة',
+        'المعلمة',
+        'لم تنجز (البطاقة اليومية)',
+        'غياب الجلسات الأسبوعية',
+        'النسبة النهائية / التقدير',
+        'حالة الالتزام / التنبيه'
+      );
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const circle = circleById.get(student.circleId);
+        const saqaaSummary = getSaqaaStudentAbsenceSummary(
+          student.id,
+          attendanceRecords,
+          settings?.saqaaWeeklySessions
+        );
+        const hasLowScore = (score?.totalPossiblePoints ?? 0) > 0 && (score?.finalPercentage ?? 0) < 60;
+        if (!saqaaSummary.isFlagged && !score?.hasUnrecordedLogs && !hasLowScore) return;
+        reportRows.push([
+          student.name,
+          circle?.name || '',
+          circle?.teacherName || '',
+          saqaaSummary.dailyUnexcusedCount,
+          saqaaSummary.weeklyUnexcusedCount,
+          `${score?.finalPercentage ?? 0}% — ${score?.gradeLabel || 'قيد الرصد'}`,
+          saqaaSummary.complianceBadge
+        ]);
+        saqaaRowAlerts.push({ student, circleName: circle?.name || '', summary: saqaaSummary });
+      });
+    } else {
+      appendStudentHeader();
+      reportHeaders.push('النسبة النهائية', 'التقدير', 'غياب متكرر', 'لا توجد سجلات حفظ مرصودة', 'السبب المستند إلى السجل');
+      filteredStudents.filter(student => {
+        const score = allStudentScores[student.id];
+        return !!score?.hasFrequentAbsence || !!score?.hasUnrecordedLogs || (score?.finalPercentage ?? 0) < 60;
+      }).forEach(student => {
+        const score = allStudentScores[student.id];
+        const reasons = [
+          score?.hasFrequentAbsence ? 'غياب دون عذر متكرر' : '',
+          score?.hasUnrecordedLogs ? 'لا توجد سجلات تسميع' : '',
+          (score?.finalPercentage ?? 0) < 60 ? 'النسبة أقل من 60%' : ''
+        ].filter(Boolean).join('، ');
+        reportRows.push([
+          ...appendStudent(student), `${score?.finalPercentage ?? 0}%`, score?.gradeLabel || '',
+          score?.hasFrequentAbsence ? 'نعم' : 'لا', score?.hasUnrecordedLogs ? 'نعم' : 'لا', reasons
+        ]);
+        saqaaRowAlerts.push(null);
+      });
+    }
   } else {
-    appendStudentHeader();
-    reportHeaders.push('المعلمة', 'الرفيقة', 'نسبة الحضور', 'حفظ جديد (ص)', 'مراجعة (ص)', 'أتقني', 'التحديات', 'الاختبار', 'النقاط المحصلة', 'النسبة النهائية', 'التقدير', 'الترتيب');
-    filteredStudents.forEach(student => {
-      const score = allStudentScores[student.id];
-      const circle = circleById.get(student.circleId);
-      const examCell =
-        score?.examStatus === 'examined'
-          ? `${score?.examScore ?? 0} / ${score?.examMax ?? 0}`
-          : score?.examStatus === 'absent_unexcused'
-            ? `0 / ${score?.examMax ?? 0} (غائبة)`
-            : score?.examStatus === 'exempt'
-              ? 'معفاة (—)'
-              : 'مؤجل / لم تختبر (—)';
-      reportRows.push([
-        ...appendStudent(student), circle?.teacherName || '', student.partnerStudentName || '—',
-        `${score?.attendanceRate ?? 0}%`, score?.newMemorizationPagesDone ?? 0, score?.revisionPagesDone ?? 0,
-        `${score?.atqiniScore ?? 0} / ${score?.atqiniMax ?? 0}`,
-        `${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 0}`,
-        examCell,
-        `${score?.totalEarnedPoints ?? 0} / ${score?.totalPossiblePoints ?? 0}`,
-        `${score?.finalPercentage ?? 0}%`, score?.gradeLabel || '', score?.rankInCircle ?? ''
-      ]);
-    });
+    if (isSaqaaReportMode) {
+      // Exact 12 columns aligned with Saqaa Al-Ghaym workflow & grading (no أتقني or Mishkat revision)
+      reportHeaders.push(
+        'اسم الطالبة',
+        'الحلقة',
+        'المعلمة',
+        'البطاقة اليومية (٥ أيام)',
+        'الإنجاز المبكر',
+        'حفظ جديد (ص)',
+        'المراجعة التراكمية',
+        'الجلسات الأسبوعية',
+        'التحديات المستمرة',
+        'الاختبار الختامي',
+        'النسبة النهائية / التقدير',
+        'حالة الالتزام / التنبيه'
+      );
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const circle = circleById.get(student.circleId);
+        const saqaaSummary = getSaqaaStudentAbsenceSummary(
+          student.id,
+          attendanceRecords,
+          settings?.saqaaWeeklySessions
+        );
+        const dailyCardCell = `${saqaaSummary.dailyCompletionRate}% (أنجزت ${saqaaSummary.dailyCompletedCount} / بعذر ${saqaaSummary.dailyExcusedCount} / لم تنجز ${saqaaSummary.dailyUnexcusedCount})`;
+        const earlyPrepCell = `${saqaaSummary.dailyEarlyCount} بطاقة (${score?.saqaaEarlyPrepScore ?? 0} / ${score?.saqaaEarlyPrepMax ?? 10})`;
+        const autoSyncedPages = (score?.newMemorizationPagesDone ?? 0) > 0
+          ? (score?.newMemorizationPagesDone ?? 0)
+          : Number((saqaaSummary.dailyCompletedCount * (student.dailyMemorizationTarget === 'full_page' ? 1 : 0.5)).toFixed(2));
+        const cumulativeRevCell = `${score?.saqaaCumulativeDaysDone ?? 0} / ${score?.saqaaCumulativeDaysEligible ?? 0} يوم (${score?.saqaaCumulativeRevScore ?? 0} / ${score?.saqaaCumulativeRevMax ?? 15})`;
+        const weeklyCell = `${saqaaSummary.latestWeeklyStatus} — ${saqaaSummary.weeklyRecordedCount > 0 ? `${saqaaSummary.weeklyAvgGrade} / 10` : '—'}`;
+        const challengesCell = `${score?.saqaaChallengesEarnedRaw ?? 0} نقطة (${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 10})`;
+        const examCell =
+          score?.examStatus === 'examined'
+            ? `${score?.examScore ?? 0} / ${score?.examMax ?? 0}`
+            : score?.examStatus === 'absent_unexcused'
+              ? `0 / ${score?.examMax ?? 0} (غائبة)`
+              : score?.examStatus === 'exempt'
+                ? 'معفاة (—)'
+                : 'مؤجل / لم تختبر (—)';
+        const finalGradeCell = `${score?.finalPercentage ?? 0}% — ${score?.gradeLabel || 'قيد الرصد'}`;
+
+        reportRows.push([
+          student.name,
+          circle?.name || '',
+          circle?.teacherName || '',
+          dailyCardCell,
+          earlyPrepCell,
+          `${autoSyncedPages} ص`,
+          cumulativeRevCell,
+          weeklyCell,
+          challengesCell,
+          examCell,
+          finalGradeCell,
+          saqaaSummary.complianceBadge
+        ]);
+        saqaaRowAlerts.push({ student, circleName: circle?.name || '', summary: saqaaSummary });
+      });
+    } else {
+      appendStudentHeader();
+      reportHeaders.push('المعلمة', 'الرفيقة', 'نسبة الحضور', 'حفظ جديد (ص)', 'مراجعة (ص)', 'أتقني', 'التحديات', 'الاختبار', 'النقاط المحصلة', 'النسبة النهائية', 'التقدير', 'الترتيب');
+      filteredStudents.forEach(student => {
+        const score = allStudentScores[student.id];
+        const circle = circleById.get(student.circleId);
+        const examCell =
+          score?.examStatus === 'examined'
+            ? `${score?.examScore ?? 0} / ${score?.examMax ?? 0}`
+            : score?.examStatus === 'absent_unexcused'
+              ? `0 / ${score?.examMax ?? 0} (غائبة)`
+              : score?.examStatus === 'exempt'
+                ? 'معفاة (—)'
+                : 'مؤجل / لم تختبر (—)';
+        reportRows.push([
+          ...appendStudent(student), circle?.teacherName || '', student.partnerStudentName || '—',
+          `${score?.attendanceRate ?? 0}%`, score?.newMemorizationPagesDone ?? 0, score?.revisionPagesDone ?? 0,
+          `${score?.atqiniScore ?? 0} / ${score?.atqiniMax ?? 0}`,
+          `${score?.challengesScore ?? 0} / ${score?.challengesMax ?? 0}`,
+          examCell,
+          `${score?.totalEarnedPoints ?? 0} / ${score?.totalPossiblePoints ?? 0}`,
+          `${score?.finalPercentage ?? 0}%`, score?.gradeLabel || '', score?.rankInCircle ?? ''
+        ]);
+        saqaaRowAlerts.push(null);
+      });
+    }
   }
 
   const handleExportCSV = () => {
@@ -418,14 +647,24 @@ export const ReportsView: React.FC = () => {
           <div>
             <label className="block text-xs font-bold text-stone-700 mb-1">نوع التقرير المطلوب:</label>
             <select value={reportType} onChange={event => setReportType(event.target.value)} className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-[#8E5364]">
-              <option value="comprehensive_scores">التقرير الشامل للدرجات والنسب المئوية والترتيب</option>
-              <option value="attendance">تقرير الحضور والغياب والتحضير المبكر</option>
-              <option value="memorization">تقرير إنجاز الحفظ والمراجعة والأخطاء</option>
-              <option value="atqini">تقرير واجبات التجويد «أتقني»</option>
-              <option value="challenges">تقرير نقاط تحدي الخميس والمراجعة الثنائية</option>
-              <option value="exams">تقرير نتائج الاختبارات الشهرية</option>
+              <option value="comprehensive_scores">التقرير الشامل للدرجات والنسب المئوية والتقدير</option>
+              <option value="attendance">
+                {isSaqaaReportMode ? 'تقرير البطاقة اليومية والإنجاز المبكر' : 'تقرير الحضور والغياب والتحضير المبكر'}
+              </option>
+              <option value="memorization">
+                {isSaqaaReportMode ? 'تقرير الحفظ الجديد والمراجعة التراكمية والجلسات' : 'تقرير إنجاز الحفظ والمراجعة والأخطاء'}
+              </option>
+              {!isSaqaaReportMode && <option value="atqini">تقرير واجبات التجويد «أتقني»</option>}
+              <option value="challenges">
+                {isSaqaaReportMode ? 'تقرير التحديات المستمرة' : 'تقرير نقاط تحدي الخميس والمراجعة الثنائية'}
+              </option>
+              <option value="exams">
+                {isSaqaaReportMode ? 'تقرير نتائج الاختبار الختامي' : 'تقرير نتائج الاختبارات الشهرية'}
+              </option>
               <option value="outstanding">تقرير نجمات المقرأة المتميزات</option>
-              <option value="at_risk">تقرير الطالبات بحاجة لمتابعة ورعاية</option>
+              <option value="at_risk">
+                {isSaqaaReportMode ? 'تقرير الإنذارات والاستبعاد والمتابعة' : 'تقرير الطالبات بحاجة لمتابعة ورعاية'}
+              </option>
             </select>
           </div>
           <div>
@@ -478,7 +717,9 @@ export const ReportsView: React.FC = () => {
                   <span className="text-stone-400">•</span>
                   <span className="font-semibold text-stone-700">{item.weekLabel}</span>
                   <span className="px-1.5 py-0.5 rounded-md bg-white border border-stone-200 text-[10px] text-stone-600">
-                    حضور: {item.attendanceCount} | تسميع: {item.recitationCount} | أتقني: {item.homeworkCount}
+                    {isSaqaaReportMode
+                      ? `بطاقات يومية: ${item.attendanceCount} | جلسات أسبوعية: ${item.recitationCount}`
+                      : `حضور: ${item.attendanceCount} | تسميع: ${item.recitationCount} | أتقني: ${item.homeworkCount}`}
                   </span>
                 </div>
               ))}
@@ -514,48 +755,99 @@ export const ReportsView: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
-              {reportRows.map((row, rowIndex) => (
-                <tr key={`${reportType}-${rowIndex}`} className="hover:bg-[#FCF9FA] transition">
-                  <td className="p-3 font-semibold text-stone-400">{rowIndex + 1}</td>
-                  {row.map((value, columnIndex) => {
-                    const header = reportHeaders[columnIndex] || '';
-                    const isStudentName = header === 'اسم الطالبة' || header === 'الرفيقة';
-                    const isCode = header === 'الكود';
-                    const isTeacher = header === 'المعلمة';
-                    const isScoreOrMetric =
-                      header.includes('درجة') ||
-                      header.includes('النسبة') ||
-                      header.includes('النقاط') ||
-                      header.includes('أيام') ||
-                      header.includes('غياب') ||
-                      header.includes('أخطاء') ||
-                      header.includes('التنبيهات') ||
-                      header.includes('الترتيب') ||
-                      header.includes('المشاركات') ||
-                      header.includes('الواجبات') ||
-                      header.includes('الحفظ') ||
-                      header.includes('المراجعة') ||
-                      header.includes('المكتملة') ||
-                      header.includes('بطاقات');
+              {reportRows.map((row, rowIndex) => {
+                const rowAlert = saqaaRowAlerts[rowIndex];
+                return (
+                  <tr key={`${reportType}-${rowIndex}`} className="hover:bg-[#FCF9FA] transition">
+                    <td className="p-3 font-semibold text-stone-400">{rowIndex + 1}</td>
+                    {row.map((value, columnIndex) => {
+                      const header = reportHeaders[columnIndex] || '';
+                      const isStudentName = header === 'اسم الطالبة' || header === 'الرفيقة';
+                      const isCode = header === 'الكود';
+                      const isTeacher = header === 'المعلمة';
+                      const isStatusAlert = header === 'حالة الالتزام / التنبيه';
+                      const isScoreOrMetric =
+                        !isStatusAlert && (
+                          header.includes('درجة') ||
+                          header.includes('النسبة') ||
+                          header.includes('النقاط') ||
+                          header.includes('أيام') ||
+                          header.includes('غياب') ||
+                          header.includes('أخطاء') ||
+                          header.includes('التنبيهات') ||
+                          header.includes('الترتيب') ||
+                          header.includes('المشاركات') ||
+                          header.includes('الواجبات') ||
+                          header.includes('الحفظ') ||
+                          header.includes('حفظ') ||
+                          header.includes('المراجعة') ||
+                          header.includes('المكتملة') ||
+                          header.includes('بطاقات') ||
+                          header.includes('البطاقة اليومية') ||
+                          header.includes('الإنجاز المبكر') ||
+                          header.includes('الجلسات الأسبوعية') ||
+                          header.includes('التحديات') ||
+                          header.includes('الاختبار')
+                        );
 
-                    return (
-                      <td key={`${rowIndex}-${columnIndex}`} className="p-3 text-stone-700">
-                        {isStudentName ? (
-                          <span className="font-bold privacy-student-name">{value}</span>
-                        ) : isCode ? (
-                          <span className="font-mono text-[11px] privacy-phone">{value}</span>
-                        ) : isTeacher ? (
-                          <span className="privacy-teacher-name">{value}</span>
-                        ) : isScoreOrMetric && value !== '—' && value !== '' ? (
-                          <span className="privacy-score-digit">{value}</span>
-                        ) : (
-                          <span>{value}</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
+                      return (
+                        <td key={`${rowIndex}-${columnIndex}`} className="p-3 text-stone-700">
+                          {isStatusAlert && rowAlert ? (
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-[160px]">
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border inline-flex items-center gap-1 ${
+                                  rowAlert.summary.complianceLevel === 'ok'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : rowAlert.summary.complianceLevel === 'warning'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                      : 'bg-rose-50 text-rose-700 border-rose-300'
+                                }`}
+                              >
+                                {rowAlert.summary.complianceBadge}
+                              </span>
+                              {rowAlert.summary.isFlagged && rowAlert.summary.complianceLevel !== 'ok' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setWarningModalTarget({
+                                      studentId: rowAlert.student.id,
+                                      studentName: rowAlert.student.name,
+                                      circleName: rowAlert.circleName,
+                                      phone: rowAlert.student.phone,
+                                      badgeText: rowAlert.summary.complianceBadge,
+                                      severity: rowAlert.summary.complianceLevel as Exclude<typeof rowAlert.summary.complianceLevel, 'ok'>,
+                                      reasonText: rowAlert.summary.warningReasonText
+                                    })
+                                  }
+                                  className={`no-print px-2 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer active:scale-95 whitespace-nowrap ${
+                                    rowAlert.summary.complianceLevel === 'warning'
+                                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                                  }`}
+                                  title="فتح رسالة تنبيه الطالبة قبل الاستبعاد"
+                                >
+                                  <MessageCircle className="w-3 h-3 shrink-0" />
+                                  <span>رسالة تنبيه</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : isStudentName ? (
+                            <span className="font-bold privacy-student-name">{value}</span>
+                          ) : isCode ? (
+                            <span className="font-mono text-[11px] privacy-phone">{value}</span>
+                          ) : isTeacher ? (
+                            <span className="privacy-teacher-name">{value}</span>
+                          ) : isScoreOrMetric && value !== '—' && value !== '' ? (
+                            <span className="privacy-score-digit">{value}</span>
+                          ) : (
+                            <span>{value}</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
               {reportRows.length === 0 && <tr><td colSpan={reportHeaders.length + 1} className="p-8 text-center text-stone-400">لا توجد بيانات مسجلة لهذا التقرير ضمن المرشحات الهجرية المحددة.</td></tr>}
             </tbody>
           </table>
@@ -566,6 +858,12 @@ export const ReportsView: React.FC = () => {
           <div>اعتماد قائدة المقرأة: {settings.leaderName}</div>
         </div>
       </div>
+
+      <SaqaaWarningModal
+        target={warningModalTarget}
+        onClose={() => setWarningModalTarget(null)}
+        showToast={showToast}
+      />
     </div>
   );
 };

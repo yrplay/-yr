@@ -5,7 +5,14 @@ import {
   AlertCircle, Shield, Award, Check, RotateCcw, Trash2,
   Scale, SlidersHorizontal, AlertTriangle
 } from 'lucide-react';
-import { GradingItemConfig, isMishkatTrack, TrackGradingConfig } from '../types';
+import {
+  GradingItemConfig,
+  isMishkatTrack,
+  isSaqaaTrack,
+  buildDefaultSaqaaGradingConfig,
+  isLegacyMishkatClonedSaqaaConfig,
+  TrackGradingConfig
+} from '../types';
 
 export const GradingSystemView: React.FC = () => {
   const {
@@ -14,7 +21,14 @@ export const GradingSystemView: React.FC = () => {
   } = useApp();
 
   const getTrackConfig = (trackId: string): TrackGradingConfig => {
+    const targetTrack = tracks.find(t => t.id === trackId) || null;
     const found = gradingConfigs.find(g => g.trackId === trackId);
+    if (isSaqaaTrack(targetTrack)) {
+      if (!found || isLegacyMishkatClonedSaqaaConfig(found)) {
+        return buildDefaultSaqaaGradingConfig(trackId, found || gradingConfigs[0]);
+      }
+      return JSON.parse(JSON.stringify(found));
+    }
     if (found) {
       return JSON.parse(JSON.stringify(found));
     }
@@ -87,17 +101,22 @@ export const GradingSystemView: React.FC = () => {
 
   // Sync state cleanly without clobbering in-progress user changes
   React.useEffect(() => {
+    const activeTrackObj = tracks.find(t => t.id === selectedTrackId) || null;
     if (currentTrackIdRef.current !== selectedTrackId) {
       currentTrackIdRef.current = selectedTrackId;
       setIsDirty(false);
       setConfigState(getTrackConfig(selectedTrackId));
-    } else if (!isDirty && (!configState.items || configState.items.length === 0)) {
+    } else if (
+      !isDirty &&
+      ((!configState.items || configState.items.length === 0) ||
+        (isSaqaaTrack(activeTrackObj) && isLegacyMishkatClonedSaqaaConfig(configState)))
+    ) {
       const fresh = getTrackConfig(selectedTrackId);
       if (fresh.items && fresh.items.length > 0) {
         setConfigState(fresh);
       }
     }
-  }, [selectedTrackId, gradingConfigs]);
+  }, [selectedTrackId, gradingConfigs, tracks]);
 
   const handleSelectTrack = (trackId: string) => {
     if (trackId === selectedTrackId) return;
@@ -122,10 +141,14 @@ export const GradingSystemView: React.FC = () => {
   const handleSaveConfig = async () => {
     setSaving(true);
     try {
+      const activeTrackObj = tracks.find(t => t.id === selectedTrackId) || null;
       const payloadToSave: TrackGradingConfig = {
         ...configState,
         trackId: selectedTrackId,
-        id: configState.id || `gc-${selectedTrackId}`
+        id: configState.id || `gc-${selectedTrackId}`,
+        ...(isSaqaaTrack(activeTrackObj)
+          ? { saqaaSchemaVersion: configState.saqaaSchemaVersion || 2 }
+          : {})
       };
       await updateGradingConfig(selectedTrackId, payloadToSave);
       setConfigState(payloadToSave);
@@ -203,17 +226,22 @@ export const GradingSystemView: React.FC = () => {
     if (currentTotal === 0) {
       const equalShare = Math.floor(100 / activeItems.length);
       const remainder = 100 - (equalShare * activeItems.length);
-      updated = configState.items.map((item, idx) => {
+      let activeIdx = 0;
+      updated = configState.items.map(item => {
         if (!item.includesInFinalGrade) return item;
-        return { ...item, weightPercentage: equalShare + (idx === 0 ? remainder : 0) };
+        const share = equalShare + (activeIdx === 0 ? remainder : 0);
+        activeIdx++;
+        return { ...item, weightPercentage: share };
       });
     } else {
       let runningTotal = 0;
-      updated = configState.items.map((item, idx) => {
+      let activeIdx = 0;
+      updated = configState.items.map(item => {
         if (!item.includesInFinalGrade) return item;
         const raw = (Number(item.weightPercentage) / currentTotal) * 100;
-        const rounded = idx === activeItems.length - 1 ? (100 - runningTotal) : Math.round(raw);
+        const rounded = activeIdx === activeItems.length - 1 ? (100 - runningTotal) : Math.round(raw);
         runningTotal += rounded;
+        activeIdx++;
         return { ...item, weightPercentage: Math.max(0, rounded) };
       });
     }

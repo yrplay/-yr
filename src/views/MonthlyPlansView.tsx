@@ -16,7 +16,11 @@ import {
   isSaqaaTrack,
   isMishkatTrack
 } from '../types';
-import { summarizeDailyPageProgress } from '../services/recitationProgress';
+import {
+  summarizeDailyPageProgress,
+  resolveSaqaaDailyPageTarget,
+  summarizeSaqaaDailyCardPages
+} from '../services/recitationProgress';
 import {
   normalizeActiveTrackId,
   stripTrackThemeSuffix,
@@ -158,7 +162,7 @@ const parseDailyStepFromLegacy = (branch: any, fallback: number, isNewMem: boole
 
 export const MonthlyPlansView: React.FC = () => {
   const {
-    monthlyPlans, studentPlans, students, circles, tracks, dailyRecords, settings,
+    monthlyPlans, studentPlans, students, circles, tracks, dailyRecords, attendanceRecords, settings,
     createMonthlyPlan, updateMonthlyPlan, duplicateMonthlyPlan, deleteMonthlyPlan, saveStudentPlan,
     showToast, selectedTrackId
   } = useApp();
@@ -280,6 +284,7 @@ export const MonthlyPlansView: React.FC = () => {
     weeklyExamDays: string[];
     thursdayChallengeOptional: boolean;
     thursdayChallengeEnabled: boolean;
+    planChallengeRules: Array<{ id: string; title: string; enabled: boolean }>;
   }>({
     title: '',
     trackId: activeTrackId || tracks[0]?.id || 't-1',
@@ -293,12 +298,14 @@ export const MonthlyPlansView: React.FC = () => {
     weeklyScheduleMode: 'standard',
     weeklyExamDays: [],
     thursdayChallengeOptional: false,
-    thursdayChallengeEnabled: true
+    thursdayChallengeEnabled: true,
+    planChallengeRules: []
   });
+  const [newPlanChallengeRuleTitle, setNewPlanChallengeRuleTitle] = useState('');
 
   const selectedStudent = availableStudents.find(s => s.id === selectedStudentId) || availableStudents[0];
 
-  // حساب الصفحات المنجزة تلقائياً من سجل الحفظ والتسميع للطالبة المحددة
+  // حساب الصفحات المنجزة تلقائياً من سجل الحفظ والتسميع (أو البطاقة اليومية في سقاء الغيم) للطالبة المحددة
   const autoProgress = useMemo(() => {
     if (!selectedStudent) {
       return {
@@ -311,8 +318,27 @@ export const MonthlyPlansView: React.FC = () => {
     const studentDailyRecords = (dailyRecords || []).filter(
       r => r.studentId === selectedStudent.id && r.status === 'completed'
     );
-    return summarizeDailyPageProgress(studentDailyRecords);
-  }, [dailyRecords, selectedStudent]);
+    const baseProgress = summarizeDailyPageProgress(studentDailyRecords);
+    if (isSaqaaMode) {
+      const currentMonthSp = studentPlans.find(
+        sp => sp.studentId === selectedStudent.id && sp.monthlyPlanId === currentPlan?.id
+      );
+      const existingSp = currentMonthSp || studentPlans.find(sp => sp.studentId === selectedStudent.id);
+      const saqaaDailyTarget = resolveSaqaaDailyPageTarget(selectedStudent, existingSp);
+      const studentAttRecords = (attendanceRecords || []).filter(a => a.studentId === selectedStudent.id);
+      const saqaaCardPages = summarizeSaqaaDailyCardPages(
+        studentAttRecords,
+        studentDailyRecords,
+        saqaaDailyTarget
+      );
+      return {
+        ...baseProgress,
+        newMemorizationPagesDone:
+          Math.round((baseProgress.newMemorizationPagesDone + saqaaCardPages) * 100) / 100
+      };
+    }
+    return baseProgress;
+  }, [dailyRecords, attendanceRecords, selectedStudent, isSaqaaMode, studentPlans, currentPlan?.id]);
 
   // حالة تعديل مقرر الطالبة الفردي (الفروع الثلاثة المستقلة)
   const [editingStudentPlan, setEditingStudentPlan] = useState(false);
@@ -703,9 +729,17 @@ export const MonthlyPlansView: React.FC = () => {
   };
 
   const handleOpenPlanModal = (plan?: MonthlyPlan) => {
+    setNewPlanChallengeRuleTitle('');
     if (plan) {
       const planTrack = tracks.find(t => t.id === plan.trackId);
       const isPlanSaqaa = isSaqaaTrack(planTrack);
+      const defaultSaqaaChallengeRules = [
+        {
+          id: 'saqaa-plan-ch-1',
+          title: 'تحديات مستمرة ومرنة (يومية، تنافسية بين المجموعات، وفردية)',
+          enabled: plan.thursdayChallengeEnabled ?? true
+        }
+      ];
       setEditingPlan(plan);
       setPlanForm({
         title: plan.title,
@@ -718,9 +752,14 @@ export const MonthlyPlansView: React.FC = () => {
         scheduleDays: plan.scheduleDays || (isPlanSaqaa ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'] : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء']),
         thursdayFocus: plan.thursdayFocus,
         weeklyScheduleMode: plan.weeklyScheduleMode || (isPlanSaqaa ? 'saqaa_5_days' : 'standard'),
-        weeklyExamDays: plan.weeklyExamDays || (isPlanSaqaa ? ['السبت', 'الأحد'] : []),
+        weeklyExamDays: plan.weeklyExamDays || (isPlanSaqaa ? ['السبت', 'الخميس'] : []),
         thursdayChallengeOptional: plan.thursdayChallengeOptional ?? isPlanSaqaa,
-        thursdayChallengeEnabled: plan.thursdayChallengeEnabled ?? !isPlanSaqaa
+        thursdayChallengeEnabled: plan.thursdayChallengeEnabled ?? !isPlanSaqaa,
+        planChallengeRules: isPlanSaqaa
+          ? (Array.isArray(plan.planChallengeRules) && plan.planChallengeRules.length > 0
+              ? plan.planChallengeRules.map(r => ({ ...r }))
+              : defaultSaqaaChallengeRules)
+          : (plan.planChallengeRules || [])
       });
     } else {
       const targetTrackId = activeTrackId || tracks[0]?.id || 't-1';
@@ -732,17 +771,26 @@ export const MonthlyPlansView: React.FC = () => {
         trackId: targetTrackId,
         hijriMonth: isTargetSaqaa ? 'رجب - شعبان' : 'جمادى الآخرة',
         hijriYear: isTargetSaqaa ? '1448' : '1446',
-        startDateHijri: isTargetSaqaa ? '١٨ رجب' : '١ جمادى الآخرة',
-        endDateHijri: isTargetSaqaa ? '١٥ شعبان' : '٣٠ جمادى الآخرة',
-        examDateHijri: isTargetSaqaa ? 'نهاية كل أسبوع (السبت أو الأحد)' : '٢٥ جمادى الآخرة',
+        startDateHijri: isTargetSaqaa ? '17 رجب' : '١ جمادى الآخرة',
+        endDateHijri: isTargetSaqaa ? '15 شعبان' : '٣٠ جمادى الآخرة',
+        examDateHijri: isTargetSaqaa ? 'نهاية كل أسبوع (السبت أو الخميس)' : '٢٥ جمادى الآخرة',
         scheduleDays: isTargetSaqaa ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'] : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
         thursdayFocus: isTargetSaqaa
-          ? 'تحدي الخميس (اختياري) • الجمعة إجازة'
+          ? 'تحديات مستمرة ومرنة • الجمعة إجازة'
           : 'مخصص للتحديات والمراجعة الثنائية بحسب التحدي المعتمد',
         weeklyScheduleMode: isTargetSaqaa ? 'saqaa_5_days' : 'standard',
-        weeklyExamDays: isTargetSaqaa ? ['السبت', 'الأحد'] : [],
+        weeklyExamDays: isTargetSaqaa ? ['السبت', 'الخميس'] : [],
         thursdayChallengeOptional: isTargetSaqaa,
-        thursdayChallengeEnabled: !isTargetSaqaa
+        thursdayChallengeEnabled: true,
+        planChallengeRules: isTargetSaqaa
+          ? [
+              {
+                id: 'saqaa-plan-ch-1',
+                title: 'تحديات مستمرة ومرنة (يومية، تنافسية بين المجموعات، وفردية)',
+                enabled: true
+              }
+            ]
+          : []
       });
     }
     setPlanModalOpen(true);
@@ -750,10 +798,33 @@ export const MonthlyPlansView: React.FC = () => {
 
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    const modalTrack = tracks.find(t => t.id === planForm.trackId);
+    const isModalSaqaa = isSaqaaTrack(modalTrack);
+    const cleanedRules = (planForm.planChallengeRules || [])
+      .map(r => ({
+        id: r.id || `plan-ch-${Date.now()}`,
+        title: (r.title || '').trim(),
+        enabled: r.enabled !== false
+      }))
+      .filter(r => r.title.length > 0);
+    const activeRuleTitles = cleanedRules.filter(r => r.enabled).map(r => r.title);
+    const payload = {
+      ...planForm,
+      ...(isModalSaqaa
+        ? {
+            planChallengeRules: cleanedRules,
+            thursdayChallengeEnabled: cleanedRules.some(r => r.enabled),
+            thursdayFocus:
+              activeRuleTitles.length > 0
+                ? `${activeRuleTitles[0]} • الجمعة إجازة`
+                : 'الجمعة إجازة أسبوعية'
+          }
+        : {})
+    };
     if (editingPlan) {
-      await updateMonthlyPlan(editingPlan.id, planForm);
+      await updateMonthlyPlan(editingPlan.id, payload);
     } else {
-      const created = await createMonthlyPlan(planForm);
+      const created = await createMonthlyPlan(payload);
       setSelectedPlanId(created.id);
     }
     setPlanModalOpen(false);
@@ -771,11 +842,11 @@ export const MonthlyPlansView: React.FC = () => {
     await deleteMonthlyPlan(planIdToDelete);
   };
 
-  // الحسابات التلقائية لنسب الإنجاز لكل فرع (مع دعم الكسور العشرية مثل 4.25، 7.5، 12.75، 23.5 دون تقريب لأعداد صحيحة)
+  // الحسابات التلقائية لنسب الإنجاز لكل فرع (مع دعم الكسور العشرية — وفي سقاء الغيم يُحتسب الحفظ الجديد فقط)
   const isNewEnabled = studentPlanForm.newMemorization.enabled !== false;
   const isFreeMem = Boolean(studentPlanForm.newMemorization.isFreeMemorization);
-  const isMinorEnabled = studentPlanForm.minorRevision.enabled !== false;
-  const isTamkeenEnabled = studentPlanForm.tamkeenRevision.enabled !== false;
+  const isMinorEnabled = !isSaqaaMode && studentPlanForm.minorRevision.enabled !== false;
+  const isTamkeenEnabled = !isSaqaaMode && studentPlanForm.tamkeenRevision.enabled !== false;
   const isMinorNoorania = !!studentPlanForm.minorRevision.isNoorania || studentPlanForm.minorRevision.revisionType === 'نورانية';
 
   const parseDecimalTarget = (val: any, fallback: number): number => {
@@ -783,7 +854,7 @@ export const MonthlyPlansView: React.FC = () => {
     return Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : fallback;
   };
 
-  const newTarget = isNewEnabled && !isFreeMem ? parseDecimalTarget(studentPlanForm.newMemorization.targetPages, 8) : 0;
+  const newTarget = isNewEnabled && !isFreeMem ? parseDecimalTarget(studentPlanForm.newMemorization.targetPages, isSaqaaMode ? 10 : 8) : 0;
   const minorTarget = isMinorEnabled ? parseDecimalTarget(studentPlanForm.minorRevision.targetPages, isMinorNoorania ? 6 : 4) : 0;
   const tamkeenTarget = isTamkeenEnabled ? parseDecimalTarget(studentPlanForm.tamkeenRevision.targetPages, 4) : 0;
 
@@ -1472,7 +1543,7 @@ export const MonthlyPlansView: React.FC = () => {
           </div>
           <p className="text-xs text-stone-500">
             {isSaqaaMode
-              ? '٥ أيام حفظ ذاتي + يوم الجمعة إجازة + التسميع والاختبار الأسبوعي (السبت أو الأحد — صفر حفظ جديد) مع خيار تحديات الخميس الاختياري'
+              ? '٥ أيام حفظ ذاتي + يوم الجمعة إجازة + التسميع الأسبوعي (السبت أو الخميس حسب الحلقة — بدون مهام يومية) مع تحديات مستمرة ومرنة'
               : 'تقسيم ثلاثي مستقل (الحفظ الجديد • المراجعة الصغرى أو القاعدة النورانية • مراجعة التمكين) مع التحكم بالتفعيل والمقدار اليومي واحتساب الإنجاز تلقائياً من سجل التسميع'}
           </p>
         </div>
@@ -1695,16 +1766,32 @@ export const MonthlyPlansView: React.FC = () => {
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#EFE8E2]">
-                  <div className="text-[11px] text-stone-600 mb-0.5 font-medium">
-                    {isCurrentPlanSaqaa ? 'تحديات الخميس:' : 'يوم الخميس:'}
+                  <div className="flex items-center justify-between gap-1 mb-0.5">
+                    <span className="text-[11px] text-stone-600 font-medium">
+                      {isCurrentPlanSaqaa ? 'التحديات المعتمدة:' : 'يوم الخميس:'}
+                    </span>
+                    {isCurrentPlanSaqaa && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPlanModal(currentPlan)}
+                        title="تعديل ضوابط التحديات في الخطة"
+                        className="p-0.5 text-[#8E5364] hover:bg-white rounded cursor-pointer"
+                      >
+                        <Edit className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
                   <div className="text-sm font-bold text-[#7A4B37] inline-flex items-center gap-1">
                     <span>
                       {isCurrentPlanSaqaa
-                        ? (currentPlan.thursdayChallengeEnabled ? 'اختياري (مفعّل)' : 'اختياري (غير مفروض)')
+                        ? (() => {
+                            const activeRules = (currentPlan.planChallengeRules || []).filter(r => r.enabled);
+                            if (activeRules.length > 0) return activeRules[0].title;
+                            return currentPlan.thursdayChallengeEnabled ? 'تحديات مستمرة ومرنة' : 'تحديات غير مفعّلة';
+                          })()
                         : 'التحديات والمراجعة الثنائية'}
                     </span>
-                    <HeartHandshake className="w-3.5 h-3.5 text-[#9A5643]" />
+                    <HeartHandshake className="w-3.5 h-3.5 text-[#9A5643] shrink-0" />
                   </div>
                   <div className="text-[10px] text-stone-500 mt-0.5">{currentPlan.thursdayFocus}</div>
                 </div>
@@ -1715,11 +1802,11 @@ export const MonthlyPlansView: React.FC = () => {
                   </div>
                   <div className="text-sm font-bold text-[#2D5A43]">
                     {isCurrentPlanSaqaa
-                      ? `${currentPlan.weeklyExamDays?.join(' أو ') || 'السبت أو الأحد'}`
+                      ? `${currentPlan.weeklyExamDays?.join(' أو ') || 'السبت أو الخميس'}`
                       : currentPlan.examDateHijri}
                   </div>
                   <div className="text-[10px] text-stone-500 mt-0.5">
-                    {isCurrentPlanSaqaa ? 'صفر حفظ جديد • تقييم الأسبوع' : 'في ختام الخطة الشهرية'}
+                    {isCurrentPlanSaqaa ? 'جلسة واحدة أسبوعياً • بدون مهام يومية' : 'في ختام الخطة الشهرية'}
                   </div>
                 </div>
               </div>
@@ -1960,7 +2047,7 @@ export const MonthlyPlansView: React.FC = () => {
                   <span>مؤشر إنجاز الخطة الشهرية التلقائي للطالبة (<span className="privacy-student-name">{selectedStudent?.name}</span>)</span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
                     <Zap className="w-3 h-3 text-[#9A5643]" />
-                    <span>يُحتسب تلقائياً من سجل التسميع</span>
+                    <span>{isSaqaaMode ? 'يُحتسب تلقائياً من البطاقة اليومية (أنجزت / إنجاز مبكر)' : 'يُحتسب تلقائياً من سجل التسميع'}</span>
                   </span>
                 </div>
                 <span className="font-extrabold text-[#7B3F30]" style={{ color: '#7B3F30' }}>
@@ -1992,10 +2079,10 @@ export const MonthlyPlansView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+          <div className={`grid grid-cols-1 ${isSaqaaMode ? '' : 'sm:grid-cols-3'} gap-2 pt-1 text-[11px]`}>
             <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white border border-stone-200/70">
               <span className="text-stone-600 font-bold">
-                {isFreeMem ? '١. الحفظ الحر:' : '١. الحفظ الجديد:'}
+                {isFreeMem ? '١. الحفظ الحر:' : isSaqaaMode ? 'الحفظ الجديد (المقرر الذاتي):' : '١. الحفظ الجديد:'}
               </span>
               <span className="font-extrabold text-[#7B3F30] inline-flex items-center gap-1" style={{ color: '#7B3F30' }}>
                 {!isNewEnabled
@@ -2010,42 +2097,52 @@ export const MonthlyPlansView: React.FC = () => {
                     : `${newDone} من ${newTarget} وجه (${newPercent}%)`}
               </span>
             </div>
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white border border-stone-200/70">
-              <span className="text-stone-600 font-bold">
-                {isMinorNoorania ? '٢. مسار القاعدة النورانية:' : '٢. المراجعة الصغرى:'}
-              </span>
-              <span className="font-extrabold text-[#7B3F30]" style={{ color: '#7B3F30' }}>
-                {isMinorEnabled
-                  ? `${minorDone} من ${minorTarget} ${isMinorNoorania ? 'درس/ص' : 'وجه'} (${minorPercent}%)`
-                  : 'معطّل لهذا الشهر'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white border border-stone-200/70">
-              <span className="text-stone-600 font-bold">٣. مراجعة التمكين:</span>
-              <span className="font-extrabold text-[#7B3F30]" style={{ color: '#7B3F30' }}>
-                {isTamkeenEnabled ? `${tamkeenDone} من ${tamkeenTarget} وجه (${tamkeenPercent}%)` : 'معطّل لهذا الشهر'}
-              </span>
-            </div>
+            {!isSaqaaMode && (
+              <>
+                <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white border border-stone-200/70">
+                  <span className="text-stone-600 font-bold">
+                    {isMinorNoorania ? '٢. مسار القاعدة النورانية:' : '٢. المراجعة الصغرى:'}
+                  </span>
+                  <span className="font-extrabold text-[#7B3F30]" style={{ color: '#7B3F30' }}>
+                    {isMinorEnabled
+                      ? `${minorDone} من ${minorTarget} ${isMinorNoorania ? 'درس/ص' : 'وجه'} (${minorPercent}%)`
+                      : 'معطّل لهذا الشهر'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white border border-stone-200/70">
+                  <span className="text-stone-600 font-bold">٣. مراجعة التمكين:</span>
+                  <span className="font-extrabold text-[#7B3F30]" style={{ color: '#7B3F30' }}>
+                    {isTamkeenEnabled ? `${tamkeenDone} من ${tamkeenTarget} وجه (${tamkeenPercent}%)` : 'معطّل لهذا الشهر'}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
         {/* 1. خطة ومقرر الحفظ الجديد أو الحفظ الحر */}
         {renderPlanBranchCard(
           'newMemorization',
-          isFreeMem ? '١. الحفظ الحر (حسب الاستطاعة)' : '١. خطة ومقرر الحفظ الجديد',
+          isFreeMem
+            ? '١. الحفظ الحر (حسب الاستطاعة)'
+            : isSaqaaMode
+            ? 'خطة ومقرر الحفظ الجديد'
+            : '١. خطة ومقرر الحفظ الجديد',
           isFreeMem
             ? 'الحفظ الحر: رصد تراكمي مفتوح حسب استطاعة الطالبة'
+            : isSaqaaMode
+            ? 'بمضاعفات ربع وجه (0.25) يومياً — يُجمع الإنجاز تلقائياً عند تفعيل «أنجزت» أو «إنجاز مبكر» في البطاقة اليومية'
             : 'بمضاعفات ربع وجه (0.25) يومياً — يُجمع الإنجاز تلقائياً من سجل التسميع',
           '#9A5643',
           'bg-[#F6EFEA] text-[#7B3F30]',
           newDone,
-          newTarget || 8,
+          newTarget || (isSaqaaMode ? 10 : 8),
           newPercent,
           true
         )}
 
-        {/* 2. خطة المراجعة الصغرى أو مسار القاعدة النورانية */}
-        {renderPlanBranchCard(
+        {/* 2. خطة المراجعة الصغرى أو مسار القاعدة النورانية (غير مفعّلة في سقاء الغيم) */}
+        {!isSaqaaMode && renderPlanBranchCard(
           'minorRevision',
           isMinorNoorania ? '٢. مسار القاعدة النورانية' : '٢. خطة المراجعة الصغرى (الربط القريب)',
           isMinorNoorania
@@ -2059,8 +2156,8 @@ export const MonthlyPlansView: React.FC = () => {
           false
         )}
 
-        {/* 3. خطة مراجعة التمكين (المراجعة الكبرى) */}
-        {renderPlanBranchCard(
+        {/* 3. خطة مراجعة التمكين (المراجعة الكبرى) (غير مفعّلة في سقاء الغيم) */}
+        {!isSaqaaMode && renderPlanBranchCard(
           'tamkeenRevision',
           '٣. خطة مراجعة التمكين (المراجعة الكبرى)',
           'مراجعة المحفوظ السابق وتثبيت الأجزاء',
@@ -2097,12 +2194,21 @@ export const MonthlyPlansView: React.FC = () => {
                         ...prev,
                         trackId: nextTrackId,
                         weeklyScheduleMode: nextIsSaqaa ? 'saqaa_5_days' : 'standard',
-                        weeklyExamDays: nextIsSaqaa ? ['السبت', 'الأحد'] : [],
+                        weeklyExamDays: nextIsSaqaa ? ['السبت', 'الخميس'] : [],
                         scheduleDays: nextIsSaqaa
                           ? ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس']
                           : ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
                         thursdayChallengeOptional: nextIsSaqaa,
-                        thursdayChallengeEnabled: !nextIsSaqaa
+                        thursdayChallengeEnabled: true,
+                        planChallengeRules: nextIsSaqaa
+                          ? [
+                              {
+                                id: 'saqaa-plan-ch-1',
+                                title: 'تحديات مستمرة ومرنة (يومية، تنافسية بين المجموعات، وفردية)',
+                                enabled: true
+                              }
+                            ]
+                          : []
                       }));
                     }}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white focus:ring-2 focus:ring-[#8E5364]"
@@ -2177,7 +2283,7 @@ export const MonthlyPlansView: React.FC = () => {
                       type="text"
                       value={planForm.examDateHijri}
                       onChange={e => setPlanForm({ ...planForm, examDateHijri: e.target.value })}
-                      placeholder={isModalSaqaa ? 'السبت أو الأحد (صفر حفظ جديد)' : 'مثال: ٢٥ جمادى الأولى'}
+                      placeholder={isModalSaqaa ? 'السبت أو الخميس (جلسة واحدة)' : 'مثال: ٢٥ جمادى الأولى'}
                       className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
                     />
                   </div>
@@ -2190,10 +2296,10 @@ export const MonthlyPlansView: React.FC = () => {
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-stone-700 mb-1.5">
-                        يوم التسميع والاختبار الأسبوعي (صفر حفظ جديد):
+                        أيام التسميع والاختبار الأسبوعي (اختاري يوماً أو أكثر):
                       </label>
-                      <div className="flex items-center gap-2">
-                        {(['السبت', 'الأحد'] as const).map(day => {
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'] as const).map(day => {
                           const selected = planForm.weeklyExamDays.includes(day);
                           return (
                             <button
@@ -2208,10 +2314,10 @@ export const MonthlyPlansView: React.FC = () => {
                                   weeklyExamDays: nextDays.length > 0 ? nextDays : [day]
                                 });
                               }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
                                 selected
                                   ? 'bg-theme-primary text-white border-theme-primary'
-                                  : 'bg-white text-stone-700 border-stone-200'
+                                  : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
                               }`}
                             >
                               {day}
@@ -2221,24 +2327,85 @@ export const MonthlyPlansView: React.FC = () => {
                       </div>
                     </div>
 
-                    <label className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-stone-200 cursor-pointer">
-                      <span className="text-xs font-bold text-stone-700">تفعيل تحديات الخميس (اختياري)</span>
-                      <input
-                        type="checkbox"
-                        checked={planForm.thursdayChallengeEnabled}
-                        onChange={e =>
-                          setPlanForm({
-                            ...planForm,
-                            thursdayChallengeOptional: true,
-                            thursdayChallengeEnabled: e.target.checked,
-                            thursdayFocus: e.target.checked
-                              ? 'تحدي الخميس (اختياري ومفعّل) • الجمعة إجازة'
-                              : 'تحدي الخميس (اختياري غير مفروض) • الجمعة إجازة'
-                          })
-                        }
-                        className="accent-[#9A5643] w-4 h-4"
-                      />
-                    </label>
+                    <div className="space-y-2 pt-2 border-t border-[#E2D5CC]/70">
+                      <label className="block text-[11px] font-bold text-stone-700">
+                        ضوابط التحديات في الخطة (تعديل / إضافة / حذف):
+                      </label>
+                      {(planForm.planChallengeRules || []).map((rule, rIdx) => (
+                        <div key={rule.id} className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-xl border border-stone-200">
+                          <input
+                            type="checkbox"
+                            checked={rule.enabled}
+                            onChange={e =>
+                              setPlanForm(prev => ({
+                                ...prev,
+                                planChallengeRules: prev.planChallengeRules.map((item, idx) =>
+                                  idx === rIdx ? { ...item, enabled: e.target.checked } : item
+                                )
+                              }))
+                            }
+                            className="accent-[#9A5643] w-4 h-4 shrink-0"
+                          />
+                          <input
+                            type="text"
+                            value={rule.title}
+                            onChange={e =>
+                              setPlanForm(prev => ({
+                                ...prev,
+                                planChallengeRules: prev.planChallengeRules.map((item, idx) =>
+                                  idx === rIdx ? { ...item, title: e.target.value } : item
+                                )
+                              }))
+                            }
+                            className="flex-1 text-xs font-bold text-stone-700 bg-transparent outline-hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPlanForm(prev => ({
+                                ...prev,
+                                planChallengeRules: prev.planChallengeRules.filter((_, idx) => idx !== rIdx)
+                              }))
+                            }
+                            title="حذف الضابط"
+                            className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newPlanChallengeRuleTitle}
+                          onChange={e => setNewPlanChallengeRuleTitle(e.target.value)}
+                          placeholder="أضيفي ضابط تحدٍ جديد (مثلاً: تحدٍ تنافسي بين المجموعات)..."
+                          className="flex-1 bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 text-xs outline-hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newPlanChallengeRuleTitle.trim()) return;
+                            setPlanForm(prev => ({
+                              ...prev,
+                              planChallengeRules: [
+                                ...prev.planChallengeRules,
+                                {
+                                  id: `plan-ch-${Date.now()}`,
+                                  title: newPlanChallengeRuleTitle.trim(),
+                                  enabled: true
+                                }
+                              ]
+                            }));
+                            setNewPlanChallengeRuleTitle('');
+                          }}
+                          title="إضافة ضابط تحدٍ"
+                          className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div>

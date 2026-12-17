@@ -14,6 +14,7 @@ import {
   isStudentEffectivelyArchived,
   isMishkatBatchArchivedStudent,
   isMishkatTrack,
+  isSaqaaTrack,
   deduplicateStudentsByName
 } from '../types';
 import { formatHijriDate, formatHijriShort, formatHijriDateTime, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
@@ -32,6 +33,15 @@ export const ChallengesView: React.FC = () => {
     attendanceRecords, allStudentScores, selectedTrackId, selectedDate, setSelectedDate
   } = useApp();
 
+  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+
+  const selectedTrackObj = React.useMemo(
+    () => (activeTrackId ? tracks.find(t => t.id === activeTrackId) || null : null),
+    [tracks, activeTrackId]
+  );
+  const isMishkatMode = isMishkatTrack(selectedTrackObj);
+  const isSaqaaMode = isSaqaaTrack(selectedTrackObj);
+
   const resolveChallengeThursdayISO = React.useCallback((baseIso?: string): string => {
     const fallback = baseIso || getTodayISO();
     const parsed = parseDateInput(fallback);
@@ -46,21 +56,37 @@ export const ChallengesView: React.FC = () => {
   }, []);
 
   const [challengeDate, setChallengeDate] = useState<string>(() =>
-    resolveChallengeThursdayISO(selectedDate || getTodayISO())
+    isSaqaaTrack(selectedTrackObj) ? (selectedDate || getTodayISO()) : resolveChallengeThursdayISO(selectedDate || getTodayISO())
   );
 
   React.useEffect(() => {
     if (selectedDate) {
-      setChallengeDate(resolveChallengeThursdayISO(selectedDate));
+      setChallengeDate(isSaqaaMode ? selectedDate : resolveChallengeThursdayISO(selectedDate));
     }
-  }, [selectedDate, resolveChallengeThursdayISO]);
+  }, [selectedDate, isSaqaaMode, resolveChallengeThursdayISO]);
 
   const handleChallengeDateChange = (newDate: string) => {
     setChallengeDate(newDate);
     setSelectedDate(newDate);
   };
 
-  const activeTrackId = normalizeActiveTrackId(selectedTrackId);
+  const getChallengeTypeMeta = (type?: ChallengeType) => {
+    switch (type) {
+      case 'daily':
+        return { label: 'يومي', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+      case 'group_competitive':
+        return { label: 'تنافسي بين المجموعات', badgeClass: 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3]' };
+      case 'individual_competitive':
+        return { label: 'فردي بين الطالبات', badgeClass: 'bg-[#FAF0F3] text-[#8E5364] border-[#8E5364]/25' };
+      case 'grand_revision':
+        return { label: 'المراجعة الكبرى', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' };
+      case 'custom':
+        return { label: 'تحدٍ مخصص', badgeClass: 'bg-stone-100 text-stone-700 border-stone-200' };
+      case 'thursday_challenge':
+      default:
+        return { label: 'تحدي الخميس', badgeClass: 'bg-stone-100 text-stone-700 border-stone-200' };
+    }
+  };
 
   const availableChallenges = React.useMemo(
     () => getTrackScopedChallenges({ challenges, circles, activeTrackId }),
@@ -145,6 +171,7 @@ export const ChallengesView: React.FC = () => {
     maxTotalPoints: 10,
     earlyPrepPoints: 2,
     includesPeerReview: true,
+    targetGroupNames: [] as string[],
     tasks: [
       { id: 't-1', name: 'الاستماع المجود للمقرر مرتين', maxPoints: 2 },
       { id: 't-2', name: 'التكرار الفردي المتقن غيباً ٥ مرات', maxPoints: 2 },
@@ -187,11 +214,6 @@ export const ChallengesView: React.FC = () => {
     activeTab === 'archived' || currentChallenge?.isArchived || currentChallenge?.status === 'archived'
   );
 
-  const selectedTrackObj = React.useMemo(
-    () => (selectedTrackId && selectedTrackId !== 'all' ? tracks.find(t => t.id === selectedTrackId) || null : null),
-    [tracks, selectedTrackId]
-  );
-  const isMishkatMode = isMishkatTrack(selectedTrackObj);
   const mishkatArchivedBatchIds = React.useMemo(
     () => new Set((settings?.mishkatBatches || []).filter(b => b.status === 'archived').map(b => b.id)),
     [settings?.mishkatBatches]
@@ -268,7 +290,7 @@ export const ChallengesView: React.FC = () => {
   });
 
   const handleDeleteChallenge = (challengeId: string, challengeTitle: string) => {
-    if (challenges.length <= 1) {
+    if (!isSaqaaMode && challenges.length <= 1) {
       setCannotDeleteNotice(true);
       return;
     }
@@ -304,6 +326,7 @@ export const ChallengesView: React.FC = () => {
         maxTotalPoints: challenge.maxTotalPoints,
         earlyPrepPoints: challenge.earlyPrepPoints,
         includesPeerReview: challenge.includesPeerReview ?? true,
+        targetGroupNames: challenge.targetGroupNames || trackCircles.map(c => c.name),
         tasks: (challenge.tasks || []).map((t: any) => ({
           id: t.id,
           name: t.name || t.title || '',
@@ -312,27 +335,37 @@ export const ChallengesView: React.FC = () => {
       });
     } else {
       setEditingChallenge(null);
+      const todayIso = getTodayISO();
       setChallengeForm({
-        title: 'تحدي الخميس القرآني الجديد',
-        type: 'thursday_challenge',
-        description: 'تحدي تمكيني لتثبيت المحفوظ وإتقان الترتيل والمراجعة الثنائية مع الرفيقة.',
-        startDate: new Date().toISOString().split('T')[0],
-        endDate: new Date().toISOString().split('T')[0],
+        title: isSaqaaMode ? 'تحدي سقاء الغيم الجديد' : 'تحدي الخميس القرآني الجديد',
+        type: isSaqaaMode ? 'daily' : 'thursday_challenge',
+        description: isSaqaaMode
+          ? 'تحدي تحفيزي مرن لرفع الإنجاز والالتزام بالخطة القرآنية.'
+          : 'تحدي تمكيني لتثبيت المحفوظ وإتقان الترتيل والمراجعة الثنائية مع الرفيقة.',
+        startDate: todayIso,
+        endDate: todayIso,
         startTime: '16:00',
         endTime: '20:00',
-        requiredSurahs: 'سورة البقرة: مقرر الأسبوع',
-        repetitionRequirements: 'الاستماع مرتين + التكرار ٥ مرات غيباً',
-        completionConditions: 'إتمام السماع والتكرار والتسميع للرفيقة وتدوين الأخطاء',
-        dueDateDescription: 'الخميس قبل الساعة ٨:٠٠ مساءً',
+        requiredSurahs: isSaqaaMode ? 'مقرر الحفظ اليومي والأسبوعي' : 'سورة البقرة: مقرر الأسبوع',
+        repetitionRequirements: isSaqaaMode ? 'إنجاز البطاقة اليومية والمراجعة المتقنة' : 'الاستماع مرتين + التكرار ٥ مرات غيباً',
+        completionConditions: isSaqaaMode ? 'توثيق الإنجاز حسب نوع التحدي (يومي / مجموعات / فردي)' : 'إتمام السماع والتكرار والتسميع للرفيقة وتدوين الأخطاء',
+        dueDateDescription: isSaqaaMode ? 'مفتوح ومرن حسب التحدي' : 'الخميس قبل الساعة ٨:٠٠ مساءً',
         maxTotalPoints: 10,
         earlyPrepPoints: 2,
-        includesPeerReview: true,
-        tasks: [
-          { id: 't-1', name: 'الاستماع المجود للمقرر مرتين', maxPoints: 2 },
-          { id: 't-2', name: 'التكرار الفردي المتقن غيباً ٥ مرات', maxPoints: 2 },
-          { id: 't-3', name: 'المراجعة الثنائية والتسميع المتبادل مع الرفيقة', maxPoints: 4 },
-          { id: 't-4', name: 'التحضير المبكر وإرسال بطاقة الإنجاز', maxPoints: 2 }
-        ]
+        includesPeerReview: !isSaqaaMode,
+        targetGroupNames: trackCircles.map(c => c.name),
+        tasks: isSaqaaMode
+          ? [
+              { id: 't-1', name: 'إتمام البطاقة اليومية في الوقت المحدد', maxPoints: 4 },
+              { id: 't-2', name: 'الإنجاز المبكر (٥ فجراً – ٥ عصراً)', maxPoints: 3 },
+              { id: 't-3', name: 'جودة الإتقان في التسميع والمراجعة', maxPoints: 3 }
+            ]
+          : [
+              { id: 't-1', name: 'الاستماع المجود للمقرر مرتين', maxPoints: 2 },
+              { id: 't-2', name: 'التكرار الفردي المتقن غيباً ٥ مرات', maxPoints: 2 },
+              { id: 't-3', name: 'المراجعة الثنائية والتسميع المتبادل مع الرفيقة', maxPoints: 4 },
+              { id: 't-4', name: 'التحضير المبكر وإرسال بطاقة الإنجاز', maxPoints: 2 }
+            ]
       });
     }
     setChallengeModalOpen(true);
@@ -341,12 +374,16 @@ export const ChallengesView: React.FC = () => {
   const handleSaveChallenge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!challengeForm.title.trim()) return;
+    const payload = {
+      ...challengeForm,
+      targetGroupNames: challengeForm.type === 'group_competitive' ? challengeForm.targetGroupNames : []
+    };
     if (editingChallenge) {
-      await updateChallenge(editingChallenge.id, challengeForm);
+      await updateChallenge(editingChallenge.id, payload);
       setSelectedChallengeId(editingChallenge.id);
     } else {
       const created = await createChallenge({
-        ...challengeForm,
+        ...payload,
         trackId: activeTrackId || currentChallenge?.trackId || tracks[0]?.id || 't-1'
       });
       if (created?.id) {
@@ -604,6 +641,7 @@ export const ChallengesView: React.FC = () => {
               {displayedChallenges.map(ch => {
                 const isSelected = currentChallenge?.id === ch.id;
                 const isArchivedCh = Boolean(ch.isArchived || ch.status === 'archived');
+                const typeMeta = getChallengeTypeMeta(ch.type);
                 return (
                   <div
                     key={ch.id}
@@ -622,9 +660,14 @@ export const ChallengesView: React.FC = () => {
                             {ch.title}
                           </span>
                         </div>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">
-                          {ch.maxTotalPoints} نقاط
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${typeMeta.badgeClass}`}>
+                            {typeMeta.label}
+                          </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                            {ch.maxTotalPoints} نقاط
+                          </span>
+                        </div>
                       </div>
 
                       <div className="text-[11px] text-stone-500 space-y-1 mb-2">
@@ -712,6 +755,14 @@ export const ChallengesView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <Star className="w-5 h-5 text-[#9A5643] fill-[#9A5643] shrink-0" />
                 <h3 className="text-base sm:text-lg font-bold text-stone-900">{currentChallenge.title}</h3>
+                {(() => {
+                  const activeTypeMeta = getChallengeTypeMeta(currentChallenge.type);
+                  return (
+                    <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${activeTypeMeta.badgeClass}`}>
+                      {activeTypeMeta.label}
+                    </span>
+                  );
+                })()}
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
                   {currentChallenge.maxTotalPoints} نقاط
                 </span>
@@ -727,7 +778,7 @@ export const ChallengesView: React.FC = () => {
                 )}
               </div>
               <p className="text-xs text-stone-500 mt-1">
-                آلية التحدي والمقرر: <strong className="text-stone-800">{currentChallenge.requiredSurahs}</strong> • الموعد: <strong>{currentChallenge.dueDateDescription}</strong>
+                آلية التحدي والمقرر: <strong className="text-stone-800">{currentChallenge.requiredSurahs}</strong> • الموعد: <strong>{currentChallenge.dueDateDescription || (isSaqaaMode ? 'مرن ومفتوح' : 'الخميس')}</strong>
               </p>
             </div>
 
@@ -835,18 +886,22 @@ export const ChallengesView: React.FC = () => {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="font-bold text-stone-900 text-sm sm:text-base font-quran">
-                  سجل نتائج الطالبات في التحدي والمراجعة الثنائية
+                  {isSaqaaMode ? 'سجل نتائج الطالبات في التحديات القرآنية' : 'سجل نتائج الطالبات في التحدي والمراجعة الثنائية'}
                 </h4>
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold inline-flex items-center gap-1">
                   <span>الإنجاز المبكر +{currentChallenge?.earlyPrepPoints || 2} نقاط</span>
                   <Star className="w-3 h-3 text-[#9A5643] fill-[#9A5643]" />
                 </span>
-                <span className="text-xs text-[#8E5364] font-semibold">
-                  • المراجعة الثنائية جزء مدمج داخل التحدي
-                </span>
+                {!isSaqaaMode && (
+                  <span className="text-xs text-[#8E5364] font-semibold">
+                    • المراجعة الثنائية جزء مدمج داخل التحدي
+                  </span>
+                )}
               </div>
               <p className="text-xs text-stone-500 mt-1">
-                عند رصد نتيجة التحدي أو منح (+{currentChallenge?.earlyPrepPoints || 2} نقاط) للإنجاز المبكر، يتم تسجيل الطالبة <strong>«حاضرة»</strong> تلقائياً في كشف حضور الخميس دون الحاجة لتكرار الرصد في سجل التسميع اليومي.
+                {isSaqaaMode
+                  ? `عند رصد نتيجة التحدي أو منح (+${currentChallenge?.earlyPrepPoints || 2} نقاط) للإنجاز المبكر، يتم تحديث سجل الطالبة ومزامنته مباشرة حسب تاريخ التحدي المختار.`
+                  : `عند رصد نتيجة التحدي أو منح (+${currentChallenge?.earlyPrepPoints || 2} نقاط) للإنجاز المبكر، يتم تسجيل الطالبة «حاضرة» تلقائياً في كشف حضور الخميس دون الحاجة لتكرار الرصد في سجل التسميع اليومي.`}
               </p>
             </div>
 
@@ -875,6 +930,64 @@ export const ChallengesView: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Group Competitive Comparison Panel */}
+          {currentChallenge?.type === 'group_competitive' && trackCircles.length > 0 && (() => {
+            const targetNames = currentChallenge.targetGroupNames && currentChallenge.targetGroupNames.length > 0
+              ? currentChallenge.targetGroupNames
+              : trackCircles.map(c => c.name);
+            const competingCircles = trackCircles.filter(c => targetNames.includes(c.name));
+            const groupRows = (competingCircles.length > 0 ? competingCircles : trackCircles).map(circle => {
+              const groupStudents = activeStudents.filter(s => s.circleId === circle.id);
+              const subs = groupStudents
+                .map(s => studentChallengeSubmissions.find(sub => sub.challengeId === currentChallenge.id && sub.studentId === s.id))
+                .filter(Boolean) as StudentChallengeSubmission[];
+              const totalPoints = subs.reduce((acc, sub) => acc + (sub.totalPointsEarned || 0), 0);
+              const completedCount = subs.filter(sub => sub.status !== 'not_completed' && (sub.totalPointsEarned || 0) > 0).length;
+              const completionRate = groupStudents.length > 0 ? Math.round((completedCount / groupStudents.length) * 100) : 0;
+              return { circle, studentCount: groupStudents.length, completedCount, totalPoints, completionRate };
+            }).sort((a, b) => b.totalPoints - a.totalPoints || b.completionRate - a.completionRate);
+
+            return (
+              <div className="px-4 sm:px-5 py-3.5 bg-[#FAF6F2] border-b border-[#E8DFD8] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#8E5364]">
+                    <Trophy className="w-4 h-4 text-[#9A5643]" />
+                    <span>لوحة المنافسة بين المجموعات ({groupRows.length})</span>
+                  </div>
+                  <span className="text-[11px] text-stone-500 font-medium">مقارنة مباشرة لإجمالي النقاط ونسبة الإنجاز</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {groupRows.map((g, gIdx) => (
+                    <div
+                      key={g.circle.id}
+                      className={`p-3 rounded-2xl border bg-white flex items-center justify-between gap-3 ${
+                        gIdx === 0 && g.totalPoints > 0 ? 'border-[#9A5643] ring-1 ring-[#9A5643]/20' : 'border-[#E8DFD8]'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-xs text-stone-900">{g.circle.name}</span>
+                          {gIdx === 0 && g.totalPoints > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              المتصدرة
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-stone-500 mt-0.5">
+                          إنجاز: <strong className="privacy-count-digit">{g.completedCount}</strong> / <span className="privacy-count-digit">{g.studentCount}</span> ({g.completionRate}%)
+                        </div>
+                      </div>
+                      <div className="text-left">
+                        <div className="text-sm font-black text-[#8E5364] privacy-score-digit">{Number(g.totalPoints.toFixed(1))}</div>
+                        <div className="text-[10px] text-stone-400">نقطة</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Integrated Filter Bar Connected Directly to the Table */}
           <div className="px-4 sm:px-5 py-3 bg-[#FCFAF8] border-b border-stone-100 space-y-2.5 text-xs">
@@ -1790,15 +1903,18 @@ export const ChallengesView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-stone-700 mb-1">نوع التحدي</label>
                   <select
                     value={challengeForm.type}
-                    onChange={e => setChallengeForm({ ...challengeForm, type: e.target.value as any })}
+                    onChange={e => setChallengeForm({ ...challengeForm, type: e.target.value as ChallengeType })}
                     className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs bg-white"
                   >
-                    <option value="thursday_challenge">التحديات </option>
+                    <option value="daily">يومي</option>
+                    <option value="group_competitive">تنافسي بين المجموعات</option>
+                    <option value="individual_competitive">فردي بين الطالبات</option>
+                    {!isSaqaaMode && <option value="thursday_challenge">تحدي الخميس</option>}
                     <option value="grand_revision">تحدي المراجعة الكبرى</option>
                     <option value="custom">تحدٍ مخصص</option>
                   </select>
@@ -1815,8 +1931,38 @@ export const ChallengesView: React.FC = () => {
                 </div>
               </div>
 
+              {challengeForm.type === 'group_competitive' && trackCircles.length > 0 && (
+                <div className="p-3 rounded-2xl bg-[#FAF6F2] border border-[#EFE8E2] space-y-2">
+                  <label className="block text-xs font-bold text-stone-800">المجموعات المشاركة في المنافسة:</label>
+                  <div className="flex flex-wrap gap-2">
+                    {trackCircles.map(c => {
+                      const selected = challengeForm.targetGroupNames.includes(c.name);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            const next = selected
+                              ? challengeForm.targetGroupNames.filter(n => n !== c.name)
+                              : [...challengeForm.targetGroupNames, c.name];
+                            setChallengeForm({ ...challengeForm, targetGroupNames: next });
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            selected
+                              ? 'bg-[#9A5643] text-white border-[#9A5643]'
+                              : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-50'
+                          }`}
+                        >
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">آلية التحدي،</label>
+                <label className="block text-xs font-bold text-stone-700 mb-1">آلية التحدي والمقرر</label>
                 <input
                   type="text"
                   required
@@ -1838,15 +1984,27 @@ export const ChallengesView: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">شروط إتمام التحدي وموعد التسليم</label>
-                <input
-                  type="text"
-                  value={challengeForm.completionConditions}
-                  onChange={e => setChallengeForm({ ...challengeForm, completionConditions: e.target.value })}
-                  placeholder="مثال: إتمام التسميع للرفيقة وتدوين الأخطاء قبل الساعة ٨ مساءً"
-                  className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">شروط إتمام التحدي</label>
+                  <input
+                    type="text"
+                    value={challengeForm.completionConditions}
+                    onChange={e => setChallengeForm({ ...challengeForm, completionConditions: e.target.value })}
+                    placeholder="مثال: إتمام الإنجاز اليومي والمراجعة"
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-stone-700 mb-1">توقيت وموعد التحدي (مرن)</label>
+                  <input
+                    type="text"
+                    value={challengeForm.dueDateDescription}
+                    onChange={e => setChallengeForm({ ...challengeForm, dueDateDescription: e.target.value })}
+                    placeholder="مثال: يومياً / أسبوعياً / مفتوح"
+                    className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs"
+                  />
+                </div>
               </div>
 
               {/* Challenge Tasks Management (تعديل، إضافة، وحذف المهام والنقاط) */}

@@ -5,7 +5,7 @@ import {
   CheckSquare, Calendar, Users, Clock, CheckCircle2, XCircle,
   AlertCircle, AlertTriangle, Star, Sparkles, Filter, Save, ChevronLeft, ChevronRight, Trash2,
   Download, Award, X, Camera, Palette, Image as ImageIcon, Type, Plus, Minus, RotateCcw, Archive, Lock,
-  ClipboardCheck, Zap, Send, Grid3X3, Square, MinusSquare, Frame, ImagePlus, UserPlus, SlidersHorizontal, Trophy, ListOrdered
+  ClipboardCheck, Zap, Send, Grid3X3, Square, MinusSquare, Frame, ImagePlus, UserPlus, SlidersHorizontal, Trophy, ListOrdered, MessageCircle
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import {
@@ -15,10 +15,14 @@ import {
   isPlanHistoricalOrArchived,
   isSaqaaTrack,
   isMishkatTrack,
-  deduplicateStudentsByName
+  deduplicateStudentsByName,
+  resolveWeeklyExamDayIndex,
+  resolveWeeklyExamDayLabel
 } from '../types';
 import { HijriDateNavigationBar, formatHijriDate, formatHijriDateTime, getHijriParts, getStudyWeekInfo, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import { triggerStudentTelegramAlert } from '../utils/telegramAlert';
+import { SaqaaWarningModal, SaqaaWarningModalTarget } from '../components/SaqaaWarningModal';
+import { getSaqaaStudentAbsenceSummary } from '../utils/saqaaWarnings';
 import {
   normalizeActiveTrackId,
   getTrackScopedCircles,
@@ -194,6 +198,7 @@ export const AttendanceView: React.FC = () => {
     [tracks, activeCircle?.trackId]
   );
   const [archiveChoiceStudent, setArchiveChoiceStudent] = useState<{ id: string; name: string; missedCount?: number } | null>(null);
+  const [warningModalTarget, setWarningModalTarget] = useState<SaqaaWarningModalTarget | null>(null);
 
   const circleStudents = React.useMemo(
     () => {
@@ -234,13 +239,13 @@ export const AttendanceView: React.FC = () => {
   };
   const selectedDateObj = React.useMemo(() => parseDateInput(selectedDate || getTodayISO()) || new Date(), [selectedDate]);
   const isSelectedDateFriday = selectedDateObj.getDay() === 5;
-  const circleExamDayIndex = activeCircle?.weeklyExamDay === 'sunday' ? 0 : 6;
-  const circleExamDayLabel = activeCircle?.weeklyExamDay === 'sunday' ? 'الأحد' : 'السبت';
+  const circleExamDayIndex = resolveWeeklyExamDayIndex(activeCircle?.weeklyExamDay);
+  const circleExamDayLabel = resolveWeeklyExamDayLabel(activeCircle?.weeklyExamDay);
   const isCircleWeeklyExamDay = isSaqaaMode && selectedDateObj.getDay() === circleExamDayIndex;
 
   const getSaqaaMissedCardsCount = (studentId: string): number => {
     return attendanceRecords.filter(
-      a => a.studentId === studentId && a.status === 'absent_unexcused' && !a.isManuallyCleared && !isIsoDateFriday(a.date)
+      a => a.studentId === studentId && !a.isArchived && a.status === 'absent_unexcused' && !a.isManuallyCleared && !isIsoDateFriday(a.date)
     ).length;
   };
 
@@ -1076,7 +1081,7 @@ export const AttendanceView: React.FC = () => {
     });
     showToast?.(
       nextEarly
-        ? (isSaqaaMode ? 'تم تفعيل الإنجاز المبكر (قبل ٥ عصراً) ⚡' : 'تم تفعيل التحضير المبكر ⚡ وإضافته لرصيد الطالبة')
+        ? (isSaqaaMode ? 'تم تفعيل الإنجاز المبكر (خلال ٥ أيام فقط من ٥ فجراً إلى ٥ عصراً) ⚡' : 'تم تفعيل التحضير المبكر ⚡ وإضافته لرصيد الطالبة')
         : (isSaqaaMode ? 'تم إلغاء الإنجاز المبكر لهذا اليوم' : 'تم إلغاء التحضير المبكر لهذا اليوم وخصمه من العداد الشهري')
     );
   };
@@ -2171,7 +2176,7 @@ export const AttendanceView: React.FC = () => {
               ) : (
                 <>
                   <ClipboardCheck className="w-4 h-4 text-theme-primary shrink-0" />
-                  <span>متابعة البطاقة اليومية (سقاء الغيم) • الإنجاز المبكر قبل ٥ عصراً • اختبار الحلقة الأسبوعي يوم {circleExamDayLabel}</span>
+                  <span>متابعة البطاقة اليومية (سقاء الغيم) • الإنجاز المبكر خلال ٥ أيام فقط (من ٥ فجراً إلى ٥ عصراً) • اختبار الحلقة الأسبوعي يوم {circleExamDayLabel}</span>
                 </>
               )}
             </div>
@@ -2317,7 +2322,10 @@ export const AttendanceView: React.FC = () => {
           const hasWeeklyStar = weeklyAbsences === 0;
           const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
           const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
-          const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
+          const saqaaSummary = isSaqaaMode
+            ? getSaqaaStudentAbsenceSummary(student.id, attendanceRecords, settings?.saqaaWeeklySessions)
+            : null;
+          const missedCardsCount = isSaqaaMode ? (saqaaSummary?.dailyUnexcusedCount ?? 0) : (score?.absentUnexcusedCount ?? 0);
           const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
           const hasLegacyRestoredAbsences = attendanceRecords.some(
             a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
@@ -2352,63 +2360,110 @@ export const AttendanceView: React.FC = () => {
                   </div>
                   {(showAlertBadge || wasPreviouslyArchivedForAbsence) && (
                     <div className="mt-1.5 mr-7 space-y-1.5">
-                      {wasPreviouslyArchivedForAbsence && (
-                        <span
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold"
-                          title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
-                        >
-                          <AlertTriangle className="w-3 h-3 text-theme-primary shrink-0" />
-                          <span>
-                            تنبيه: سبق أرشفتها لتجاوز الغياب
-                            {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                      {isSaqaaMode && showAlertBadge ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[10px] font-bold ${
+                              missedCardsCount > 2
+                                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                            }`}
+                          >
+                            <span>
+                              {missedCardsCount > 2
+                                ? '🚨 مستحقة للاستبعاد'
+                                : '⚠️ إنذار قبل الاستبعاد (2 غياب بدون عذر)'}
+                            </span>
                           </span>
-                        </span>
-                      )}
-                      {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
-                          <AlertTriangle className="w-3 h-3 text-theme-primary" />
-                          <span>
-                            {isSaqaaMode
-                              ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
-                              : `تجاوزت حد الغياب (منقطعة) (${score?.absentUnexcusedCount} بدون عذر)`}
-                          </span>
-                        </span>
-                      )}
-                      {showAlertBadge && (
-                        <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
                           <button
                             type="button"
                             onClick={() =>
-                              triggerStudentTelegramAlert({
+                              setWarningModalTarget({
+                                studentId: student.id,
                                 studentName: student.name,
-                                circleName: activeCircle?.name || 'الحلقة القرآنية',
-                                absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
-                                telegramUsername: student.telegramUsername,
-                                showToast
+                                circleName: activeCircle?.name || 'سقاء الغيم',
+                                phone: student.phone,
+                                badgeText:
+                                  missedCardsCount > 2
+                                    ? '🚨 مستحقة للاستبعاد'
+                                    : '⚠️ إنذار قبل الاستبعاد (2 غياب بدون عذر)',
+                                severity: missedCardsCount > 2 ? 'dismissal' : 'warning',
+                                reasonText:
+                                  missedCardsCount > 2
+                                    ? `تجاوزت الحد المسموح للغياب بدون عذر في البطاقة اليومية (${missedCardsCount} غياب بدون عذر)`
+                                    : 'وصول الغياب بدون عذر في البطاقة اليومية إلى يومين (إنذار قبل الاستبعاد)'
                               })
                             }
-                            title="تنبيه تيليجرام"
-                            aria-label="تنبيه تيليجرام"
-                            className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                            className="px-2.5 py-1 rounded-lg bg-[#FAF6F2] hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E2D5CC] text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap"
                           >
-                            <Send className="w-3.5 h-3.5 shrink-0" />
+                            <MessageCircle className="w-3 h-3 shrink-0" />
+                            <span>رسالة تنبيه</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (isSaqaaMode) {
-                                setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount });
-                              } else {
-                                archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
-                              }
-                            }}
+                            onClick={() => setArchiveChoiceStudent({ id: student.id, name: student.name, missedCount: missedCardsCount })}
                             title="نقل إلى قسم المؤرشفات"
                             aria-label="نقل إلى قسم المؤرشفات"
-                            className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                            className="w-7 h-7 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
                           >
                             <Archive className="w-3.5 h-3.5 shrink-0" />
                           </button>
                         </div>
+                      ) : (
+                        <>
+                          {wasPreviouslyArchivedForAbsence && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold"
+                              title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                            >
+                              <AlertTriangle className="w-3 h-3 text-theme-primary shrink-0" />
+                              <span>
+                                تنبيه: سبق أرشفتها لتجاوز الغياب
+                                {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                              </span>
+                            </span>
+                          )}
+                          {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-theme-primary border border-[#E5C3B3] text-[10px] font-bold">
+                              <AlertTriangle className="w-3 h-3 text-theme-primary" />
+                              <span>
+                                {`تجاوزت حد الغياب (منقطعة) (${score?.absentUnexcusedCount} بدون عذر)`}
+                              </span>
+                            </span>
+                          )}
+                          {showAlertBadge && (
+                            <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  triggerStudentTelegramAlert({
+                                    studentName: student.name,
+                                    circleName: activeCircle?.name || 'الحلقة القرآنية',
+                                    absenceCount: Math.max(4, score?.absentUnexcusedCount ?? 4),
+                                    telegramUsername: student.telegramUsername,
+                                    showToast
+                                  })
+                                }
+                                title="تنبيه تيليجرام"
+                                aria-label="تنبيه تيليجرام"
+                                className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                              >
+                                <Send className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  archiveStudent(student.id, `تجاوزت حد الغياب (${score?.absentUnexcusedCount ?? 4} بدون عذر) — منقطعة`);
+                                }}
+                                title="نقل إلى قسم المؤرشفات"
+                                aria-label="نقل إلى قسم المؤرشفات"
+                                className="w-8 h-8 rounded-lg bg-theme-primary hover:bg-theme-primary-hover text-white inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                              >
+                                <Archive className="w-3.5 h-3.5 shrink-0" />
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -2442,8 +2497,8 @@ export const AttendanceView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleToggleEarlyPrep(student.id)}
-                    title={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
-                    aria-label={isSaqaaMode ? 'إنجاز مبكر قبل ٥ عصراً' : 'تحضير مبكر'}
+                    title={isSaqaaMode ? 'إنجاز مبكر خلال ٥ أيام فقط (من ٥ فجراً إلى ٥ عصراً)' : 'تحضير مبكر'}
+                    aria-label={isSaqaaMode ? 'إنجاز مبكر خلال ٥ أيام فقط (من ٥ فجراً إلى ٥ عصراً)' : 'تحضير مبكر'}
                     className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
                       rec.earlyPrepCardSent
                         ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
@@ -2589,7 +2644,10 @@ export const AttendanceView: React.FC = () => {
                 const hasWeeklyStar = weeklyAbsences === 0;
                 const hasActiveLog = rec.status !== 'unrecorded' || !!rec.earlyPrepCardSent || !!rec.achievementCardSent;
                 const isRecordLocked = Boolean(rec.isLocked && rec.isArchived);
-                const missedCardsCount = isSaqaaMode ? getSaqaaMissedCardsCount(student.id) : (score?.absentUnexcusedCount ?? 0);
+                const saqaaSummary = isSaqaaMode
+                  ? getSaqaaStudentAbsenceSummary(student.id, attendanceRecords, settings?.saqaaWeeklySessions)
+                  : null;
+                const missedCardsCount = isSaqaaMode ? (saqaaSummary?.dailyUnexcusedCount ?? 0) : (score?.absentUnexcusedCount ?? 0);
                 const showAlertBadge = isSaqaaMode ? missedCardsCount >= 2 : (score?.absentUnexcusedCount ?? 0) >= 3;
                 const hasLegacyRestoredAbsences = attendanceRecords.some(
                   a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
@@ -2610,27 +2668,41 @@ export const AttendanceView: React.FC = () => {
                             <span>مقفل (مؤرشف)</span>
                           </span>
                         )}
-                        {wasPreviouslyArchivedForAbsence && (
+                        {isSaqaaMode && showAlertBadge ? (
                           <span
-                            className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1"
-                            title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                            className={`px-2.5 py-0.5 rounded-lg border text-[10px] font-bold inline-flex items-center gap-1 ${
+                              missedCardsCount > 2
+                                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                            }`}
                           >
-                            <AlertTriangle className="w-3 h-3 text-[#9A5643] shrink-0" />
                             <span>
-                              تنبيه: سبق أرشفتها لتجاوز الغياب
-                              {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                              {missedCardsCount > 2
+                                ? '🚨 مستحقة للاستبعاد'
+                                : '⚠️ إنذار قبل الاستبعاد (2 غياب بدون عذر)'}
                             </span>
                           </span>
-                        )}
-                        {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
-                            <span>
-                              {isSaqaaMode
-                                ? `فقدت بطاقتين بدون عذر (${missedCardsCount})`
-                                : 'تجاوزت حد الغياب (منقطعة)'}
-                            </span>
-                          </span>
+                        ) : (
+                          <>
+                            {wasPreviouslyArchivedForAbsence && (
+                              <span
+                                className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1"
+                                title={student.absenceWarningReason || 'سبق أرشفتها لتجاوز الغياب'}
+                              >
+                                <AlertTriangle className="w-3 h-3 text-[#9A5643] shrink-0" />
+                                <span>
+                                  تنبيه: سبق أرشفتها لتجاوز الغياب
+                                  {(score?.absentUnexcusedCount ?? 0) > 0 ? ` (${score?.absentUnexcusedCount} بدون عذر)` : ''}
+                                </span>
+                              </span>
+                            )}
+                            {showAlertBadge && !wasPreviouslyArchivedForAbsence && (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#FDF6F2] text-[#9A5643] border border-[#E5C3B3] text-[10px] font-bold inline-flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 text-[#9A5643]" />
+                                <span>تجاوزت حد الغياب (منقطعة)</span>
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
                       <div className="text-[11px] text-stone-400 font-mono">
@@ -2638,23 +2710,50 @@ export const AttendanceView: React.FC = () => {
                       </div>
                       {showAlertBadge && (
                         <div className="flex items-center justify-center gap-1.5 flex-nowrap mt-1.5 w-fit">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerStudentTelegramAlert({
-                                studentName: student.name,
-                                circleName: activeCircle?.name || 'الحلقة القرآنية',
-                                absenceCount: isSaqaaMode ? Math.max(2, missedCardsCount) : Math.max(4, score?.absentUnexcusedCount ?? 4),
-                                telegramUsername: student.telegramUsername,
-                                showToast
-                              })
-                            }
-                            title="تنبيه تيليجرام"
-                            aria-label="تنبيه تيليجرام"
-                            className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
-                          >
-                            <Send className="w-3.5 h-3.5 shrink-0" />
-                          </button>
+                          {isSaqaaMode ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWarningModalTarget({
+                                  studentId: student.id,
+                                  studentName: student.name,
+                                  circleName: activeCircle?.name || 'سقاء الغيم',
+                                  phone: student.phone,
+                                  badgeText:
+                                    missedCardsCount > 2
+                                      ? '🚨 مستحقة للاستبعاد'
+                                      : '⚠️ إنذار قبل الاستبعاد (2 غياب بدون عذر)',
+                                  severity: missedCardsCount > 2 ? 'dismissal' : 'warning',
+                                  reasonText:
+                                    missedCardsCount > 2
+                                      ? `تجاوزت الحد المسموح للغياب بدون عذر في البطاقة اليومية (${missedCardsCount} غياب بدون عذر)`
+                                      : 'وصول الغياب بدون عذر في البطاقة اليومية إلى يومين (إنذار قبل الاستبعاد)'
+                                })
+                              }
+                              className="px-2.5 h-7 rounded-lg bg-[#FAF6F2] hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E2D5CC] inline-flex items-center justify-center gap-1 text-[10px] font-bold transition cursor-pointer shadow-2xs active:scale-95 shrink-0 whitespace-nowrap"
+                            >
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              <span>رسالة تنبيه</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                triggerStudentTelegramAlert({
+                                  studentName: student.name,
+                                  circleName: activeCircle?.name || 'الحلقة القرآنية',
+                                  absenceCount: Math.max(4, score?.absentUnexcusedCount ?? 4),
+                                  telegramUsername: student.telegramUsername,
+                                  showToast
+                                })
+                              }
+                              title="تنبيه تيليجرام"
+                              aria-label="تنبيه تيليجرام"
+                              className="w-8 h-8 rounded-lg bg-[#FDF6F2] hover:bg-theme-primary text-theme-primary hover:text-white border border-[#E5C3B3] inline-flex items-center justify-center transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+                            >
+                              <Send className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -2694,8 +2793,8 @@ export const AttendanceView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleToggleEarlyPrep(student.id)}
-                            title="إنجاز مبكر قبل ٥ عصراً"
-                            aria-label="إنجاز مبكر قبل ٥ عصراً"
+                            title="إنجاز مبكر خلال ٥ أيام فقط (من ٥ فجراً إلى ٥ عصراً)"
+                            aria-label="إنجاز مبكر خلال ٥ أيام فقط (من ٥ فجراً إلى ٥ عصراً)"
                             className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer touch-manipulation border ${
                               rec.earlyPrepCardSent
                                 ? 'bg-theme-primary hover:bg-theme-primary-hover text-white border-theme-primary shadow-2xs'
@@ -6466,6 +6565,12 @@ export const AttendanceView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <SaqaaWarningModal
+        target={warningModalTarget}
+        onClose={() => setWarningModalTarget(null)}
+        showToast={showToast}
+      />
 
     </div>
   );

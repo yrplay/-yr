@@ -461,15 +461,24 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         ? 'معفاة (—)'
         : 'مؤجل (—)';
 
-  const attendanceMaxScore = score?.attendanceMax ?? 20;
-  const attendanceEarnedScore = score?.attendanceScore ?? attendanceMaxScore;
+  const isSaqaaMode = isSaqaaTrack(track);
+  const hasNoRecordedScores = !score || (score.totalPossiblePoints ?? 0) <= 0;
+  const displayFinalPercentage = hasNoRecordedScores ? 0 : (score?.finalPercentage ?? 0);
+  const displayGradeLabel = hasNoRecordedScores ? 'قيد الرصد' : (score?.gradeLabel || 'قيد الرصد');
+  const displayGradeLetter = hasNoRecordedScores ? '—' : (score?.gradeLetter || '—');
+  const displayGradeColor = hasNoRecordedScores ? '#2D5A43' : (score?.gradeColor || '#2D5A43');
+  const displayEarnedPoints = hasNoRecordedScores ? 0 : (score?.totalEarnedPoints ?? 0);
+  const displayPossiblePoints = hasNoRecordedScores ? 0 : (score?.totalPossiblePoints ?? 0);
+
+  const attendanceMaxScore = score?.attendanceMax ?? (isSaqaaMode ? 25 : 20);
+  const attendanceEarnedScore = score ? (score.attendanceScore ?? 0) : 0;
   const memorizationMaxScore = score?.memorizationMax ?? 25;
-  const memorizationEarnedScore = score?.memorizationScore ?? memorizationMaxScore;
+  const memorizationEarnedScore = score ? (score.memorizationScore ?? 0) : 0;
   const conditionsMaxScore = score?.conditionsMax ?? 10;
   const atqiniMaxScore = score?.atqiniMax ?? 10;
-  const atqiniEarnedScore = score?.atqiniScore ?? atqiniMaxScore;
+  const atqiniEarnedScore = score ? (score.atqiniScore ?? 0) : 0;
   const challengesMaxScore = score?.challengesMax ?? 10;
-  const challengesEarnedScore = score?.challengesScore ?? challengesMaxScore;
+  const challengesEarnedScore = score ? (score.challengesScore ?? 0) : 0;
 
   const teacher =
     users.find(u => u.id === circle?.teacherId) ||
@@ -513,6 +522,125 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
   const weeklyStarsCount = score?.weeklyStarsCount ?? Math.max(0, totalActiveWeeksCount - totalAbsentDays);
   const weeklyStarsEmojis = weeklyStarsCount > 0 ? '🌟'.repeat(weeklyStarsCount) : 'لا توجد نجوم هذا الشهر';
   const hasFullWeeklyStarsHonor = score?.hasFullWeeklyStarsHonor ?? (weeklyStarsCount >= totalActiveWeeksCount && totalAbsentDays === 0);
+
+  // تفصيل سقاء الغيم (مقيد بمسار سقاء الغيم فقط)
+  const saqaaAttendanceRecords = React.useMemo(() => {
+    if (!isSaqaaMode || !student) return [];
+    return attendanceRecords.filter(a => a.studentId === student.id);
+  }, [isSaqaaMode, student, attendanceRecords]);
+
+  const saqaaEarlyCount = saqaaAttendanceRecords.filter(
+    a => a.earlyPrepCardSent === true
+  ).length;
+  const saqaaTotalCompletedCards = saqaaAttendanceRecords.filter(
+    a => a.status === 'present' || a.achievementCardSent === true || a.earlyPrepCardSent === true
+  ).length;
+  const saqaaExcusedCardsCount = saqaaAttendanceRecords.filter(a => a.status === 'absent_excused').length;
+  const saqaaMissedCardsCount = saqaaAttendanceRecords.filter(a => a.status === 'absent_unexcused').length;
+  const saqaaRecordedCardsTotal = saqaaAttendanceRecords.filter(
+    a => a.status === 'present' || a.status === 'late' || a.status === 'absent_excused' || a.status === 'absent_unexcused'
+  ).length;
+  const saqaaCardCompletionPct = saqaaRecordedCardsTotal > 0
+    ? Math.min(100, Math.round((saqaaTotalCompletedCards / saqaaRecordedCardsTotal) * 100))
+    : 0;
+  const saqaaDailyPortionSize = student?.dailyMemorizationTarget === 'full_page' ? 1 : 0.5;
+  const saqaaDailyPortionLabel = student?.dailyMemorizationTarget === 'full_page' ? 'صفحة كاملة يومياً' : 'نصف صفحة يومياً';
+  const saqaaEstimatedCardPages = Number((saqaaTotalCompletedCards * saqaaDailyPortionSize).toFixed(2));
+  const saqaaDoneNewPages = doneNewPages > 0 ? doneNewPages : saqaaEstimatedCardPages;
+  const saqaaDailyCardMax = score?.saqaaDailyCardMax ?? 25;
+  const saqaaDailyCardScore = score?.saqaaDailyCardScore ?? 0;
+  const saqaaEarlyPrepMax = score?.saqaaEarlyPrepMax ?? 10;
+  const saqaaEarlyPrepScore = score?.saqaaEarlyPrepScore ?? 0;
+  const saqaaCumulativeRevMax = score?.saqaaCumulativeRevMax ?? 15;
+  const saqaaCumulativeRevScore = score?.saqaaCumulativeRevScore ?? 0;
+  const saqaaCumulativeDaysDone = score?.saqaaCumulativeDaysDone ?? 0;
+  const saqaaCumulativeDaysEligible = score?.saqaaCumulativeDaysEligible ?? 0;
+  const saqaaWeeklySessionMax = score?.saqaaWeeklySessionMax ?? 25;
+  const saqaaWeeklySessionScore = score?.saqaaWeeklySessionScore ?? 0;
+  const saqaaChallengesEarnedRaw = score?.saqaaChallengesEarnedRaw ?? studentChallenges.reduce((sum, c) => sum + (Number(c.totalPointsEarned) || 0), 0);
+  const saqaaChallengesCount = score?.saqaaChallengesCount ?? studentChallenges.length;
+  const saqaaDailyCardEval = saqaaRecordedCardsTotal === 0
+    ? {
+        badgeText: 'قيد الرصد - لم تُرصد بطاقات يومية بعد',
+        badgeClass: 'bg-stone-50 text-stone-700 border-stone-200',
+        barColor: '#2D5A43',
+        htmlColor: '#2D5A43',
+        htmlBg: '#EDF3EF',
+        htmlBorder: '#B7D4C2'
+      }
+    : saqaaCardCompletionPct >= 85
+    ? {
+        badgeText: 'التزام متميز بالبطاقة اليومية',
+        badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        barColor: '#2D5A43',
+        htmlColor: '#047857',
+        htmlBg: '#ecfdf5',
+        htmlBorder: '#a7f3d0'
+      }
+    : saqaaCardCompletionPct >= 65
+    ? {
+        badgeText: 'التزام جيد - يُوصى بالمواظبة اليومية',
+        badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        barColor: '#D97706',
+        htmlColor: '#b45309',
+        htmlBg: '#fffbeb',
+        htmlBorder: '#fde68a'
+      }
+    : {
+        badgeText: 'تحتاج إلى متابعة في إنجاز البطاقة اليومية',
+        badgeClass: 'bg-[#FDF6F2] text-[#9A5643] border-[#E5C3B3]',
+        barColor: '#9A5643',
+        htmlColor: '#9A5643',
+        htmlBg: '#FDF6F2',
+        htmlBorder: '#E5C3B3'
+      };
+
+  const saqaaWeeklyBreakdown = React.useMemo(() => {
+    if (!isSaqaaMode || !student) {
+      return {
+        sessions: [] as NonNullable<typeof settings.saqaaWeeklySessions>,
+        presentCount: 0,
+        excusedCount: 0,
+        unexcusedCount: 0,
+        totalPages: 0,
+        avgGrade: '0',
+        latestSession: undefined as NonNullable<typeof settings.saqaaWeeklySessions>[number] | undefined
+      };
+    }
+    const sessions = (settings?.saqaaWeeklySessions || [])
+      .filter(
+        ws =>
+          ws &&
+          ws.studentId === student.id &&
+          ((ws.attendanceStatus && ws.attendanceStatus !== 'unrecorded') ||
+            (ws.surahOrPortion || '').trim().length > 0 ||
+            (Number(ws.pagesCount) || 0) > 0)
+      )
+      .sort((a, b) => (Date.parse(b.date || b.updatedAt || '') || 0) - (Date.parse(a.date || a.updatedAt || '') || 0));
+    const presentCount = sessions.filter(ws => ws.attendanceStatus === 'present').length;
+    const excusedCount = sessions.filter(ws => ws.attendanceStatus === 'absent_excused').length;
+    const unexcusedCount = sessions.filter(ws => ws.attendanceStatus === 'absent_unexcused').length;
+    const totalPages = Number(sessions.reduce((sum, ws) => sum + (Number(ws.pagesCount) || 0), 0).toFixed(2));
+    const graded = sessions.filter(
+      ws =>
+        ws.attendanceStatus !== 'absent_unexcused' &&
+        ((ws.attendanceStatus && ws.attendanceStatus !== 'unrecorded') ||
+          (ws.surahOrPortion || '').trim().length > 0 ||
+          (Number(ws.pagesCount) || 0) > 0)
+    );
+    const avgGrade = graded.length > 0
+      ? (graded.reduce((sum, ws) => sum + (Number(ws.evaluationGrade) || 0), 0) / graded.length).toFixed(1)
+      : '0';
+    return {
+      sessions,
+      presentCount,
+      excusedCount,
+      unexcusedCount,
+      totalPages,
+      avgGrade,
+      latestSession: sessions[0]
+    };
+  }, [isSaqaaMode, student, settings?.saqaaWeeklySessions]);
 
   // حساب معدل الالتزام بمعايير التحضير والإتقان (من 10 ونسبة مئوية %)
   const studentDailyCompleted = dailyRecords.filter(d => d.studentId === student?.id && d.status === 'completed');
@@ -1126,11 +1254,93 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
       </div>
       <div style="text-align: center; background: white; padding: 12px 24px; border-radius: 14px; border: 1px solid #E5D5D9;">
         <div style="font-size: 11px; color: #78716c;">النسبة المئوية والتقدير</div>
-        <div style="font-size: 28px; font-weight: 900; color: ${customPrimaryColor};">${score?.finalPercentage || 0}%</div>
-        <div style="font-size: 12px; font-weight: bold; color: ${score?.gradeColor || customSecondaryColor};">${score?.gradeLabel || 'ممتاز مرتفع'}</div>
+        <div style="font-size: 28px; font-weight: 900; color: ${customPrimaryColor};">${displayFinalPercentage}%</div>
+        <div style="font-size: 12px; font-weight: bold; color: ${displayGradeColor};">${displayGradeLabel}</div>
       </div>
     </div>
 
+    ${isSaqaaMode ? `
+    <div class="stat-grid">
+      <div class="stat-box">
+        <div class="stat-label">البطاقة اليومية (٥ أيام)</div>
+        <div class="stat-value" style="color: ${customSecondaryColor};">${saqaaCardCompletionPct}%</div>
+        <div style="font-size: 9px; color: #78716c; margin-top: 2px;">${saqaaTotalCompletedCards} من ${saqaaRecordedCardsTotal} بطاقات</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">الإنجاز المبكر</div>
+        <div class="stat-value" style="color: #9A5643;">${saqaaEarlyCount} بطاقات</div>
+        <div style="font-size: 9px; color: #a8a29e; margin-top: 2px;">٥ فجراً إلى ٥ عصراً</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">الحفظ الجديد المنجز</div>
+        <div class="stat-value">${saqaaDoneNewPages} ص</div>
+        <div style="font-size: 9px; color: #78716c; margin-top: 2px;">${saqaaDailyPortionLabel}</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">المراجعة التراكمية</div>
+        <div class="stat-value">${saqaaCumulativeDaysEligible > 0 ? `${saqaaCumulativeDaysDone}/${saqaaCumulativeDaysEligible} يوم` : 'اليوم 2+'}</div>
+        <div style="font-size: 9px; color: #78716c; margin-top: 2px;">سحب المحفوظ يومياً</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">الجلسات الأسبوعية</div>
+        <div class="stat-value" style="color: ${customPrimaryColor};">${saqaaWeeklyBreakdown.presentCount} حضور</div>
+        <div style="font-size: 9px; color: #78716c; margin-top: 2px;">تقييم: ${saqaaWeeklyBreakdown.avgGrade}/10 · ${saqaaWeeklyBreakdown.totalPages} وجه</div>
+      </div>
+    </div>
+
+    <div class="section-title">تفاصيل الأداء التراكمي المعتمد (مسار سقاء الغيم):</div>
+    <table class="table-custom">
+      <thead>
+        <tr>
+          <th>المجال / المعيار</th>
+          <th>الضابط المعتمد</th>
+          <th>المنجز الفعلي</th>
+          <th>الدرجة</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>البطاقة اليومية (الحفظ الذاتي ٥ أيام)</strong></td>
+          <td>الاستماع، السرد الذاتي، الصلاة، الرفيقة</td>
+          <td>
+            <div>نسبة ${saqaaCardCompletionPct}% • أنجزت: ${saqaaTotalCompletedCards} يوم (${saqaaExcusedCardsCount} بعذر • ${saqaaMissedCardsCount} لم تنجز)</div>
+            <div style="margin-top: 2px; color: #57534e;">الحفظ الجديد المنجز: <strong>${saqaaDoneNewPages} صفحة</strong> (${saqaaDailyPortionLabel})</div>
+          </td>
+          <td><strong>${saqaaDailyCardScore} من ${saqaaDailyCardMax}</strong></td>
+        </tr>
+        <tr>
+          <td><strong>الإنجاز المبكر</strong></td>
+          <td>خلال ٥ أيام (من ٥ فجراً إلى ٥ عصراً)</td>
+          <td>${saqaaEarlyCount} بطاقات مبكرة من أصل ${saqaaRecordedCardsTotal}</td>
+          <td><strong>${saqaaEarlyPrepScore} من ${saqaaEarlyPrepMax}</strong></td>
+        </tr>
+        <tr>
+          <td><strong>المراجعة التراكمية اليومية</strong></td>
+          <td>سحب المحفوظ السابق بدءاً من اليوم الثاني</td>
+          <td>${saqaaCumulativeDaysEligible > 0 ? `${saqaaCumulativeDaysDone} من ${saqaaCumulativeDaysEligible} أيام منجزة` : 'تبدأ من اليوم الثاني في الدورة'}</td>
+          <td><strong>${saqaaCumulativeRevScore} من ${saqaaCumulativeRevMax}</strong></td>
+        </tr>
+        <tr>
+          <td><strong>الجلسات الأسبوعية (التسميع والحضور)</strong></td>
+          <td>حضور جلسة التسميع وإتقانها</td>
+          <td>حضرت وسمّعت: ${saqaaWeeklyBreakdown.presentCount} • بعذر: ${saqaaWeeklyBreakdown.excusedCount} • بدون عذر: ${saqaaWeeklyBreakdown.unexcusedCount} • ${saqaaWeeklyBreakdown.totalPages} وجه (متوسط ${saqaaWeeklyBreakdown.avgGrade}/10)</td>
+          <td><strong>${saqaaWeeklySessionScore} من ${saqaaWeeklySessionMax}</strong></td>
+        </tr>
+        <tr>
+          <td><strong>التحديات المستمرة</strong></td>
+          <td>يومية، تنافسية بين المجموعات، أو فردية</td>
+          <td>${saqaaChallengesCount} مشاركات • +${saqaaChallengesEarnedRaw} نقطة مكتسبة</td>
+          <td><strong>${challengesEarnedScore} من ${challengesMaxScore}</strong></td>
+        </tr>
+        <tr>
+          <td><strong>الاختبار الشهري الختامي</strong></td>
+          <td>${studentExam?.customPortion || 'الاختبار الختامي في نهاية الدورة'}</td>
+          <td><span style="display:inline-block; padding: 2px 8px; border-radius: 8px; background: ${hasValidExamScore ? '#ecfdf5' : effectiveExamStatus === 'absent_unexcused' ? '#fff1f2' : '#f5f5f4'}; color: ${hasValidExamScore ? '#047857' : effectiveExamStatus === 'absent_unexcused' ? '#be123c' : '#57534e'}; font-weight: bold;">${examActualText}</span></td>
+          <td><strong>${examGradeCellText}</strong></td>
+        </tr>
+      </tbody>
+    </table>
+    ` : `
     <div class="stat-grid">
       <div class="stat-box">
         <div class="stat-label">نسبة الحضور</div>
@@ -1230,6 +1440,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         </tr>
       </tbody>
     </table>
+    `}
 
     <div class="remarks-box" style="background: #FCFAF8; padding: 12px 16px; border-radius: 12px; border: 1px solid #EFE8E2; margin-bottom: 14px;">
       <div style="font-size: 11px; font-weight: bold; color: #78716c; margin-bottom: 4px;">توصيات وملاحظات المعلمة والمشرفة:</div>
@@ -1577,7 +1788,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
         {/* Honor Badge Banner */}
         <div
           className="rounded-3xl p-6 text-white text-center sm:text-right relative overflow-hidden shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          style={{ backgroundColor: score?.gradeColor || customSecondaryColor }}
+          style={{ backgroundColor: displayGradeColor }}
         >
           <div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-xs font-semibold mb-2">
@@ -1585,83 +1796,337 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
               <span>التقدير والنتيجة النهائية للخطة الشهرية</span>
             </div>
             <div className="text-3xl sm:text-4xl font-black font-quran">
-              {score?.gradeLabel} ({score?.gradeLetter})
+              {hasNoRecordedScores ? 'قيد الرصد' : `${displayGradeLabel} (${displayGradeLetter})`}
             </div>
             <p className="text-white/80 text-xs mt-1">
-              ترتيب الطالبة: المركز <strong>#{score?.rankInCircle}</strong> في {circle?.name} • والمركز <strong>#{score?.rankInTrack}</strong> في {track.name}
+              ترتيب الطالبة: المركز <strong>#{score?.rankInCircle || 1}</strong> في {circle?.name} • والمركز <strong>#{score?.rankInTrack || 1}</strong> في {track.name}
             </p>
           </div>
 
           <div className="bg-white/15 backdrop-blur px-6 py-4 rounded-2xl border border-white/20 text-center shrink-0">
             <span className="text-xs text-white/80 font-medium block">النسبة المئوية العامة</span>
-            <span className="text-4xl sm:text-5xl font-black">{score?.finalPercentage}%</span>
+            <span className="text-4xl sm:text-5xl font-black">{displayFinalPercentage}%</span>
             <span className="text-[11px] text-white/70 block mt-1">
-              مجموع النقاط: {score?.totalEarnedPoints} من {score?.totalPossiblePoints}
+              مجموع النقاط: {displayEarnedPoints} من {displayPossiblePoints}
             </span>
           </div>
         </div>
 
-        {/* Dedicated Metric Card & Monthly Progress Bar: معدل الالتزام بمعايير التحضير والإتقان (يظهر فقط عند تفعيل الحفظ الجديد) */}
-        {isNewMemPlanEnabled && (
+        {/* Dedicated Metric Card & Monthly Progress Bar */}
+        {isSaqaaMode ? (
           <div
-            onClick={() => onNavigateToSection?.('recitation')}
+            onClick={() => onNavigateToSection?.('attendance')}
             className="p-5 rounded-2xl border-2 border-[#E8DFD8] bg-gradient-to-l from-[#FAF6F3] via-white to-[#F4F9F6] space-y-3.5 shadow-2xs hover:border-[#8E5364] transition cursor-pointer"
-            title="انقر لفتح سجل التسميع ومعايير التحضير اليومي"
+            title="انقر لفتح سجل البطاقة اليومية (الحفظ الذاتي ٥ أيام)"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5">
                 <div
                   className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-2xs shrink-0"
-                  style={{ backgroundColor: prepEvaluation.barColor }}
+                  style={{ backgroundColor: saqaaDailyCardEval.barColor }}
                 >
                   <CheckCircle2 className="w-5 h-5" />
                 </div>
                 <div>
                   <h4 className="font-extrabold text-stone-900 text-sm sm:text-base font-quran">
-                    معدل الالتزام بمعايير التحضير والإتقان
+                    معدل الالتزام بالبطاقة اليومية (الحفظ الذاتي ٥ أيام)
                   </h4>
                   <p className="text-[11px] text-stone-500">
-                    الاستماع للمقرئ (5 مرات = 3 درجات) • التلاوة نظراً (5 مرات = 3 درجات) • التكرار المتقن (10 مرات = 4 درجات)
+                    الاستماع للقارئ، السرد الذاتي نظراً وغيباً، السرد في الصلاة، السرد مع الرفيقة، والمراجعة التراكمية
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
-                <span className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border inline-flex items-center gap-1.5 ${prepEvaluation.badgeClass}`}>
-                  {prepAvgOutOf10 < 7 ? <AlertTriangle className="w-3.5 h-3.5 text-[#9A5643]" /> : <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />}
-                  <span>{prepEvaluation.badgeText}</span>
+                <span className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border inline-flex items-center gap-1.5 ${saqaaDailyCardEval.badgeClass}`}>
+                  {saqaaRecordedCardsTotal > 0 && saqaaCardCompletionPct < 65 ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#9A5643]" />
+                  ) : (
+                    <Star className="w-3.5 h-3.5 text-[#9A5643] fill-[#9A5643]" />
+                  )}
+                  <span>{saqaaDailyCardEval.badgeText}</span>
                 </span>
                 <div className="bg-white px-3.5 py-1.5 rounded-xl border border-stone-200 text-center shadow-2xs">
-                  <span className="text-[10px] text-stone-400 block">متوسط التحضير</span>
-                  <strong className="text-sm font-black privacy-score-digit" style={{ color: prepEvaluation.barColor }}>
-                    {score?.conditionsFulfilledScore ?? prepAvgOutOf10} من {conditionsMaxScore} ({prepRatePercent}%)
+                  <span className="text-[10px] text-stone-400 block">درجة البطاقة اليومية</span>
+                  <strong className="text-sm font-black privacy-score-digit" style={{ color: saqaaDailyCardEval.barColor }}>
+                    {saqaaDailyCardScore} من {saqaaDailyCardMax} ({saqaaCardCompletionPct}%)
                   </strong>
                 </div>
               </div>
             </div>
 
-            {/* Monthly Progress Bar */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-bold text-stone-600">
-                <span>مؤشر الإنجاز الشهري لمعايير التحضير المسبق</span>
-                <span className="privacy-score-digit" style={{ color: prepEvaluation.barColor }}>
-                  {prepRatePercent}% ({prepAvgOutOf10} من 10 درجات)
+                <span>مؤشر إنجاز البطاقة اليومية خلال أيام الحفظ الذاتي الخمسة</span>
+                <span className="privacy-score-digit" style={{ color: saqaaDailyCardEval.barColor }}>
+                  {saqaaCardCompletionPct}% ({saqaaTotalCompletedCards} من {saqaaRecordedCardsTotal} بطاقات)
                 </span>
               </div>
               <div className="w-full h-3 bg-stone-200/80 rounded-full overflow-hidden p-0.5">
                 <div
                   className="h-full rounded-full transition-all duration-500"
                   style={{
-                    width: `${Math.min(100, Math.max(4, prepRatePercent))}%`,
-                    backgroundColor: prepEvaluation.barColor
+                    width: `${saqaaRecordedCardsTotal > 0 ? Math.min(100, Math.max(4, saqaaCardCompletionPct)) : 0}%`,
+                    backgroundColor: saqaaDailyCardEval.barColor
                   }}
                 />
               </div>
             </div>
           </div>
+        ) : (
+          isNewMemPlanEnabled && (
+            <div
+              onClick={() => onNavigateToSection?.('recitation')}
+              className="p-5 rounded-2xl border-2 border-[#E8DFD8] bg-gradient-to-l from-[#FAF6F3] via-white to-[#F4F9F6] space-y-3.5 shadow-2xs hover:border-[#8E5364] transition cursor-pointer"
+              title="انقر لفتح سجل التسميع ومعايير التحضير اليومي"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-2xs shrink-0"
+                    style={{ backgroundColor: prepEvaluation.barColor }}
+                  >
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-extrabold text-stone-900 text-sm sm:text-base font-quran">
+                      معدل الالتزام بمعايير التحضير والإتقان
+                    </h4>
+                    <p className="text-[11px] text-stone-500">
+                      الاستماع للمقرئ (5 مرات = 3 درجات) • التلاوة نظراً (5 مرات = 3 درجات) • التكرار المتقن (10 مرات = 4 درجات)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                  <span className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border inline-flex items-center gap-1.5 ${prepEvaluation.badgeClass}`}>
+                    {prepAvgOutOf10 < 7 ? <AlertTriangle className="w-3.5 h-3.5 text-[#9A5643]" /> : <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />}
+                    <span>{prepEvaluation.badgeText}</span>
+                  </span>
+                  <div className="bg-white px-3.5 py-1.5 rounded-xl border border-stone-200 text-center shadow-2xs">
+                    <span className="text-[10px] text-stone-400 block">متوسط التحضير</span>
+                    <strong className="text-sm font-black privacy-score-digit" style={{ color: prepEvaluation.barColor }}>
+                      {score?.conditionsFulfilledScore ?? prepAvgOutOf10} من {conditionsMaxScore} ({prepRatePercent}%)
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Monthly Progress Bar */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold text-stone-600">
+                  <span>مؤشر الإنجاز الشهري لمعايير التحضير المسبق</span>
+                  <span className="privacy-score-digit" style={{ color: prepEvaluation.barColor }}>
+                    {prepRatePercent}% ({prepAvgOutOf10} من 10 درجات)
+                  </span>
+                </div>
+                <div className="w-full h-3 bg-stone-200/80 rounded-full overflow-hidden p-0.5">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, prepRatePercent))}%`,
+                      backgroundColor: prepEvaluation.barColor
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )
         )}
 
         {/* Detailed Sections Grid */}
+        {isSaqaaMode ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            {/* Saqaa Card 1: New Memorization & Cumulative Daily Revision */}
+            <div
+              onClick={() => onNavigateToSection?.('monthly_plans')}
+              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+              title="انقر لفتح خطة الحفظ الجديد والمراجعة التراكمية"
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                  <BookOpen className="w-4 h-4" style={{ color: customPrimaryColor }} />
+                  <span>إنجاز خطة الحفظ الجديد</span>
+                </h4>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigateToSection?.('attendance');
+                    }}
+                    className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-[#FAF6F2] hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E8DFD8] transition"
+                    title="فتح البطاقة اليومية"
+                  >
+                    البطاقة اليومية ↗
+                  </button>
+                  <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
+                    الخطط ↗
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 text-stone-600">
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>المقدار اليومي المعتمد:</span>
+                  <strong className="text-stone-800">{saqaaDailyPortionLabel}</strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>الحفظ الجديد المنجز (من البطاقة اليومية):</span>
+                  <strong className="text-stone-900">
+                    {targetNewPages > 0 ? `${saqaaDoneNewPages} من ${targetNewPages} صفحات` : `${saqaaDoneNewPages} صفحة متقنة`}
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>المراجعة التراكمية اليومية:</span>
+                  <strong className="text-[#2D5A43]">
+                    {saqaaCumulativeDaysEligible > 0
+                      ? `${saqaaCumulativeDaysDone} من ${saqaaCumulativeDaysEligible} أيام (من اليوم الثاني)`
+                      : 'تبدأ من اليوم الثاني في الدورة'}
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>صفحات المراجعة المرصودة:</span>
+                  <strong className="text-stone-800">{doneRevPages} من {targetRevPages} صفحات</strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                  <span>درجة المراجعة التراكمية:</span>
+                  <span style={{ color: customPrimaryColor }}>{saqaaCumulativeRevScore} من {saqaaCumulativeRevMax} نقطة</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Saqaa Card 2: Daily Card & Early Prep */}
+            <div
+              onClick={() => onNavigateToSection?.('attendance')}
+              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#2D5A43] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+              title="انقر لفتح سجل البطاقة اليومية والإنجاز المبكر"
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                  <Clock className="w-4 h-4" style={{ color: customSecondaryColor }} />
+                  <span>البطاقة اليومية والإنجاز المبكر</span>
+                </h4>
+                <span className="text-[10px] font-bold text-[#2D5A43] group-hover:underline flex items-center gap-0.5 bg-[#EDF3EF] px-2 py-0.5 rounded-lg">
+                  فتح البطاقة اليومية ↗
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-stone-600">
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>أنجزت / إنجاز مبكر:</span>
+                  <strong style={{ color: customSecondaryColor }}>
+                    {saqaaTotalCompletedCards} يوم ({saqaaCardCompletionPct}%)
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>حالات الغياب والتأخير:</span>
+                  <strong className={saqaaMissedCardsCount > 0 ? 'text-rose-700' : 'text-stone-700'}>
+                    {saqaaExcusedCardsCount} بعذر · {saqaaMissedCardsCount} لم تنجز
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>الإنجاز المبكر (٥ فجراً – ٥ عصراً):</span>
+                  <strong className="text-[#9A5643]">
+                    {saqaaEarlyCount} بطاقات · {saqaaEarlyPrepScore} من {saqaaEarlyPrepMax} نقطة
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>أيام الحفظ الذاتي المرصودة:</span>
+                  <strong className="text-stone-800">{saqaaRecordedCardsTotal} أيام</strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                  <span>درجة البطاقة اليومية (٥ أيام):</span>
+                  <span style={{ color: customSecondaryColor }}>{saqaaDailyCardScore} من {saqaaDailyCardMax} نقطة</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Saqaa Card 3: Weekly Sessions */}
+            <div
+              onClick={() => onNavigateToSection?.('weekly-sessions')}
+              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+              title="انقر للانتقال مباشرة إلى صفحة الجلسات الأسبوعية"
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                  <BookOpen className="w-4 h-4" style={{ color: customPrimaryColor }} />
+                  <span>الجلسات الأسبوعية (التسميع والحضور)</span>
+                </h4>
+                <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
+                  فتح الجلسات الأسبوعية ↗
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-stone-600">
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>حضرت وسمّعت:</span>
+                  <strong className="text-[#2D5A43]">
+                    {saqaaWeeklyBreakdown.presentCount} من {saqaaWeeklyBreakdown.sessions.length} جلسات
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>الغياب الأسبوعي:</span>
+                  <strong className={saqaaWeeklyBreakdown.unexcusedCount > 0 ? 'text-rose-700' : 'text-stone-700'}>
+                    {saqaaWeeklyBreakdown.excusedCount} غائبة بعذر · {saqaaWeeklyBreakdown.unexcusedCount} بدون عذر
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>إجمالي الأوجه المسمّعة أسبوعياً:</span>
+                  <strong className="text-[#9A5643]">{saqaaWeeklyBreakdown.totalPages} وجه</strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>آخر مقرر ومتوسط التقييم:</span>
+                  <strong className="text-stone-800 truncate max-w-[200px]">
+                    {saqaaWeeklyBreakdown.latestSession?.surahOrPortion || 'لم يُرصد بعد'} · {saqaaWeeklyBreakdown.avgGrade} من 10
+                  </strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                  <span>درجة الجلسات الأسبوعية:</span>
+                  <span style={{ color: customPrimaryColor }}>{saqaaWeeklySessionScore} من {saqaaWeeklySessionMax} نقطة</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Saqaa Card 4: Continuous Challenges */}
+            <div
+              onClick={() => onNavigateToSection?.('challenges')}
+              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-amber-600 hover:shadow-md transition-all duration-200 cursor-pointer relative"
+              title="انقر للانتقال مباشرة إلى التحديات المستمرة"
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-[#9A5643]" />
+                  <span>التحديات المستمرة</span>
+                </h4>
+                <span className="text-[10px] font-bold text-amber-800 group-hover:underline flex items-center gap-0.5 bg-amber-50 px-2 py-0.5 rounded-lg">
+                  فتح قسم التحديات ↗
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-stone-600">
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>نطاق التحديات:</span>
+                  <strong className="text-stone-900">يومية، تنافسية بين المجموعات، وفردية</strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>عدد التحديات المشاركة بها:</span>
+                  <strong className="text-stone-900">
+                    {saqaaChallengesCount > 0 ? `${saqaaChallengesCount} تحديات مرصودة` : 'لم تُرصد مشاركات بعد'}
+                  </strong>
+                </div>
+                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                  <span>نقاط التحديات المكتسبة:</span>
+                  <strong className="text-[#7A4B37]">+{saqaaChallengesEarnedRaw} نقطة</strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                  <span>درجة التحديات المستمرة:</span>
+                  <span className="text-amber-800">{challengesEarnedScore} من {challengesMaxScore} نقطة</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           
           {/* Section 1: Memorization & Revision Plan */}
@@ -1804,98 +2269,47 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
             </div>
           </div>
 
-          {/* Section 3: Atqini (Tajweed) OR Saqaa Weekly Sessions */}
-          {isSaqaaTrack(track) ? (
-            (() => {
-              const studentWeeklySessions = (settings?.saqaaWeeklySessions || [])
-                .filter(ws => ws && ws.studentId === student.id)
-                .sort((a, b) => (Date.parse(b.date || b.updatedAt || '') || 0) - (Date.parse(a.date || a.updatedAt || '') || 0));
-              const presentSessions = studentWeeklySessions.filter(ws => ws.attendanceStatus === 'present');
-              const totalWeeklyPages = studentWeeklySessions.reduce((sum, ws) => sum + (Number(ws.pagesCount) || 0), 0);
-              const gradedSessions = studentWeeklySessions.filter(ws => ws.attendanceStatus !== 'absent_unexcused');
-              const avgWeeklyGrade = gradedSessions.length > 0
-                ? (gradedSessions.reduce((sum, ws) => sum + (Number(ws.evaluationGrade) || 0), 0) / gradedSessions.length).toFixed(1)
-                : '0';
-              const latestSession = studentWeeklySessions[0];
-              return (
-                <div
-                  onClick={() => onNavigateToSection?.('weekly-sessions')}
-                  className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
-                  title="انقر للانتقال مباشرة إلى صفحة الجلسات الأسبوعية"
-                >
-                  <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                    <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
-                      <BookOpen className="w-4 h-4" style={{ color: customPrimaryColor }} />
-                      <span>الجلسات الأسبوعية (سقاء الغيم)</span>
-                    </h4>
-                    <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
-                      فتح الجلسات الأسبوعية ↗
-                    </span>
-                  </div>
+          {/* Section 3: Atqini (Tajweed) */}
+          <div
+            onClick={() => onNavigateToSection?.('atqini')}
+            className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
+            title="انقر للانتقال مباشرة إلى منصة واجبات أتقني للتجويد"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+              <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
+                <Sparkles className="w-4 h-4" style={{ color: customPrimaryColor }} />
+                <span>واجبات «أتقني» للتجويد</span>
+              </h4>
+              <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
+                فتح واجبات أتقني ↗
+              </span>
+            </div>
 
-                  <div className="space-y-1.5 text-stone-600">
-                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                      <span>عدد الجلسات الحضورية:</span>
-                      <strong className="text-stone-900">{presentSessions.length} من {studentWeeklySessions.length} جلسات</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                      <span>إجمالي الأوجه المسمّعة أسبوعياً:</span>
-                      <strong className="text-[#9A5643]">{totalWeeklyPages} وجه</strong>
-                    </div>
-                    <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                      <span>آخر مقرر مسمّع:</span>
-                      <strong className="text-stone-800 truncate max-w-[180px]">{latestSession?.surahOrPortion || 'لم يُرصد بعد'}</strong>
-                    </div>
-                    <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
-                      <span>متوسط التقييم الأسبوعي:</span>
-                      <span style={{ color: customPrimaryColor }}>{avgWeeklyGrade} من 10</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()
-          ) : (
-            <div
-              onClick={() => onNavigateToSection?.('atqini')}
-              className="group p-4 rounded-2xl border border-[#E8DFD8] bg-white space-y-2.5 hover:border-[#8E5364] hover:shadow-md transition-all duration-200 cursor-pointer relative"
-              title="انقر للانتقال مباشرة إلى منصة واجبات أتقني للتجويد"
-            >
-              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                <h4 className="font-bold text-stone-900 text-sm flex items-center gap-2">
-                  <Sparkles className="w-4 h-4" style={{ color: customPrimaryColor }} />
-                  <span>واجبات «أتقني» للتجويد</span>
-                </h4>
-                <span className="text-[10px] font-bold text-[#8E5364] group-hover:underline flex items-center gap-0.5 bg-[#FAF2F4] px-2 py-0.5 rounded-lg">
-                  فتح واجبات أتقني ↗
-                </span>
+            <div className="space-y-1.5 text-stone-600">
+              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                <span>الواجبات المنجزة:</span>
+                <strong className="text-stone-900">{score?.atqiniCompletedCount} واجبات مكتملة</strong>
               </div>
-
-              <div className="space-y-1.5 text-stone-600">
-                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                  <span>الواجبات المنجزة:</span>
-                  <strong className="text-stone-900">{score?.atqiniCompletedCount} واجبات مكتملة</strong>
-                </div>
-                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                  <span>استخراج الأمثلة من المحفوظ:</span>
-                  <strong className="text-emerald-700 inline-flex items-center gap-1">
-                    <span>متقن</span>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  </strong>
-                </div>
-                <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
-                  <span>تطبيق الأحكام أثناء التسميع:</span>
-                  <strong className="text-emerald-700 inline-flex items-center gap-1">
-                    <span>ممتاز</span>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  </strong>
-                </div>
-                <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
-                  <span>درجة التجويد «أتقني»:</span>
-                  <span style={{ color: customPrimaryColor }}>{atqiniEarnedScore} من {atqiniMaxScore} نقطة</span>
-                </div>
+              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                <span>استخراج الأمثلة من المحفوظ:</span>
+                <strong className="text-emerald-700 inline-flex items-center gap-1">
+                  <span>متقن</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                </strong>
+              </div>
+              <div className="flex justify-between items-center py-0.5 hover:bg-stone-50 rounded px-1 transition">
+                <span>تطبيق الأحكام أثناء التسميع:</span>
+                <strong className="text-emerald-700 inline-flex items-center gap-1">
+                  <span>ممتاز</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                </strong>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900 items-center">
+                <span>درجة التجويد «أتقني»:</span>
+                <span style={{ color: customPrimaryColor }}>{atqiniEarnedScore} من {atqiniMaxScore} نقطة</span>
               </div>
             </div>
-          )}
+          </div>
 
           {/* Section 4: Challenges & Peer Review */}
           <div
@@ -1934,6 +2348,7 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
           </div>
 
         </div>
+        )}
 
         {/* Section 5: Monthly Exam & Teacher Remark */}
         <div
@@ -1945,7 +2360,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
             <div className="flex items-center gap-2">
               <FileText className="w-4 h-4 text-[#2D5A43]" />
               <div>
-                <span className="font-bold text-stone-900">نتيجة الاختبار الشهري التمكيني:</span>
+                <span className="font-bold text-stone-900">
+                  {isSaqaaMode ? 'نتيجة الاختبار الشهري الختامي:' : 'نتيجة الاختبار الشهري التمكيني:'}
+                </span>
                 {studentExam?.customPortion && (
                   <span className="text-[11px] text-stone-500 mr-2 block sm:inline">
                     (المقرر المرصود: {studentExam.customPortion})
@@ -1975,7 +2392,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                 </span>
               ) : (
                 <span className="px-3 py-1 rounded-xl bg-stone-100 text-stone-700 border border-stone-200 text-xs font-extrabold">
-                  لم تختبر / مؤجل (—) • النسبة محتسبة من (التسميع + الحضور + التحضير)
+                  {isSaqaaMode
+                    ? 'لم تختبر / مؤجل (—) • النسبة محتسبة من المعايير المرصودة'
+                    : 'لم تختبر / مؤجل (—) • النسبة محتسبة من (التسميع + الحضور + التحضير)'}
                 </span>
               )}
               <span className="text-[10px] font-bold text-[#2D5A43] group-hover:underline flex items-center gap-0.5 bg-[#EDF3EF] px-2 py-0.5 rounded-lg">
@@ -2348,13 +2767,131 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                   </div>
                   <div className="bg-white px-5 py-2.5 rounded-xl border border-stone-200 text-center shrink-0">
                     <span className="text-[10px] text-stone-500 block">النسبة التراكمية</span>
-                    <span className="text-2xl font-black" style={{ color: customPrimaryColor }}>{score?.finalPercentage || 0}%</span>
-                    <span className="text-[11px] font-bold block" style={{ color: score?.gradeColor || customSecondaryColor }}>
-                      {score?.gradeLabel || 'ممتاز'}
+                    <span className="text-2xl font-black" style={{ color: customPrimaryColor }}>{displayFinalPercentage}%</span>
+                    <span className="text-[11px] font-bold block" style={{ color: displayGradeColor }}>
+                      {displayGradeLabel}
                     </span>
                   </div>
                 </div>
 
+                {isSaqaaMode ? (
+                  <>
+                    {/* Saqaa Key Stats Grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
+                      <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
+                        <span className="text-[10px] text-stone-500 block">البطاقة اليومية (٥ أيام)</span>
+                        <strong className="text-sm font-bold" style={{ color: customSecondaryColor }}>{saqaaCardCompletionPct}%</strong>
+                        <span className="text-[9px] text-stone-400 block mt-0.5">{saqaaTotalCompletedCards} من {saqaaRecordedCardsTotal} بطاقات</span>
+                      </div>
+                      <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
+                        <span className="text-[10px] text-stone-500 block">الإنجاز المبكر</span>
+                        <strong className="text-sm font-bold text-[#9A5643]">{saqaaEarlyCount} بطاقات</strong>
+                        <span className="text-[9px] text-stone-400 block mt-0.5">٥ فجراً إلى ٥ عصراً</span>
+                      </div>
+                      <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
+                        <span className="text-[10px] text-stone-500 block">الحفظ الجديد المنجز</span>
+                        <strong className="text-sm font-bold text-stone-900">{saqaaDoneNewPages} ص</strong>
+                        <span className="text-[9px] text-stone-400 block mt-0.5">{saqaaDailyPortionLabel}</span>
+                      </div>
+                      <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
+                        <span className="text-[10px] text-stone-500 block">المراجعة التراكمية</span>
+                        <strong className="text-sm font-bold text-stone-900">
+                          {saqaaCumulativeDaysEligible > 0 ? `${saqaaCumulativeDaysDone}/${saqaaCumulativeDaysEligible} يوم` : 'اليوم 2+'}
+                        </strong>
+                        <span className="text-[9px] text-stone-400 block mt-0.5">سحب المحفوظ يومياً</span>
+                      </div>
+                      <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
+                        <span className="text-[10px] text-stone-500 block">الجلسات الأسبوعية</span>
+                        <strong className="text-sm font-bold" style={{ color: customPrimaryColor }}>{saqaaWeeklyBreakdown.presentCount} حضور</strong>
+                        <span className="text-[9px] text-stone-400 block mt-0.5">تقييم {saqaaWeeklyBreakdown.avgGrade}/10 · {saqaaWeeklyBreakdown.totalPages} وجه</span>
+                      </div>
+                    </div>
+
+                    {/* Saqaa Table Overview */}
+                    <div className="border border-stone-200 rounded-xl overflow-hidden text-xs">
+                      <table className="w-full text-right border-collapse">
+                        <thead>
+                          <tr className="bg-[#FAF7F5] border-b border-stone-200 font-bold text-stone-700">
+                            <th className="p-2.5">المعيار</th>
+                            <th className="p-2.5">الضابط المعتمد</th>
+                            <th className="p-2.5">المنجز الفعلي</th>
+                            <th className="p-2.5">الدرجة</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-stone-100 text-stone-600">
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">البطاقة اليومية (الحفظ الذاتي ٥ أيام)</td>
+                            <td className="p-2.5">الاستماع، السرد الذاتي، الصلاة، الرفيقة</td>
+                            <td className="p-2.5 space-y-0.5">
+                              <div>نسبة {saqaaCardCompletionPct}% • أنجزت {saqaaTotalCompletedCards} يوم ({saqaaExcusedCardsCount} بعذر • {saqaaMissedCardsCount} لم تنجز)</div>
+                              <div className="text-[11px] font-bold text-stone-700">الحفظ الجديد المنجز: {saqaaDoneNewPages} صفحة ({saqaaDailyPortionLabel})</div>
+                            </td>
+                            <td className="p-2.5 font-bold" style={{ color: customSecondaryColor }}>
+                              {saqaaDailyCardScore} من {saqaaDailyCardMax}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">الإنجاز المبكر</td>
+                            <td className="p-2.5">خلال ٥ أيام (من ٥ فجراً إلى ٥ عصراً)</td>
+                            <td className="p-2.5">{saqaaEarlyCount} بطاقات مبكرة من أصل {saqaaRecordedCardsTotal}</td>
+                            <td className="p-2.5 font-bold text-[#9A5643]">
+                              {saqaaEarlyPrepScore} من {saqaaEarlyPrepMax}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">المراجعة التراكمية اليومية</td>
+                            <td className="p-2.5">سحب المحفوظ السابق بدءاً من اليوم الثاني</td>
+                            <td className="p-2.5">
+                              {saqaaCumulativeDaysEligible > 0
+                                ? `${saqaaCumulativeDaysDone} من ${saqaaCumulativeDaysEligible} أيام منجزة`
+                                : 'تبدأ من اليوم الثاني في الدورة'}
+                            </td>
+                            <td className="p-2.5 font-bold" style={{ color: customPrimaryColor }}>
+                              {saqaaCumulativeRevScore} من {saqaaCumulativeRevMax}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">الجلسات الأسبوعية (التسميع والحضور)</td>
+                            <td className="p-2.5">حضور جلسة التسميع وإتقانها</td>
+                            <td className="p-2.5">
+                              حضرت {saqaaWeeklyBreakdown.presentCount} · بعذر {saqaaWeeklyBreakdown.excusedCount} · بدون عذر {saqaaWeeklyBreakdown.unexcusedCount} · {saqaaWeeklyBreakdown.totalPages} وجه ({saqaaWeeklyBreakdown.avgGrade}/10)
+                            </td>
+                            <td className="p-2.5 font-bold" style={{ color: customPrimaryColor }}>
+                              {saqaaWeeklySessionScore} من {saqaaWeeklySessionMax}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">التحديات المستمرة</td>
+                            <td className="p-2.5">يومية، تنافسية بين المجموعات، وفردية</td>
+                            <td className="p-2.5">{saqaaChallengesCount} مشاركات • +{saqaaChallengesEarnedRaw} نقطة</td>
+                            <td className="p-2.5 font-bold text-amber-800">
+                              {challengesEarnedScore} من {challengesMaxScore}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="p-2.5 font-bold text-stone-900">الاختبار الشهري الختامي</td>
+                            <td className="p-2.5">{studentExam?.customPortion || 'الاختبار الختامي في نهاية الدورة'}</td>
+                            <td className="p-2.5">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                  hasValidExamScore
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : effectiveExamStatus === 'absent_unexcused'
+                                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                      : 'bg-stone-100 text-stone-700 border-stone-200'
+                                }`}
+                              >
+                                {examActualText}
+                              </span>
+                            </td>
+                            <td className="p-2.5 font-bold text-emerald-800">{examGradeCellText}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <>
                 {/* Key Stats Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
                   <div className="bg-[#FCFAF8] p-2.5 rounded-xl border border-[#EFE8E2]">
@@ -2524,6 +3061,8 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                     </tbody>
                   </table>
                 </div>
+                  </>
+                )}
 
                 {/* Teacher Remarks Box in Preview */}
                 <div className="bg-[#FCFAF8] p-3.5 rounded-xl border border-[#EFE8E2] text-xs">
@@ -2675,7 +3214,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
               {/* Target & Done Pages for Revision */}
               <div className="grid grid-cols-2 gap-3 bg-[#FCFAF8] p-3 rounded-2xl border border-stone-200">
                 <div>
-                  <label className="block font-bold text-stone-700 mb-1">صفحات المراجعة المستهدفة:</label>
+                  <label className="block font-bold text-stone-700 mb-1">
+                    {isSaqaaMode ? 'صفحات المراجعة التراكمية المستهدفة:' : 'صفحات المراجعة المستهدفة:'}
+                  </label>
                   <input
                     type="number"
                     min="0"
@@ -2685,7 +3226,9 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-stone-700 mb-1">إجمالي صفحات المراجعة المنجزة:</label>
+                  <label className="block font-bold text-stone-700 mb-1">
+                    {isSaqaaMode ? 'صفحات المراجعة التراكمية المنجزة:' : 'إجمالي صفحات المراجعة المنجزة:'}
+                  </label>
                   <input
                     type="number"
                     min="0"
@@ -2693,13 +3236,17 @@ export const StudentPortfolioView: React.FC<StudentPortfolioViewProps> = ({
                     onChange={e => setQuickEditForm({ ...quickEditForm, revisionActualPages: Number(e.target.value) })}
                     className="w-full px-3 py-1.5 border border-stone-300 rounded-xl bg-white font-bold text-[#2D5A43]"
                   />
-                  <p className="text-[9px] text-stone-500 mt-1">للفصل بين الصغرى والتمكين، استخدمي سجل التسميع اليومي.</p>
+                  {!isSaqaaMode && (
+                    <p className="text-[9px] text-stone-500 mt-1">للفصل بين الصغرى والتمكين، استخدمي سجل التسميع اليومي.</p>
+                  )}
                 </div>
               </div>
 
               {/* Monthly Exam Status & Score */}
               <div className="bg-[#FCFAF8] p-3 rounded-2xl border border-stone-200 space-y-2">
-                <label className="block font-bold text-stone-700">حالة ودرجة الاختبار الشهري التمكيني (من {examMaxScore}):</label>
+                <label className="block font-bold text-stone-700">
+                  {isSaqaaMode ? `حالة ودرجة الاختبار الشهري الختامي (من ${examMaxScore}):` : `حالة ودرجة الاختبار الشهري التمكيني (من ${examMaxScore}):`}
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     value={quickEditForm.examStatus}

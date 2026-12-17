@@ -21,7 +21,9 @@ import {
   isMishkatBatchArchivedStudent,
   deduplicateStudentsByName,
   isSaqaaTrack,
-  isMishkatTrack
+  isMishkatTrack,
+  WEEKLY_EXAM_DAY_OPTIONS,
+  resolveWeeklyExamDayLabel
 } from '../types';
 import {
   CircleIconPicker,
@@ -225,13 +227,14 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
       dailyCumulativeRevision: 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
       weeklyExamRuleText: 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
       customRequirements: [] as TrackCustomRequirement[],
+      workflowRulesInitialized: false,
       masteryGuide: { ...defaultMasteryGuideConfig }
     }
   });
   const [circleForm, setCircleForm] = useState({
     name: '', trackId: '', icon: '📖', teacherId: '', supervisorId: '',
     maxStudents: 15, scheduleDays: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'],
-    weeklyExamDay: 'saturday' as 'saturday' | 'sunday',
+    weeklyExamDay: 'saturday' as string,
     cohortId: '',
     cohortStatus: 'active' as CohortStatus,
     startTime: '16:00', endTime: '18:00', earlyPrepCutoffTime: '15:45'
@@ -259,29 +262,61 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
   const getTrackCohorts = (trackObj?: Track | null): TrackCohortItem[] => {
     if (!trackObj || !isSaqaaTrack(trackObj)) return [];
+
+    // Pull live active dates from active monthlyPlans or active saqaaBatches
+    const activeBatch = (settings?.saqaaBatches || []).find(b => b.status === 'active');
+    const activePlan = (monthlyPlans || []).find(
+      p => p.trackId === trackObj.id && p.status !== 'archived' && !p.isArchived
+    );
+    const batchTs = Date.parse(activeBatch?.updatedAt || activeBatch?.createdAt || '') || 0;
+    const planTs = Date.parse(activePlan?.updatedAt || activePlan?.createdAt || '') || 0;
+    const preferPlanDates = Boolean(
+      activePlan?.startDateHijri &&
+      activePlan?.endDateHijri &&
+      (planTs >= batchTs || !activeBatch?.startDateHijri || !activeBatch?.endDateHijri)
+    );
+    const liveStart = preferPlanDates
+      ? activePlan?.startDateHijri?.trim()
+      : activeBatch?.startDateHijri?.trim() || activePlan?.startDateHijri?.trim();
+    const liveEnd = preferPlanDates
+      ? activePlan?.endDateHijri?.trim()
+      : activeBatch?.endDateHijri?.trim() || activePlan?.endDateHijri?.trim();
+    const liveDateSpan = liveStart && liveEnd ? `من ${liveStart} إلى ${liveEnd}` : '';
+
     const savedCohorts = trackObj.cohortSettings?.cohorts;
     if (Array.isArray(savedCohorts) && savedCohorts.length > 0) {
-      return savedCohorts;
+      if (!liveDateSpan) return savedCohorts;
+      return savedCohorts.map((coh, idx) => {
+        const isActiveCoh = coh.status === 'active' || (idx === 0 && !savedCohorts.some(c => c.status === 'active'));
+        if (!isActiveCoh) return coh;
+        const baseName = (coh.name || activeBatch?.name || 'الدفعة الحالية').trim();
+        return {
+          ...coh,
+          customCycleSpan: `${baseName} (${liveDateSpan})`
+        };
+      });
     }
+
     const cs = trackObj.cohortSettings;
-    const sDay = cs?.startDay ?? 18;
+    const sDay = cs?.startDay ?? 17;
     const sMonth = cs?.startMonth ?? 7;
     const sYear = cs?.startYear ?? 1448;
     const eDay = cs?.endDay ?? 15;
     const eMonth = cs?.endMonth ?? 8;
     const eYear = cs?.endYear ?? sYear;
-    const cName = cs?.cohortName || 'الدفعة الأولى';
-    const span =
-      (trackObj.subscriptionFee?.customCycleSpan || '').trim() ||
-      formatCohortCycleSpan({
-        cohortName: cName,
-        startDay: sDay,
-        startMonth: sMonth,
-        startYear: sYear,
-        endDay: eDay,
-        endMonth: eMonth,
-        endYear: eYear
-      });
+    const cName = cs?.cohortName || activeBatch?.name || 'الدفعة الأولى';
+    const span = liveDateSpan
+      ? `${cName} (${liveDateSpan})`
+      : (trackObj.subscriptionFee?.customCycleSpan || '').trim() ||
+        formatCohortCycleSpan({
+          cohortName: cName,
+          startDay: sDay,
+          startMonth: sMonth,
+          startYear: sYear,
+          endDay: eDay,
+          endMonth: eMonth,
+          endYear: eYear
+        });
     return [
       {
         id: 'cohort-primary',
@@ -473,26 +508,53 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
             customCycleSpan: existingSpan
           }
         },
-        systemRules: {
-          earlyPreparation: track.systemRules?.earlyPreparation ?? true,
-          atqiniHomeworkRequired: track.systemRules?.atqiniHomeworkRequired ?? true,
-          thursdayChallenges: track.systemRules?.thursdayChallenges ?? true,
-          customPlansAllowed: track.systemRules?.customPlansAllowed ?? true,
-          detailedWorkflowText: track.systemRules?.detailedWorkflowText || '',
-          dailyCumulativeRevision:
-            track.systemRules?.dailyCumulativeRevision ||
-            'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
-          weeklyExamRuleText:
-            track.systemRules?.weeklyExamRuleText ||
-            'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
-          customRequirements: Array.isArray(track.systemRules?.customRequirements)
+        systemRules: (() => {
+          const existingCustom: TrackCustomRequirement[] = Array.isArray(track.systemRules?.customRequirements)
             ? track.systemRules.customRequirements.map(r => ({ ...r }))
-            : [],
-          masteryGuide: {
-            ...(track.systemRules?.masteryGuide || defaultMasteryGuideConfig),
-            unifiedCriteria: buildDefaultUnifiedCriteria(track.systemRules?.masteryGuide)
+            : [];
+          const alreadyInit = Boolean(track.systemRules?.workflowRulesInitialized);
+          let resolvedReqs = existingCustom;
+          if (cohortEnabled && !alreadyInit) {
+            const defaults: TrackCustomRequirement[] = [
+              {
+                id: 'rule-early-prep',
+                title: 'إلزامية بطاقة التحضير المبكر قبل بدء الحلقة',
+                enabled: track.systemRules?.earlyPreparation ?? true,
+                systemKey: 'earlyPreparation'
+              },
+              {
+                id: 'rule-thursday-challenges',
+                title: 'تفعيل تحديات الخميس (اختياري)',
+                enabled: track.systemRules?.thursdayChallenges ?? true,
+                systemKey: 'thursdayChallenges'
+              }
+            ];
+            const existingIds = new Set(existingCustom.map(r => r.id));
+            resolvedReqs = [
+              ...defaults.filter(d => !existingIds.has(d.id)),
+              ...existingCustom
+            ];
           }
-        }
+          return {
+            earlyPreparation: track.systemRules?.earlyPreparation ?? true,
+            atqiniHomeworkRequired: track.systemRules?.atqiniHomeworkRequired ?? true,
+            thursdayChallenges: track.systemRules?.thursdayChallenges ?? true,
+            customPlansAllowed: track.systemRules?.customPlansAllowed ?? true,
+            detailedWorkflowText: track.systemRules?.detailedWorkflowText || '',
+            dailyCumulativeRevision:
+              track.systemRules?.dailyCumulativeRevision ||
+              'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
+            weeklyExamRuleText:
+              track.systemRules?.weeklyExamRuleText ||
+              'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
+            customRequirements: resolvedReqs,
+            workflowRulesInitialized: cohortEnabled ? true : Boolean(track.systemRules?.workflowRulesInitialized),
+            masteryGuide: {
+              ...(track.systemRules?.masteryGuide || defaultMasteryGuideConfig),
+              unifiedCriteria: buildDefaultUnifiedCriteria(track.systemRules?.masteryGuide)
+            }
+          };
+        })()
       });
     } else {
       setEditingTrack(null);
@@ -538,6 +600,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           dailyCumulativeRevision: 'المراجعة التراكمية اليومية لما سبق حفظه بالتوازي مع الحفظ الذاتي',
           weeklyExamRuleText: 'التسميع والاختبار الأسبوعي يوم السبت أو الأحد (صفر حفظ جديد)',
           customRequirements: [],
+          workflowRulesInitialized: false,
           masteryGuide: {
             ...defaultMasteryGuideConfig,
             unifiedCriteria: buildDefaultUnifiedCriteria(defaultMasteryGuideConfig)
@@ -636,17 +699,36 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
           customCycleSpan: cleanedCycleSpan
         }
       },
-      systemRules: {
-        ...trackForm.systemRules,
-        atqiniHomeworkRequired: effectiveCohortMode ? false : trackForm.systemRules.atqiniHomeworkRequired,
-        masteryGuide: {
-          ...trackForm.systemRules.masteryGuide,
-          unifiedCriteria: criteriaList,
-          listenToReciterTimes: listenItem?.count || trackForm.systemRules.masteryGuide?.listenToReciterTimes || 5,
-          reciteLookingTimes: reciteItem?.count || trackForm.systemRules.masteryGuide?.reciteLookingTimes || 5,
-          masteryRepetitionTimes: repeatItem?.count || trackForm.systemRules.masteryGuide?.masteryRepetitionTimes || 10
-        }
-      }
+      systemRules: (() => {
+        const cleanedCustomReqs = (trackForm.systemRules.customRequirements || [])
+          .map(r => ({ ...r, title: (r.title || '').trim() }))
+          .filter(r => r.title.length > 0);
+        const earlyRule = cleanedCustomReqs.find(
+          r => r.systemKey === 'earlyPreparation' || r.id === 'rule-early-prep'
+        );
+        const thursdayRule = cleanedCustomReqs.find(
+          r => r.systemKey === 'thursdayChallenges' || r.id === 'rule-thursday-challenges'
+        );
+        return {
+          ...trackForm.systemRules,
+          ...(effectiveCohortMode
+            ? {
+                earlyPreparation: earlyRule ? earlyRule.enabled : false,
+                thursdayChallenges: thursdayRule ? thursdayRule.enabled : false,
+                customRequirements: cleanedCustomReqs,
+                workflowRulesInitialized: true
+              }
+            : {}),
+          atqiniHomeworkRequired: effectiveCohortMode ? false : trackForm.systemRules.atqiniHomeworkRequired,
+          masteryGuide: {
+            ...trackForm.systemRules.masteryGuide,
+            unifiedCriteria: criteriaList,
+            listenToReciterTimes: listenItem?.count || trackForm.systemRules.masteryGuide?.listenToReciterTimes || 5,
+            reciteLookingTimes: reciteItem?.count || trackForm.systemRules.masteryGuide?.reciteLookingTimes || 5,
+            masteryRepetitionTimes: repeatItem?.count || trackForm.systemRules.masteryGuide?.masteryRepetitionTimes || 10
+          }
+        };
+      })()
     };
     try {
       if (editingTrack) {
@@ -939,14 +1021,11 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
   const executeConfirmDelete = async () => {
     if (!confirmDelete) return;
     if (confirmDelete.type === 'circle') {
-      const targetCircle = circles.find(c => c.id === confirmDelete.id);
-      setConfirmDelete(null);
-      if (targetCircle) {
-        openCascadeArchiveModal(targetCircle);
-      } else {
-        await archiveCircle(confirmDelete.id);
+      await archiveCircle(confirmDelete.id);
+      if (selectedCircleId === confirmDelete.id) {
+        setSelectedCircleId(null);
       }
-      return;
+      setCircleModalOpen(false);
     } else if (confirmDelete.type === 'track') {
       await archiveTrack(confirmDelete.id);
       const remainingTracks = activeTracks.filter(t => t.id !== confirmDelete.id);
@@ -1501,7 +1580,7 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     {isSaqaaTrack(currentTrack) && (
                       <div className="flex items-center justify-between text-[11px] pt-1 text-theme-primary font-bold">
                         <span>الاختبار والتسميع الأسبوعي:</span>
-                        <span>{circle.weeklyExamDay === 'sunday' ? 'الأحد' : 'السبت'}</span>
+                        <span>{resolveWeeklyExamDayLabel(circle.weeklyExamDay)}</span>
                       </div>
                     )}
                   </div>
@@ -1958,56 +2037,57 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
 
       {/* Confirmation Modal for Deletion / Archiving */}
       {confirmDelete && (
-        <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-rose-100 space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-6 h-6" />
-            </div>
-
-            <div className="text-center space-y-1">
-              <h3 className="font-bold text-stone-900 text-base font-quran">
-                تأكيد حذف {confirmDelete.type === 'circle' ? 'الحلقة' : 'المسار'}
-              </h3>
-              <p className="text-sm font-bold text-rose-700">
-                هل أنت متأكد من حذف هذا السجل؟
-              </p>
-              <p className="text-xs text-stone-600 font-bold mt-0.5">
-                «{confirmDelete.name}»
-              </p>
-            </div>
-
-            <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-900 space-y-1.5 leading-relaxed text-center">
-              <p>
-                سيتم حذف {confirmDelete.type === 'circle' ? 'الحلقة' : 'المسار'} فوراً وتحديث القائمة والمزامنة سحابياً
-                {confirmDelete.studentsCount ? ` (يوجد ${confirmDelete.studentsCount} طالبة مسجلة)` : ''}.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-stone-100">
+        <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-[60] flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-[#E8DFD8] space-y-4">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-stone-900 text-sm font-quran truncate">
+                    أرشفة أو حذف «{confirmDelete.name}»
+                  </h3>
+                  {Boolean(confirmDelete.studentsCount) && (
+                    <span className="inline-block text-[10px] font-bold text-stone-500 mt-0.5">
+                      {confirmDelete.studentsCount} طالبة مسجلة
+                    </span>
+                  )}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setConfirmDelete(null)}
-                className="px-4 py-2 text-stone-600 text-xs rounded-xl hover:bg-stone-100 font-bold cursor-pointer"
+                className="text-stone-400 hover:text-stone-600 cursor-pointer shrink-0"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="px-3.5 py-2 text-stone-600 text-xs rounded-xl hover:bg-stone-100 font-bold cursor-pointer"
               >
                 إلغاء
               </button>
               <button
                 type="button"
                 onClick={executeConfirmDelete}
-                className="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-                title="نقل للأرشيف بدلاً من الحذف النهائي"
+                className="px-4 py-2 bg-[#FAF6F2] hover:bg-[#EFEAE5] text-[#8E5364] border border-[#E2D5CC] text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
               >
                 <Archive className="w-3.5 h-3.5" />
-                <span>أرشفة مؤقتة</span>
+                <span>{confirmDelete.type === 'circle' ? 'أرشفة الحلقة' : 'أرشفة المسار'}</span>
               </button>
               <button
                 type="button"
                 onClick={executePermanentDelete}
-                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                title="حذف نهائي فوري من قاعدة البيانات السحابية"
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>حذف</span>
+                <span>حذف نهائي</span>
               </button>
             </div>
           </div>
@@ -2920,61 +3000,165 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     </div>
 
                     <div className="space-y-2 text-xs">
-                      {!isSaqaaModal && (
-                        <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                          <input
-                            type="checkbox"
-                            checked={trackForm.systemRules.atqiniHomeworkRequired}
-                            onChange={e => setTrackForm(prev => ({
-                              ...prev,
-                              systemRules: {
-                                ...prev.systemRules,
-                                atqiniHomeworkRequired: e.target.checked
-                              }
-                            }))}
-                            className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                          />
-                          <span className="font-bold text-stone-700">اشتراط واجبات أتقني التجويدية لهذا المسار</span>
-                        </label>
-                      )}
-
-                      <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                        <input
-                          type="checkbox"
-                          checked={trackForm.systemRules.earlyPreparation}
-                          onChange={e => setTrackForm(prev => ({
-                            ...prev,
-                            systemRules: {
-                              ...prev.systemRules,
-                              earlyPreparation: e.target.checked
-                            }
-                          }))}
-                          className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                        />
-                        <span className="font-bold text-stone-700">إلزامية بطاقة التحضير المبكر قبل بدء الحلقة</span>
-                      </label>
-
-                      <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
-                        <input
-                          type="checkbox"
-                          checked={trackForm.systemRules.thursdayChallenges}
-                          onChange={e => setTrackForm(prev => ({
-                            ...prev,
-                            systemRules: {
-                              ...prev.systemRules,
-                              thursdayChallenges: e.target.checked
-                            }
-                          }))}
-                          className="rounded text-[#8E5364] focus:ring-[#8E5364]"
-                        />
-                        <span className="font-bold text-stone-700">
-                          {isSaqaaModal ? 'تفعيل تحديات الخميس (اختياري)' : 'تفعيل تحديات الخميس التنافسية والمراجعة الثنائية'}
-                        </span>
-                      </label>
-
-                      {isSaqaaModal && (
+                      {!isSaqaaModal ? (
                         <>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                            <input
+                              type="checkbox"
+                              checked={trackForm.systemRules.atqiniHomeworkRequired}
+                              onChange={e => setTrackForm(prev => ({
+                                ...prev,
+                                systemRules: {
+                                  ...prev.systemRules,
+                                  atqiniHomeworkRequired: e.target.checked
+                                }
+                              }))}
+                              className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                            />
+                            <span className="font-bold text-stone-700">اشتراط واجبات أتقني التجويدية لهذا المسار</span>
+                          </label>
+
+                          <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                            <input
+                              type="checkbox"
+                              checked={trackForm.systemRules.earlyPreparation}
+                              onChange={e => setTrackForm(prev => ({
+                                ...prev,
+                                systemRules: {
+                                  ...prev.systemRules,
+                                  earlyPreparation: e.target.checked
+                                }
+                              }))}
+                              className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                            />
+                            <span className="font-bold text-stone-700">إلزامية بطاقة التحضير المبكر قبل بدء الحلقة</span>
+                          </label>
+
+                          <label className="flex items-center gap-2 p-2 bg-white rounded-xl border border-stone-200 cursor-pointer hover:bg-stone-50 transition">
+                            <input
+                              type="checkbox"
+                              checked={trackForm.systemRules.thursdayChallenges}
+                              onChange={e => setTrackForm(prev => ({
+                                ...prev,
+                                systemRules: {
+                                  ...prev.systemRules,
+                                  thursdayChallenges: e.target.checked
+                                }
+                              }))}
+                              className="rounded text-[#8E5364] focus:ring-[#8E5364]"
+                            />
+                            <span className="font-bold text-stone-700">تفعيل تحديات الخميس التنافسية والمراجعة الثنائية</span>
+                          </label>
+                        </>
+                      ) : (
+                        <>
+                          {/* جميع بنود وضوابط سير العمل ديناميكية (تعديل نصي + تفعيل + حذف) */}
+                          <div className="space-y-1.5">
+                            {customReqs.map((req, idx) => (
+                              <div key={req.id} className="flex items-center gap-1.5 p-2 bg-white rounded-xl border border-stone-200 focus-within:border-[#8E5364] transition">
+                                <input
+                                  type="checkbox"
+                                  checked={req.enabled}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
+                                          i === idx ? { ...r, enabled: e.target.checked } : r
+                                        )
+                                      }
+                                    }))
+                                  }
+                                  className="rounded text-[#8E5364] focus:ring-[#8E5364] shrink-0 cursor-pointer"
+                                />
+                                <input
+                                  type="text"
+                                  value={req.title}
+                                  onChange={e =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
+                                          i === idx ? { ...r, title: e.target.value } : r
+                                        )
+                                      }
+                                    }))
+                                  }
+                                  placeholder="أدخلي نص المتطلب..."
+                                  className="flex-1 text-xs font-bold text-stone-700 bg-transparent outline-hidden min-w-0"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: (prev.systemRules.customRequirements || []).filter((_, i) => i !== idx)
+                                      }
+                                    }))
+                                  }
+                                  title="حذف البند"
+                                  aria-label="حذف البند"
+                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <input
+                                type="text"
+                                value={newRuleTitle}
+                                onChange={e => setNewRuleTitle(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    if (!newRuleTitle.trim()) return;
+                                    setTrackForm(prev => ({
+                                      ...prev,
+                                      systemRules: {
+                                        ...prev.systemRules,
+                                        customRequirements: [
+                                          ...(prev.systemRules.customRequirements || []),
+                                          { id: `req-${Date.now()}`, title: newRuleTitle.trim(), enabled: true }
+                                        ]
+                                      }
+                                    }));
+                                    setNewRuleTitle('');
+                                  }
+                                }}
+                                placeholder="أضيفي متطلباً أو قاعدة عمل جديدة..."
+                                className="flex-1 px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white outline-hidden focus:border-[#8E5364]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!newRuleTitle.trim()) return;
+                                  setTrackForm(prev => ({
+                                    ...prev,
+                                    systemRules: {
+                                      ...prev.systemRules,
+                                      customRequirements: [
+                                        ...(prev.systemRules.customRequirements || []),
+                                        { id: `req-${Date.now()}`, title: newRuleTitle.trim(), enabled: true }
+                                      ]
+                                    }
+                                  }));
+                                  setNewRuleTitle('');
+                                }}
+                                title="إضافة متطلب"
+                                className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-stone-200/70">
                             <div>
                               <label className="block text-[11px] font-bold text-stone-600 mb-1">المراجعة التراكمية اليومية</label>
                               <input
@@ -3002,93 +3186,6 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                                 }
                                 className="w-full px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white font-bold"
                               />
-                            </div>
-                          </div>
-
-                          {/* متطلبات مخصصة ديناميكية (إضافة / تعديل / حذف) */}
-                          <div className="space-y-1.5 pt-2 border-t border-stone-200/70">
-                            <span className="block text-[11px] font-bold text-theme-primary">بنود سير العمل المخصصة (إضافة / تعديل / حذف)</span>
-                            {customReqs.map((req, idx) => (
-                              <div key={req.id} className="flex items-center gap-1.5 p-2 bg-white rounded-xl border border-stone-200">
-                                <input
-                                  type="checkbox"
-                                  checked={req.enabled}
-                                  onChange={e =>
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      systemRules: {
-                                        ...prev.systemRules,
-                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
-                                          i === idx ? { ...r, enabled: e.target.checked } : r
-                                        )
-                                      }
-                                    }))
-                                  }
-                                  className="rounded text-theme-primary"
-                                />
-                                <input
-                                  type="text"
-                                  value={req.title}
-                                  onChange={e =>
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      systemRules: {
-                                        ...prev.systemRules,
-                                        customRequirements: (prev.systemRules.customRequirements || []).map((r, i) =>
-                                          i === idx ? { ...r, title: e.target.value } : r
-                                        )
-                                      }
-                                    }))
-                                  }
-                                  className="flex-1 text-xs font-bold bg-transparent outline-hidden"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTrackForm(prev => ({
-                                      ...prev,
-                                      systemRules: {
-                                        ...prev.systemRules,
-                                        customRequirements: (prev.systemRules.customRequirements || []).filter((_, i) => i !== idx)
-                                      }
-                                    }))
-                                  }
-                                  title="حذف البند"
-                                  className="p-1 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={newRuleTitle}
-                                onChange={e => setNewRuleTitle(e.target.value)}
-                                placeholder="أضيفي متطلباً أو قاعدة عمل جديدة..."
-                                className="flex-1 px-2.5 py-1.5 border border-stone-200 rounded-xl text-xs bg-white outline-hidden"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!newRuleTitle.trim()) return;
-                                  setTrackForm(prev => ({
-                                    ...prev,
-                                    systemRules: {
-                                      ...prev.systemRules,
-                                      customRequirements: [
-                                        ...(prev.systemRules.customRequirements || []),
-                                        { id: `req-${Date.now()}`, title: newRuleTitle.trim(), enabled: true }
-                                      ]
-                                    }
-                                  }));
-                                  setNewRuleTitle('');
-                                }}
-                                title="إضافة متطلب"
-                                className="w-8 h-8 rounded-xl bg-theme-primary hover:bg-theme-primary-hover text-white flex items-center justify-center cursor-pointer shrink-0"
-                              >
-                                <Plus className="w-4 h-4" />
-                              </button>
                             </div>
                           </div>
 
@@ -3453,34 +3550,45 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-theme-primary mb-1.5">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-theme-primary">
                       يوم التسميع والاختبار الأسبوعي (سقاء الغيم)
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCircleForm(prev => ({ ...prev, weeklyExamDay: 'saturday' }))}
-                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                          circleForm.weeklyExamDay !== 'sunday'
-                            ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
-                            : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
-                        }`}
-                      >
-                        يوم السبت
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCircleForm(prev => ({ ...prev, weeklyExamDay: 'sunday' }))}
-                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                          circleForm.weeklyExamDay === 'sunday'
-                            ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
-                            : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
-                        }`}
-                      >
-                        يوم الأحد
-                      </button>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {WEEKLY_EXAM_DAY_OPTIONS.map(opt => {
+                        const isSelected = (circleForm.weeklyExamDay || 'saturday') === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => setCircleForm(prev => ({ ...prev, weeklyExamDay: opt.key }))}
+                            className={`py-2 px-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-theme-primary text-white border-theme-primary shadow-2xs'
+                                : 'bg-white text-stone-700 border-stone-200 hover:border-theme-primary/50'
+                            }`}
+                          >
+                            {opt.buttonLabel}
+                          </button>
+                        );
+                      })}
                     </div>
+                    <input
+                      type="text"
+                      value={
+                        WEEKLY_EXAM_DAY_OPTIONS.some(d => d.key === (circleForm.weeklyExamDay || 'saturday'))
+                          ? ''
+                          : (circleForm.weeklyExamDay || '')
+                      }
+                      onChange={e =>
+                        setCircleForm(prev => ({
+                          ...prev,
+                          weeklyExamDay: e.target.value || 'saturday'
+                        }))
+                      }
+                      placeholder="أو كتابة يوم مخصص (اختياري)..."
+                      className="w-full px-3 py-1.5 border border-[#E5C3B3] rounded-xl text-xs bg-white text-stone-700 focus:outline-hidden focus:ring-2 focus:ring-theme-primary"
+                    />
                   </div>
                 </div>
               )}
@@ -3489,14 +3597,12 @@ export const TracksCirclesView: React.FC<TracksCirclesViewProps> = ({
                 {editingCircle && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setCircleModalOpen(false);
-                      confirmDeleteCircle(editingCircle);
-                    }}
-                    className="flex items-center gap-1 text-rose-600 hover:text-rose-800 text-xs font-bold cursor-pointer"
+                    onClick={() => confirmDeleteCircle(editingCircle)}
+                    title="أرشفة / حذف الحلقة"
+                    aria-label="أرشفة / حذف الحلقة"
+                    className="w-9 h-9 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 inline-flex items-center justify-center transition cursor-pointer shrink-0"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>أرشفة / حذف الحلقة</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
                 <div className="flex items-center gap-2 mr-auto">

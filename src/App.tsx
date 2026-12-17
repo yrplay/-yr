@@ -150,6 +150,8 @@ const AppContent: React.FC = () => {
       setCurrentView('dashboard');
     } else if (currentView === 'weekly-sessions' && !activeIsSaqaa) {
       setCurrentView('dashboard');
+    } else if (currentView === 'attendance' && activeIsSaqaa) {
+      setCurrentView('recitation');
     } else if (currentView === 'atqini' && activeIsSaqaa) {
       setCurrentView('dashboard');
     } else if ((currentView === 'teachers' || currentView === 'supervisors') && !supportsSplitBatchesAndStaff) {
@@ -992,6 +994,19 @@ const AppContent: React.FC = () => {
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             )}
             <span className="leading-relaxed">{toast.message}</span>
+            {toast.actionLabel && toast.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.onAction;
+                  dismissToast();
+                  void fn?.();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#8E5364] hover:bg-[#744050] text-white text-[11px] font-bold transition cursor-pointer shrink-0 shadow-2xs"
+              >
+                {toast.actionLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={dismissToast}

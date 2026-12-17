@@ -7,7 +7,8 @@ import {
   CertificateDefaultsConfig, MishkatBatchRecord, MishkatCycleConfig,
   MishkatBatchStudentSnapshot, MishkatBatchCircleSummary, PaymentStatus,
   UpcomingCohortRecord, UpcomingCohortStudent, SaqaaWeeklySessionRecord,
-  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isMishkatTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason
+  TrackSystemRules, isTechnicalDeveloper, isStudentEffectivelyArchived, isSaqaaTrack, isMishkatTrack, isExamHistoricalOrArchived, isAbsenceArchiveReason,
+  buildDefaultSaqaaGradingConfig, isLegacyMishkatClonedSaqaaConfig
 } from '../types';
 import initialData from '../data/initialData';
 import {
@@ -29,7 +30,11 @@ import {
   deduplicateDailyRecords,
   createOperationId
 } from '../services/cloudSyncHelpers';
-import { summarizeDailyPageProgress } from '../services/recitationProgress';
+import {
+  summarizeDailyPageProgress,
+  resolveSaqaaDailyPageTarget,
+  summarizeSaqaaDailyCardPages
+} from '../services/recitationProgress';
 import { formatHijriDate, getHijriParts, getTodayISO, parseDateInput } from '../utils/hijriDate';
 import {
   CANONICAL_HIJRI_MONTHS,
@@ -150,6 +155,24 @@ export interface StudentScoreSummary {
   rankInTrack: number;
   hasUnrecordedLogs: boolean;
   hasFrequentAbsence: boolean;
+  isSaqaaScore?: boolean;
+  saqaaDailyCardScore?: number;
+  saqaaDailyCardMax?: number;
+  saqaaEarlyPrepScore?: number;
+  saqaaEarlyPrepMax?: number;
+  saqaaCumulativeRevScore?: number;
+  saqaaCumulativeRevMax?: number;
+  saqaaCumulativeDaysDone?: number;
+  saqaaCumulativeDaysEligible?: number;
+  saqaaWeeklySessionScore?: number;
+  saqaaWeeklySessionMax?: number;
+  saqaaWeeklySessionsPresent?: number;
+  saqaaWeeklySessionsExcused?: number;
+  saqaaWeeklySessionsUnexcused?: number;
+  saqaaWeeklySessionsTotal?: number;
+  saqaaWeeklyAvgGrade?: number;
+  saqaaChallengesEarnedRaw?: number;
+  saqaaChallengesCount?: number;
 }
 
 interface AppContextType {
@@ -292,8 +315,18 @@ interface AppContextType {
   getStudentScoreSummary: (studentId: string) => StudentScoreSummary;
   allStudentScores: Record<string, StudentScoreSummary>;
   
-  toast: { message: string; type: 'success' | 'error' | 'info' } | null;
-  showToast: (message: string, type?: 'success' | 'error' | 'info', durationMs?: number) => void;
+  toast: {
+    message: string;
+    type: 'success' | 'error' | 'info';
+    actionLabel?: string;
+    onAction?: () => void | Promise<void>;
+  } | null;
+  showToast: (
+    message: string,
+    type?: 'success' | 'error' | 'info',
+    durationMs?: number,
+    action?: { label: string; onClick: () => void | Promise<void> }
+  ) => void;
   dismissToast: () => void;
 
   lastSynced: Date;
@@ -1781,7 +1814,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: 'success' | 'error' | 'info';
+    actionLabel?: string;
+    onAction?: () => void | Promise<void>;
+  } | null>(null);
   const [lastSynced, setLastSynced] = useState<Date>(new Date());
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('offline');
   const [cloudDataReady, setCloudDataReady] = useState(isLocalDemoMode);
@@ -1859,7 +1897,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const showToast = (
     message: string,
     type: 'success' | 'error' | 'info' = 'success',
-    durationMs?: number
+    durationMs?: number,
+    action?: { label: string; onClick: () => void | Promise<void> }
   ) => {
     if (toastTimeoutRef.current) {
       clearTimeout(toastTimeoutRef.current);
@@ -1871,7 +1910,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : message.trim().startsWith('مرحباً') || message.trim().startsWith('أهلاً')
         ? LOGIN_WELCOME_DURATION_MS
         : 4000;
-    setToast({ message, type });
+    setToast({
+      message,
+      type,
+      ...(action ? { actionLabel: action.label, onAction: action.onClick } : {})
+    });
     toastTimeoutRef.current = setTimeout(() => {
       setToast(null);
       toastTimeoutRef.current = null;
@@ -2699,7 +2742,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     if (Array.isArray(incomingGrading)) {
-      const mergedGrading = mergeEntities(masterStateRef.current.gradingConfigs, incomingGrading, 'trackId');
+      const mergedGradingRaw = mergeEntities(masterStateRef.current.gradingConfigs, incomingGrading, 'trackId');
+      const activeTracksList: Track[] = masterStateRef.current.tracks || tracks || [];
+      const mergedGrading = [...mergedGradingRaw];
+      activeTracksList.forEach(tr => {
+        if (!isSaqaaTrack(tr)) return;
+        const idx = mergedGrading.findIndex(g => g.trackId === tr.id);
+        const existing = idx >= 0 ? mergedGrading[idx] : undefined;
+        if (!existing || isLegacyMishkatClonedSaqaaConfig(existing)) {
+          const upgraded = buildDefaultSaqaaGradingConfig(tr.id, existing || mergedGrading[0]);
+          if (idx >= 0) mergedGrading[idx] = upgraded;
+          else mergedGrading.push(upgraded);
+        }
+      });
       masterStateRef.current.gradingConfigs = mergedGrading;
       setGradingConfigs(mergedGrading);
     }
@@ -6184,7 +6239,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       achievementCardSent: isAbsentOrUnrecorded
         ? false
         : (record.achievementCardSent !== undefined ? !!record.achievementCardSent : existingAtt?.achievementCardSent),
-      reason: record.reason,
+      reason: record.reason ?? existingAtt?.reason ?? '',
       recordedBy: currentUser?.name || 'معلمة الحلقة',
       recordedAt: new Date().toISOString()
     };
@@ -6287,7 +6342,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ).length
       : studentUnexcusedCount;
 
+    // Saqaa Al-Ghaym: do NOT auto-archive/delete students at 2+ or 3+ unexcused absences;
+    // instead flag them visually (⚠️ / 🚨) in the views for admin/supervisor review.
     if (
+      !isSaqaaStudent &&
       finalStatus === 'absent_unexcused' &&
       unexcusedCountForAutoArchive > 3 &&
       studentObj &&
@@ -9344,6 +9402,42 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // Automatically upgrade legacy Mishkat-cloned grading configs on Saqaa tracks without touching Mishkat
+  useEffect(() => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    const needsSaqaaUpgrade = tracks.some(
+      t =>
+        isSaqaaTrack(t) &&
+        isLegacyMishkatClonedSaqaaConfig(gradingConfigs.find(g => g.trackId === t.id))
+    );
+    if (!needsSaqaaUpgrade) return;
+
+    const current = masterStateRef.current.gradingConfigs || gradingConfigs || [];
+    const next = [...current];
+    let changed = false;
+    tracks.forEach(t => {
+      if (!isSaqaaTrack(t)) return;
+      const idx = next.findIndex(g => g.trackId === t.id);
+      const existing = idx >= 0 ? next[idx] : undefined;
+      if (!existing || isLegacyMishkatClonedSaqaaConfig(existing)) {
+        const upgraded = buildDefaultSaqaaGradingConfig(t.id, existing || next[0]);
+        if (idx >= 0) next[idx] = upgraded;
+        else next.push(upgraded);
+        changed = true;
+      }
+    });
+    if (!changed) return;
+
+    masterStateRef.current.gradingConfigs = next;
+    setGradingConfigs(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(GRADING_CONFIGS_KEY, JSON.stringify(next));
+      } catch {}
+    }
+    persistState({ gradingConfigs: next });
+  }, [tracks, gradingConfigs]);
+
   const computeStudentScoreFast = (
     studentId: string,
     sAttendance: AttendanceRecord[],
@@ -9354,8 +9448,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     sExam: StudentExamResult | undefined,
     examDefinition: MonthlyExam | undefined,
     atqiniAssignmentList: AtqiniAssignment[],
-    gradingConfig: TrackGradingConfig | undefined
+    gradingConfig: TrackGradingConfig | undefined,
+    sWeeklySessions: SaqaaWeeklySessionRecord[] = [],
+    challengeMaxMap: Map<string, number> = new Map()
   ): StudentScoreSummary => {
+    const resolvedStudent = students.find(st => st.id === studentId);
+    const resolvedCircle = resolvedStudent ? circles.find(c => c.id === resolvedStudent.circleId) : undefined;
+    const resolvedTrack = tracks.find(t => t.id === (resolvedStudent?.trackId || resolvedCircle?.trackId)) || null;
+    const isSaqaaStudent = isSaqaaTrack(resolvedTrack);
+
     // Unify attendance records with completed DailyRecitations (Sun-Wed) and evaluated Challenges (Thu)
     const attendanceByDate = new Map<string, AttendanceRecord>();
     sAttendance.forEach(a => {
@@ -9405,37 +9506,39 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         });
       }
     });
-    sChallenges.forEach(sub => {
-      if (sub.status === 'not_completed') return;
-      const hasActivity = (sub.totalPointsEarned ?? 0) > 0 || (sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted || !!sub.peerReviewEvaluation?.jointRevisionCompleted;
-      if (!hasActivity) return;
-      const rawDate = sub.hijriDate || (sub.evaluatedAt || sub.updatedAt || '').split('T')[0] || new Date().toISOString().split('T')[0];
-      const thursdayDate = sub.hijriDate || getThisWeekThursdayISO(rawDate);
-      const existing = attendanceByDate.get(thursdayDate);
-      // Do NOT auto-populate if the record was manually cleared/deleted by the teacher
-      if (existing?.isManuallyCleared) return;
+    if (!isSaqaaStudent) {
+      sChallenges.forEach(sub => {
+        if (sub.status === 'not_completed') return;
+        const hasActivity = (sub.totalPointsEarned ?? 0) > 0 || (sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted || !!sub.peerReviewEvaluation?.jointRevisionCompleted;
+        if (!hasActivity) return;
+        const rawDate = sub.hijriDate || (sub.evaluatedAt || sub.updatedAt || '').split('T')[0] || new Date().toISOString().split('T')[0];
+        const thursdayDate = sub.hijriDate || getThisWeekThursdayISO(rawDate);
+        const existing = attendanceByDate.get(thursdayDate);
+        // Do NOT auto-populate if the record was manually cleared/deleted by the teacher
+        if (existing?.isManuallyCleared) return;
 
-      const isEarly = (sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted;
-      if (!existing) {
-        attendanceByDate.set(thursdayDate, {
-          id: `att_${studentId}_${thursdayDate}`,
-          studentId,
-          circleId: '',
-          date: thursdayDate,
-          status: 'present',
-          earlyPrepCardSent: isEarly,
-          recordedBy: 'تلقائي (تحديات الخميس)',
-          recordedAt: sub.updatedAt || new Date().toISOString()
-        });
-      } else if (existing.status === 'unrecorded') {
-        attendanceByDate.set(thursdayDate, {
-          ...existing,
-          status: 'present',
-          earlyPrepCardSent: existing.earlyPrepCardSent ?? isEarly,
-          recordedBy: existing.recordedBy || 'تلقائي (تحديات الخميس)'
-        });
-      }
-    });
+        const isEarly = (sub.earlyPrepPointsEarned ?? 0) > 0 || !!sub.earlyAchievementCompleted;
+        if (!existing) {
+          attendanceByDate.set(thursdayDate, {
+            id: `att_${studentId}_${thursdayDate}`,
+            studentId,
+            circleId: '',
+            date: thursdayDate,
+            status: 'present',
+            earlyPrepCardSent: isEarly,
+            recordedBy: 'تلقائي (تحديات الخميس)',
+            recordedAt: sub.updatedAt || new Date().toISOString()
+          });
+        } else if (existing.status === 'unrecorded') {
+          attendanceByDate.set(thursdayDate, {
+            ...existing,
+            status: 'present',
+            earlyPrepCardSent: existing.earlyPrepCardSent ?? isEarly,
+            recordedBy: existing.recordedBy || 'تلقائي (تحديات الخميس)'
+          });
+        }
+      });
+    }
 
     const effectiveAttendance = Array.from(attendanceByDate.values());
     const presentCount = effectiveAttendance.filter(a => a.status === 'present').length;
@@ -9453,7 +9556,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const excusedDayPoints = rules.absentExcusedScore ?? rules.pointsPerExcusedAbsent ?? 2.5;
     const unexcusedDayPoints = rules.absentUnexcusedScore ?? rules.pointsPerUnexcusedAbsent ?? 0;
     const lateDayPoints = maxDayPoints * 0.5;
-    const earlyPrepBonus = rules.earlyPrepBonus ?? rules.earlyPrepBonusPoints ?? 0;
+    const earlyPrepBonus = isSaqaaStudent ? 0 : (rules.earlyPrepBonus ?? rules.earlyPrepBonusPoints ?? 0);
     const earnedDayPoints = (presentCount * maxDayPoints) + (lateCount * lateDayPoints)
       + (absentExcusedCount * excusedDayPoints) + (absentUnexcusedCount * unexcusedDayPoints)
       + (earlyPrepCount * earlyPrepBonus);
@@ -9478,6 +9581,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const completedDailyRecords = sDaily.filter(dr => dr.status === 'completed');
     const pageProgress = summarizeDailyPageProgress(completedDailyRecords);
     let newPagesDone = pageProgress.newMemorizationPagesDone;
+    if (isSaqaaStudent) {
+      const saqaaDailyTarget = resolveSaqaaDailyPageTarget(resolvedStudent, sPlan);
+      const saqaaCardPages = summarizeSaqaaDailyCardPages(sAttendance, completedDailyRecords, saqaaDailyTarget);
+      newPagesDone = Math.round((newPagesDone + saqaaCardPages) * 100) / 100;
+    }
     let revisionPagesDone = pageProgress.revisionPagesDone;
     let unclassifiedRevisionPagesDone = pageProgress.unclassifiedRevisionPagesDone;
 
@@ -9520,7 +9628,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // سجل اليوم هو مصدر المنجز. نستخدم الأرقام القديمة بالخطة فقط عندما لا توجد سجلات يومية.
-    if (completedDailyRecords.length === 0) {
+    if (completedDailyRecords.length === 0 && newPagesDone === 0) {
       const planNewActual = sPlan?.newMemorization?.actualPages;
       if (typeof planNewActual === 'number' && Number.isFinite(planNewActual) && planNewActual > 0) {
         newPagesDone = planNewActual;
@@ -9591,22 +9699,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const score = Math.min(maxScore, Math.max(0, submission.score || 0));
       return sum + (maxScore > 0 ? score / maxScore : 0);
     }, 0);
-    const hasAtqiniData = activeSAtqini.length > 0;
+    const hasAtqiniData = !isSaqaaStudent && activeSAtqini.length > 0;
     const atqiniScore = hasAtqiniData ? (atqiniRatioSum / activeSAtqini.length) * atqiniMax : 0;
 
-    const challengeItem = gradingConfig?.items.find(i => i.category === 'thursday_challenge');
+    const challengeItem = gradingConfig?.items.find(i =>
+      isSaqaaStudent
+        ? (i.category === 'continuous_challenges' || i.category === 'thursday_challenge' || i.code === 'continuous_challenges')
+        : i.category === 'thursday_challenge'
+    );
     const challengesMax = challengeItem?.maxScore ?? 10;
     let challengeEarned = 0;
+    let challengeRatioSum = 0;
     let peerReviewEarned = 0;
     for (let i = 0; i < sChallenges.length; i++) {
       const c = sChallenges[i];
-      challengeEarned += (c.totalPointsEarned || 0);
+      const earnedPts = c.totalPointsEarned || 0;
+      const chMaxPts = challengeMaxMap.get(c.challengeId) || 10;
+      challengeEarned += earnedPts;
+      challengeRatioSum += chMaxPts > 0 ? Math.min(1, Math.max(0, earnedPts / chMaxPts)) : 0;
       if (c.peerReviewEvaluation) {
         peerReviewEarned += (c.peerReviewEvaluation.totalEarned || 0);
       }
     }
     const hasChallengeData = sChallenges.length > 0;
-    const challengesScore = hasChallengeData ? Math.min(challengesMax, challengeEarned / sChallenges.length) : 0;
+    const challengesScore = hasChallengeData
+      ? (isSaqaaStudent
+          ? Math.round((challengeRatioSum / sChallenges.length) * challengesMax * 10) / 10
+          : Math.min(challengesMax, challengeEarned / sChallenges.length))
+      : 0;
 
     const examItem = gradingConfig?.items.find(i => i.category === 'exam');
     const examMax = examItem?.maxScore ?? 15;
@@ -9639,42 +9759,168 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const method = gradingConfig?.calculationMethod || 'weighted_percentage';
     let finalPercentage = 0;
-    const assessedScores = [
-      ...(totalRecordedDays > 0 ? [[attendanceScore, attendanceMax]] : []),
-      ...(hasMemorizationData ? [[memorizationScore, memorizationMax]] : []),
-      ...(hasConditionsData ? [[conditionsFulfilledScore, conditionsMax]] : []),
-      ...(hasAtqiniData ? [[atqiniScore, atqiniMax]] : []),
-      ...(hasChallengeData ? [[challengesScore, challengesMax]] : []),
-      ...(hasExam ? [[examScore, examMax]] : [])
-    ];
-    const totalEarnedPoints = assessedScores.reduce((sum, [earned]) => sum + earned, 0);
-    const totalPossiblePoints = assessedScores.reduce((sum, [, possible]) => sum + possible, 0);
 
-    if (method === 'weighted_percentage') {
-      let earnedWeighted = 0;
-      let totalWeights = 0;
-      (gradingConfig?.items || []).forEach(item => {
-        if (!item.includesInFinalGrade) return;
-        if (item.category === 'custom') return;
-        if (item.category === 'exam' && !hasExam) return;
-        if (item.category === 'attendance' && totalRecordedDays === 0) return;
-        if (item.category === 'memorization' && !hasMemorizationData) return;
-        if (item.category === 'conditions' && !hasConditionsData) return;
-        if (item.category === 'atqini' && !hasAtqiniData) return;
-        if (item.category === 'thursday_challenge' && !hasChallengeData) return;
-        totalWeights += item.weightPercentage;
-        let scoreRatio = 1;
-        if (item.category === 'attendance') scoreRatio = attendanceMax > 0 ? attendanceScore / attendanceMax : 1;
-        else if (item.category === 'memorization') scoreRatio = memorizationMax > 0 ? memorizationScore / memorizationMax : 1;
-        else if (item.category === 'conditions') scoreRatio = conditionsMax > 0 ? conditionsFulfilledScore / conditionsMax : 1;
-        else if (item.category === 'atqini') scoreRatio = atqiniMax > 0 ? atqiniScore / atqiniMax : 1;
-        else if (item.category === 'thursday_challenge') scoreRatio = challengesMax > 0 ? challengesScore / challengesMax : 1;
-        else if (item.category === 'exam') scoreRatio = examMax > 0 ? examScore / examMax : 1;
-        earnedWeighted += scoreRatio * item.weightPercentage;
-      });
-      finalPercentage = totalWeights > 0 ? Math.min(100, Math.max(0, (earnedWeighted / totalWeights) * 100)) : 0;
+    // Saqaa-specific metrics (6 categories summing to 100%)
+    const saqaaDailyCardItem = gradingConfig?.items.find(i => i.category === 'daily_card' || i.code === 'daily_card');
+    const saqaaDailyCardMax = saqaaDailyCardItem?.maxScore ?? 25;
+    const saqaaHasDailyCardData = isSaqaaStudent && totalRecordedDays > 0;
+    const saqaaDailyCardScore = saqaaHasDailyCardData
+      ? Math.min(saqaaDailyCardMax, Math.round(attendanceRatio * saqaaDailyCardMax * 10) / 10)
+      : 0;
+
+    const saqaaEarlyPrepItem = gradingConfig?.items.find(i => i.category === 'early_prep' || i.code === 'early_prep');
+    const saqaaEarlyPrepMax = saqaaEarlyPrepItem?.maxScore ?? 10;
+    const saqaaHasEarlyPrepData = isSaqaaStudent && totalRecordedDays > 0;
+    const saqaaEarlyPrepRatio = totalRecordedDays > 0 ? Math.min(1, earlyPrepCount / totalRecordedDays) : 0;
+    const saqaaEarlyPrepScore = saqaaHasEarlyPrepData
+      ? Math.round(saqaaEarlyPrepRatio * saqaaEarlyPrepMax * 10) / 10
+      : 0;
+
+    const saqaaCumulativeRevItem = gradingConfig?.items.find(i => i.category === 'cumulative_revision' || i.code === 'cumulative_revision');
+    const saqaaCumulativeRevMax = saqaaCumulativeRevItem?.maxScore ?? 15;
+    const recordedDailyCardDaysSorted = effectiveAttendance
+      .filter(a => a.status === 'present' || a.status === 'late' || a.status === 'absent_excused' || a.status === 'absent_unexcused')
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    const day2PlusRecords = recordedDailyCardDaysSorted.slice(1);
+    const saqaaCumulativeDaysEligible = day2PlusRecords.length;
+    const saqaaCumulativeDaysDone = day2PlusRecords.filter(
+      a => a.status === 'present' || a.achievementCardSent || a.earlyPrepCardSent
+    ).length;
+    const day2PlusExcused = day2PlusRecords.filter(a => a.status === 'absent_excused').length;
+    const day2PlusLate = day2PlusRecords.filter(a => a.status === 'late').length;
+    const saqaaHasCumulativeRevData = isSaqaaStudent && (saqaaCumulativeDaysEligible > 0 || revisionPagesDone > 0);
+    const saqaaCumulativeRevRatio = saqaaCumulativeDaysEligible > 0
+      ? Math.min(1, (saqaaCumulativeDaysDone + (day2PlusExcused + day2PlusLate) * 0.5) / saqaaCumulativeDaysEligible)
+      : revisionPagesDone > 0
+        ? (revisionPagesTarget > 0 ? Math.min(1, revisionPagesDone / revisionPagesTarget) : 1)
+        : 0;
+    const saqaaCumulativeRevScore = saqaaHasCumulativeRevData
+      ? Math.round(saqaaCumulativeRevRatio * saqaaCumulativeRevMax * 10) / 10
+      : 0;
+
+    const saqaaWeeklySessionItem = gradingConfig?.items.find(i => i.category === 'weekly_session' || i.code === 'weekly_session');
+    const saqaaWeeklySessionMax = saqaaWeeklySessionItem?.maxScore ?? 25;
+    const meaningfulSaqaaWeeklySessions = isSaqaaStudent
+      ? sWeeklySessions.filter(
+          ws =>
+            ws &&
+            ((ws.attendanceStatus && ws.attendanceStatus !== 'unrecorded') ||
+              (ws.surahOrPortion || '').trim().length > 0 ||
+              (Number(ws.pagesCount) || 0) > 0)
+        )
+      : [];
+    const saqaaWeeklySessionsPresent = meaningfulSaqaaWeeklySessions.filter(ws => ws.attendanceStatus === 'present').length;
+    const saqaaWeeklySessionsExcused = meaningfulSaqaaWeeklySessions.filter(ws => ws.attendanceStatus === 'absent_excused').length;
+    const saqaaWeeklySessionsUnexcused = meaningfulSaqaaWeeklySessions.filter(ws => ws.attendanceStatus === 'absent_unexcused').length;
+    const saqaaHasWeeklySessionData = isSaqaaStudent && meaningfulSaqaaWeeklySessions.length > 0;
+    const weeklyRatios = meaningfulSaqaaWeeklySessions.map(ws => {
+      if (ws.attendanceStatus === 'absent_unexcused') return 0;
+      if (ws.attendanceStatus === 'absent_excused') {
+        const g = Number(ws.evaluationGrade) || 0;
+        return g > 0 ? Math.max(0.5, Math.min(1, g / 10)) : 0.5;
+      }
+      const g = typeof ws.evaluationGrade === 'number' && Number.isFinite(ws.evaluationGrade) ? ws.evaluationGrade : 10;
+      return Math.min(1, Math.max(0, g / 10));
+    });
+    const saqaaWeeklySessionRatio = weeklyRatios.length > 0
+      ? weeklyRatios.reduce((acc, v) => acc + v, 0) / weeklyRatios.length
+      : 0;
+    const saqaaWeeklySessionScore = saqaaHasWeeklySessionData
+      ? Math.round(saqaaWeeklySessionRatio * saqaaWeeklySessionMax * 10) / 10
+      : 0;
+    const gradedSaqaaWeeklySessions = meaningfulSaqaaWeeklySessions.filter(ws => ws.attendanceStatus !== 'absent_unexcused');
+    const saqaaWeeklyAvgGrade = gradedSaqaaWeeklySessions.length > 0
+      ? Number((gradedSaqaaWeeklySessions.reduce((s, ws) => s + (Number(ws.evaluationGrade) || 0), 0) / gradedSaqaaWeeklySessions.length).toFixed(1))
+      : 0;
+
+    let totalEarnedPoints = 0;
+    let totalPossiblePoints = 0;
+
+    if (isSaqaaStudent) {
+      const saqaaAssessedScores: Array<[number, number]> = [
+        ...(saqaaHasDailyCardData && saqaaDailyCardItem?.includesInFinalGrade !== false ? [[saqaaDailyCardScore, saqaaDailyCardMax] as [number, number]] : []),
+        ...(saqaaHasEarlyPrepData && saqaaEarlyPrepItem?.includesInFinalGrade !== false ? [[saqaaEarlyPrepScore, saqaaEarlyPrepMax] as [number, number]] : []),
+        ...(saqaaHasCumulativeRevData && saqaaCumulativeRevItem?.includesInFinalGrade !== false ? [[saqaaCumulativeRevScore, saqaaCumulativeRevMax] as [number, number]] : []),
+        ...(saqaaHasWeeklySessionData && saqaaWeeklySessionItem?.includesInFinalGrade !== false ? [[saqaaWeeklySessionScore, saqaaWeeklySessionMax] as [number, number]] : []),
+        ...(hasChallengeData && challengeItem?.includesInFinalGrade !== false ? [[challengesScore, challengesMax] as [number, number]] : []),
+        ...(hasExam && examItem?.includesInFinalGrade !== false ? [[examScore, examMax] as [number, number]] : [])
+      ];
+      totalEarnedPoints = saqaaAssessedScores.reduce((sum, [earned]) => sum + earned, 0);
+      totalPossiblePoints = saqaaAssessedScores.reduce((sum, [, possible]) => sum + possible, 0);
+
+      if (totalPossiblePoints <= 0) {
+        finalPercentage = 0;
+      } else if (method === 'weighted_percentage') {
+        let earnedWeighted = 0;
+        let totalWeights = 0;
+        (gradingConfig?.items || []).forEach(item => {
+          if (!item.includesInFinalGrade) return;
+          if (item.category === 'custom') return;
+          const cat = item.category;
+          const code = item.code;
+          if ((cat === 'daily_card' || code === 'daily_card') && !saqaaHasDailyCardData) return;
+          if ((cat === 'early_prep' || code === 'early_prep') && !saqaaHasEarlyPrepData) return;
+          if ((cat === 'cumulative_revision' || code === 'cumulative_revision') && !saqaaHasCumulativeRevData) return;
+          if ((cat === 'weekly_session' || code === 'weekly_session') && !saqaaHasWeeklySessionData) return;
+          if ((cat === 'continuous_challenges' || cat === 'thursday_challenge' || code === 'continuous_challenges') && !hasChallengeData) return;
+          if (cat === 'exam' && !hasExam) return;
+          // Ignore any leftover non-Saqaa categories safely
+          if (cat === 'attendance' || cat === 'memorization' || cat === 'conditions' || cat === 'atqini' || cat === 'revision') return;
+
+          totalWeights += item.weightPercentage;
+          let scoreRatio = 0;
+          if (cat === 'daily_card' || code === 'daily_card') scoreRatio = saqaaDailyCardMax > 0 ? saqaaDailyCardScore / saqaaDailyCardMax : 0;
+          else if (cat === 'early_prep' || code === 'early_prep') scoreRatio = saqaaEarlyPrepMax > 0 ? saqaaEarlyPrepScore / saqaaEarlyPrepMax : 0;
+          else if (cat === 'cumulative_revision' || code === 'cumulative_revision') scoreRatio = saqaaCumulativeRevMax > 0 ? saqaaCumulativeRevScore / saqaaCumulativeRevMax : 0;
+          else if (cat === 'weekly_session' || code === 'weekly_session') scoreRatio = saqaaWeeklySessionMax > 0 ? saqaaWeeklySessionScore / saqaaWeeklySessionMax : 0;
+          else if (cat === 'continuous_challenges' || cat === 'thursday_challenge' || code === 'continuous_challenges') scoreRatio = challengesMax > 0 ? challengesScore / challengesMax : 0;
+          else if (cat === 'exam') scoreRatio = examMax > 0 ? examScore / examMax : 0;
+          earnedWeighted += scoreRatio * item.weightPercentage;
+        });
+        finalPercentage = totalWeights > 0 ? Math.min(100, Math.max(0, (earnedWeighted / totalWeights) * 100)) : 0;
+      } else {
+        finalPercentage = totalPossiblePoints > 0 ? (totalEarnedPoints / totalPossiblePoints) * 100 : 0;
+      }
     } else {
-      finalPercentage = totalPossiblePoints > 0 ? (totalEarnedPoints / totalPossiblePoints) * 100 : 0;
+      const assessedScores = [
+        ...(totalRecordedDays > 0 ? [[attendanceScore, attendanceMax]] : []),
+        ...(hasMemorizationData ? [[memorizationScore, memorizationMax]] : []),
+        ...(hasConditionsData ? [[conditionsFulfilledScore, conditionsMax]] : []),
+        ...(hasAtqiniData ? [[atqiniScore, atqiniMax]] : []),
+        ...(hasChallengeData ? [[challengesScore, challengesMax]] : []),
+        ...(hasExam ? [[examScore, examMax]] : [])
+      ];
+      totalEarnedPoints = assessedScores.reduce((sum, [earned]) => sum + earned, 0);
+      totalPossiblePoints = assessedScores.reduce((sum, [, possible]) => sum + possible, 0);
+
+      if (totalPossiblePoints <= 0) {
+        finalPercentage = 0;
+      } else if (method === 'weighted_percentage') {
+        let earnedWeighted = 0;
+        let totalWeights = 0;
+        (gradingConfig?.items || []).forEach(item => {
+          if (!item.includesInFinalGrade) return;
+          if (item.category === 'custom') return;
+          if (item.category === 'exam' && !hasExam) return;
+          if (item.category === 'attendance' && totalRecordedDays === 0) return;
+          if (item.category === 'memorization' && !hasMemorizationData) return;
+          if (item.category === 'conditions' && !hasConditionsData) return;
+          if (item.category === 'atqini' && !hasAtqiniData) return;
+          if (item.category === 'thursday_challenge' && !hasChallengeData) return;
+          totalWeights += item.weightPercentage;
+          let scoreRatio = 1;
+          if (item.category === 'attendance') scoreRatio = attendanceMax > 0 ? attendanceScore / attendanceMax : 1;
+          else if (item.category === 'memorization') scoreRatio = memorizationMax > 0 ? memorizationScore / memorizationMax : 1;
+          else if (item.category === 'conditions') scoreRatio = conditionsMax > 0 ? conditionsFulfilledScore / conditionsMax : 1;
+          else if (item.category === 'atqini') scoreRatio = atqiniMax > 0 ? atqiniScore / atqiniMax : 1;
+          else if (item.category === 'thursday_challenge') scoreRatio = challengesMax > 0 ? challengesScore / challengesMax : 1;
+          else if (item.category === 'exam') scoreRatio = examMax > 0 ? examScore / examMax : 1;
+          earnedWeighted += scoreRatio * item.weightPercentage;
+        });
+        finalPercentage = totalWeights > 0 ? Math.min(100, Math.max(0, (earnedWeighted / totalWeights) * 100)) : 0;
+      } else {
+        finalPercentage = totalPossiblePoints > 0 ? (totalEarnedPoints / totalPossiblePoints) * 100 : 0;
+      }
     }
 
     const scale = gradingConfig?.gradeScale || [
@@ -9688,7 +9934,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       { minPercentage: 0, label: "يحتاج لمتابعة", letter: "هـ", color: "#9E3C3C" }
     ];
 
-    const matchedScale = scale.find(s => finalPercentage >= s.minPercentage) || scale[scale.length - 1];
+    const hasNoScoresRecorded = totalPossiblePoints <= 0;
+    const matchedScale = hasNoScoresRecorded
+      ? { minPercentage: 0, label: "قيد الرصد", letter: "—", color: "#2D5A43" }
+      : (scale.find(s => finalPercentage >= s.minPercentage) || scale[scale.length - 1]);
 
     // حساب الغياب الأسبوعي (من الأحد إلى الخميس) وتأهيل الطالبة للقب متألقة الأسبوع 🌟 (صفر غياب فقط)
     const weekMap = new Map<string, AttendanceRecord[]>();
@@ -9734,8 +9983,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     return {
       studentId,
-      attendanceScore: Number(attendanceScore.toFixed(1)),
-      attendanceMax,
+      attendanceScore: Number((isSaqaaStudent ? saqaaDailyCardScore : attendanceScore).toFixed(1)),
+      attendanceMax: isSaqaaStudent ? saqaaDailyCardMax : attendanceMax,
       attendanceRate: Number(attendanceRate.toFixed(1)),
       presentCount,
       lateCount,
@@ -9778,14 +10027,36 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       examRawMax: examBaseMax,
       totalEarnedPoints: Number(totalEarnedPoints.toFixed(1)),
       totalPossiblePoints,
-      finalPercentage: Number(finalPercentage.toFixed(1)),
+      finalPercentage: hasNoScoresRecorded ? 0 : Number(finalPercentage.toFixed(1)),
       gradeLabel: matchedScale.label,
       gradeLetter: matchedScale.letter,
       gradeColor: matchedScale.color,
       rankInCircle: 1,
       rankInTrack: 1,
-      hasUnrecordedLogs: completedDailyRecords.length === 0,
-      hasFrequentAbsence: absentUnexcusedCount >= 2
+      hasUnrecordedLogs: isSaqaaStudent ? totalRecordedDays === 0 && meaningfulSaqaaWeeklySessions.length === 0 : completedDailyRecords.length === 0,
+      hasFrequentAbsence: absentUnexcusedCount >= 2,
+      ...(isSaqaaStudent
+        ? {
+            isSaqaaScore: true,
+            saqaaDailyCardScore: Number(saqaaDailyCardScore.toFixed(1)),
+            saqaaDailyCardMax,
+            saqaaEarlyPrepScore: Number(saqaaEarlyPrepScore.toFixed(1)),
+            saqaaEarlyPrepMax,
+            saqaaCumulativeRevScore: Number(saqaaCumulativeRevScore.toFixed(1)),
+            saqaaCumulativeRevMax,
+            saqaaCumulativeDaysDone,
+            saqaaCumulativeDaysEligible,
+            saqaaWeeklySessionScore: Number(saqaaWeeklySessionScore.toFixed(1)),
+            saqaaWeeklySessionMax,
+            saqaaWeeklySessionsPresent,
+            saqaaWeeklySessionsExcused,
+            saqaaWeeklySessionsUnexcused,
+            saqaaWeeklySessionsTotal: meaningfulSaqaaWeeklySessions.length,
+            saqaaWeeklyAvgGrade,
+            saqaaChallengesEarnedRaw: Number(challengeEarned.toFixed(1)),
+            saqaaChallengesCount: sChallenges.length
+          }
+        : {})
     };
   };
 
@@ -9828,6 +10099,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       chByStudent.set(sub.studentId, arr);
     });
 
+    const weeklyByStudent = new Map<string, SaqaaWeeklySessionRecord[]>();
+    (settings?.saqaaWeeklySessions || []).forEach(ws => {
+      if (!ws?.studentId) return;
+      const arr = weeklyByStudent.get(ws.studentId) || [];
+      arr.push(ws);
+      weeklyByStudent.set(ws.studentId, arr);
+    });
+
+    const challengeMaxMap = new Map<string, number>();
+    challenges.forEach(ch => {
+      challengeMaxMap.set(ch.id, ch.maxTotalPoints || 10);
+    });
+
     const resultsByStudent = new Map<string, StudentExamResult[]>();
     studentExamResults.forEach(result => {
       const items = resultsByStudent.get(result.studentId) || [];
@@ -9841,8 +10125,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const fallbackGrading = gradingConfigs[0];
 
     students.forEach(st => {
-      const trackId = st.trackId || tracks[0]?.id;
-      const gConfig = gradingByTrack.get(trackId) || fallbackGrading;
+      const circleObj = circles.find(c => c.id === st.circleId);
+      const trackId = st.trackId || circleObj?.trackId || tracks[0]?.id;
+      const trackObj = tracks.find(t => t.id === trackId) || null;
+      const rawConfig = gradingByTrack.get(trackId);
+      const gConfig = isSaqaaTrack(trackObj)
+        ? (!rawConfig || isLegacyMishkatClonedSaqaaConfig(rawConfig)
+            ? buildDefaultSaqaaGradingConfig(trackObj!.id, rawConfig || fallbackGrading)
+            : rawConfig)
+        : (rawConfig || fallbackGrading);
       const studentPlan = plansByStudent.get(st.id);
       const allResults = resultsByStudent.get(st.id) || [];
       const trackResults = allResults.filter(result => {
@@ -9885,7 +10176,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         latestResult,
         latestResult ? examById.get(latestResult.examId) : undefined,
         atqiniAssignments,
-        gConfig
+        gConfig,
+        weeklyByStudent.get(st.id) || [],
+        challengeMaxMap
       );
     });
 
@@ -9908,7 +10201,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     return scoresMap;
-  }, [students, circles, tracks, attendanceRecords, dailyRecords, studentPlans, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults, monthlyExams, monthlyPlans, atqiniAssignments, gradingConfigs, selectedDate]);
+  }, [students, circles, tracks, attendanceRecords, dailyRecords, studentPlans, studentAtqiniSubmissions, studentChallengeSubmissions, studentExamResults, monthlyExams, monthlyPlans, atqiniAssignments, gradingConfigs, selectedDate, settings?.saqaaWeeklySessions, challenges]);
 
   const getStudentScoreSummary = (studentId: string): StudentScoreSummary => {
     return allStudentScores[studentId] || {

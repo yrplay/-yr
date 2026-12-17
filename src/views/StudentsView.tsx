@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import {
   Users, Search, Filter, Plus, Edit, Archive, HeartHandshake,
   UserCheck, Shield, Phone, Mail, Award, ArrowUpDown, ChevronLeft,
-  Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X, ClipboardCheck
+  Calendar, CheckCircle2, AlertCircle, AlertTriangle, Trash2, RotateCcw, Send, Star, Copy, X, ClipboardCheck, MessageCircle
 } from 'lucide-react';
 import {
   hasFullAccess,
@@ -23,6 +23,8 @@ import {
   resolveStudentTrackId,
   studentBelongsToTrack
 } from '../services/trackScope';
+import { SaqaaWarningModal, SaqaaWarningModalTarget } from '../components/SaqaaWarningModal';
+import { getSaqaaStudentAbsenceSummary } from '../utils/saqaaWarnings';
 
 interface StudentsViewProps {
   onSelectStudent: (studentId: string) => void;
@@ -58,6 +60,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [copyTargetTrackId, setCopyTargetTrackId] = useState<string>('');
   const [copyTargetCircleId, setCopyTargetCircleId] = useState<string>('');
   const [archiveModalStudent, setArchiveModalStudent] = useState<{ id: string; name: string } | null>(null);
+  const [warningModalTarget, setWarningModalTarget] = useState<SaqaaWarningModalTarget | null>(null);
 
   const [partnerChoiceMode, setPartnerChoiceMode] = useState<'internal' | 'external'>('internal');
   const [externalPartnerName, setExternalPartnerName] = useState('');
@@ -672,6 +675,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 const isSaqaaStudent = isSaqaaTrack(studentTrack);
                 const isArchivedRow = isStudentArchived(student);
                 const isSardDhatiArchived = isSaqaaStudent && isArchivedRow && (student.archivedReason || '').includes('سرد ذاتي');
+                const saqaaWarning = isSaqaaStudent
+                  ? getSaqaaStudentAbsenceSummary(student.id, attendanceRecords, settings?.saqaaWeeklySessions)
+                  : null;
+                const displayNewPagesDone = isSaqaaStudent
+                  ? (score?.newMemorizationPagesDone ?? 0) > 0
+                    ? (score?.newMemorizationPagesDone ?? 0)
+                    : Number(((saqaaWarning?.dailyCompletedCount ?? 0) * (student.dailyMemorizationTarget === 'full_page' ? 1 : 0.5)).toFixed(2))
+                  : (score?.newMemorizationPagesDone ?? 0);
                 const hasLegacyRestoredAbsences = attendanceRecords.some(
                   a => a.studentId === student.id && (a.reason || '').includes('تمت الاستعادة للحلقة')
                 );
@@ -692,7 +703,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     <td className="p-3.5">
                       <div className="font-bold text-stone-900 text-sm group-hover:text-[#8E5364] transition flex flex-wrap items-center gap-1.5">
                         <span className={`privacy-student-name ${privacyBlur}`}>{student.name}</span>
-                        {((score?.absentUnexcusedCount ?? 0) >= 3 || isArchivedRow) && (
+                        {((!isSaqaaStudent && (score?.absentUnexcusedCount ?? 0) >= 3) || isArchivedRow) && (
                           <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-1 ${
                             isSardDhatiArchived
                               ? 'bg-[#FAF6F2] text-theme-primary border-[#E2D5CC]'
@@ -710,6 +721,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                 ? 'حلقة مؤرشفة'
                                 : 'مؤرشفة / منقطعة'}
                             </span>
+                          </span>
+                        )}
+                        {isSaqaaStudent && !isArchivedRow && saqaaWarning?.isFlagged && (
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-1 ${
+                              saqaaWarning.complianceLevel === 'warning'
+                                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                : 'bg-rose-50 text-rose-700 border-rose-300'
+                            }`}
+                            title={saqaaWarning.warningReasonText}
+                          >
+                            <span>{saqaaWarning.complianceBadge}</span>
                           </span>
                         )}
                         {!isArchivedRow && hasAbsenceWarningHistory && (
@@ -791,7 +814,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
                     <td className="p-3.5">
                       <div className="font-semibold text-stone-800">
-                        <span className={`privacy-score-digit ${privacyBlur}`}>{score?.newMemorizationPagesDone} / {score?.newMemorizationPagesTarget}</span> ص
+                        <span className={`privacy-score-digit ${privacyBlur}`}>{displayNewPagesDone} / {score?.newMemorizationPagesTarget}</span> ص
                       </div>
                       <div className="text-[10px] text-stone-400">
                         مراجعة: <span className={`privacy-score-digit ${privacyBlur}`}>{score?.revisionPagesDone}</span> ص
@@ -853,7 +876,32 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     <td className="p-3.5 text-center">
                       <div className="flex flex-col items-center justify-center gap-1.5">
                         <div className="flex items-center justify-center gap-1.5 flex-nowrap">
-                          {((score?.absentUnexcusedCount ?? 0) >= 3 || isArchivedRow) && (
+                          {isSaqaaStudent && !isArchivedRow && saqaaWarning?.isFlagged && saqaaWarning.complianceLevel !== 'ok' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWarningModalTarget({
+                                  studentId: student.id,
+                                  studentName: student.name,
+                                  circleName: circle?.name,
+                                  phone: student.phone,
+                                  badgeText: saqaaWarning.complianceBadge,
+                                  severity: saqaaWarning.complianceLevel as Exclude<typeof saqaaWarning.complianceLevel, 'ok'>,
+                                  reasonText: saqaaWarning.warningReasonText
+                                })
+                              }
+                              className={`px-2.5 h-8 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border transition shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
+                                saqaaWarning.complianceLevel === 'warning'
+                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                              }`}
+                              title="فتح رسالة تنبيه الطالبة قبل الاستبعاد"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>رسالة تنبيه</span>
+                            </button>
+                          )}
+                          {((!isSaqaaStudent && (score?.absentUnexcusedCount ?? 0) >= 3) || isArchivedRow) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1663,6 +1711,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           </div>
         </div>
       )}
+
+      <SaqaaWarningModal
+        target={warningModalTarget}
+        onClose={() => setWarningModalTarget(null)}
+        showToast={showToast}
+      />
 
     </div>
   );
