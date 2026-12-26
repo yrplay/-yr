@@ -20,6 +20,7 @@ import {
   Upload,
   X
 } from 'lucide-react';
+import { ContractClausesEditor } from './ContractClausesEditor';
 import {
   InstitutionSettings,
   StaffContractRecord,
@@ -96,6 +97,7 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
   const [staffSignedAt, setStaffSignedAt] = useState<string | undefined>(undefined);
   const [useCustomBody, setUseCustomBody] = useState(false);
   const [customBody, setCustomBody] = useState('');
+  const [showRawCustomEditor, setShowRawCustomEditor] = useState(false);
   const [notes, setNotes] = useState('');
 
   // Attachment state
@@ -137,6 +139,7 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
     setAttachedAt(existing?.attachedAt);
     setUrlInput('');
     setShowUrlInput(false);
+    setShowRawCustomEditor(false);
     setCopiedText(false);
   }, [isOpen, staffUser?.id, trackKey, templateKey]);
 
@@ -144,14 +147,19 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
 
   const activeTemplate = getEffectiveTemplate(templateKey, settings);
   const sourceBody = useCustomBody ? customBody : activeTemplate.body;
-  const renderedBody = renderContractBody(sourceBody, {
+  const renderVars = {
     adminName,
     staffName: staffUser.name,
     trackName: trackLabel,
     startDate,
     endDate,
     signDate
-  });
+  };
+  const renderedBody = renderContractBody(sourceBody, renderVars);
+  const handleInlineBodyChange = (nextBody: string) => {
+    setUseCustomBody(true);
+    setCustomBody(nextBody);
+  };
 
   const existingRecord = getStaffContractRecord(staffUser.id, trackKey, settings);
   const currentlySigned = Boolean(
@@ -367,6 +375,9 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
     if (!el || isExportingPng) return;
     setIsExportingPng(true);
     try {
+      await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
       const options = {
         cacheBust: false,
         pixelRatio: 2,
@@ -576,9 +587,46 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
             </div>
 
             {/* Contract Body */}
-            <div className="whitespace-pre-line text-xs sm:text-[13px] text-stone-800 leading-8 text-justify">
-              {renderedBody}
-            </div>
+            {isAdmin && !isExportingPng && !printModeActive ? (
+              <div className="space-y-3">
+                <div
+                  data-export-ignore="true"
+                  className="no-print flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#EFE8E2]"
+                >
+                  <span className="text-[11px] font-bold text-[#7B3F30]">
+                    {useCustomBody
+                      ? 'تم تخصيص بنود هذا العقد لهذه العضوة — اضغطي حفظ بالأسفل لاعتماده سحابياً'
+                      : 'انقري أيقونة التعديل أو الحذف على أي بند لتعديله مباشرة، أو أضيفي بنوداً جديدة'}
+                  </span>
+                  {useCustomBody && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseCustomBody(false);
+                        setCustomBody(activeTemplate.body);
+                      }}
+                      className="text-[11px] font-bold text-[#8E5364] hover:text-[#744251] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>استعادة القالب الموحد</span>
+                    </button>
+                  )}
+                </div>
+                <ContractClausesEditor
+                  body={sourceBody}
+                  onChangeBody={handleInlineBodyChange}
+                  variant="document"
+                  canEdit={true}
+                  showPlaceholders={true}
+                  resolveDisplayText={raw => renderContractBody(raw, renderVars)}
+                  privacyBlurClass={privacyBlur}
+                />
+              </div>
+            ) : (
+              <div className="whitespace-pre-line text-xs sm:text-[13px] text-stone-800 leading-8 text-justify">
+                {renderedBody}
+              </div>
+            )}
 
             {/* Dual-Party Signature Section */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 border-t-2 border-[#E8DFD8]">
@@ -670,12 +718,13 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
                     onClick={() => {
                       if (!useCustomBody) {
                         setCustomBody(activeTemplate.body);
+                        setUseCustomBody(true);
                       }
-                      setUseCustomBody(prev => !prev);
+                      setShowRawCustomEditor(prev => !prev);
                     }}
                     className="text-[11px] font-bold text-[#8E5364] hover:text-[#744251] underline cursor-pointer"
                   >
-                    {useCustomBody ? 'العودة للنص الموحد للقالب' : 'تعديل نص العقد لهذه العضوة فقط'}
+                    {showRawCustomEditor ? 'إخفاء محرر النص الكامل' : 'تحرير النص الكامل لهذه العضوة'}
                   </button>
                 )}
               </div>
@@ -721,16 +770,19 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
                 </div>
               </div>
 
-              {/* Per-person custom body override */}
-              {useCustomBody && isAdmin && (
-                <div className="space-y-1.5 pt-2 border-t border-[#E8DFD8]">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold text-[#7B3F30]">
-                      نص مخصص لـ {staffUser.name} فقط (لا يغيّر القالب العام):
-                    </label>
+              {/* Per-person raw text editor override */}
+              {showRawCustomEditor && isAdmin && (
+                <div className="space-y-2 pt-2 border-t border-[#E8DFD8]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#7B3F30]">
+                      محرر النص الكامل المخصص لـ {staffUser.name} فقط (لا يغيّر القالب العام):
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setCustomBody(activeTemplate.body)}
+                      onClick={() => {
+                        setUseCustomBody(false);
+                        setCustomBody(activeTemplate.body);
+                      }}
                       className="text-[11px] text-stone-500 hover:text-stone-800 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
@@ -739,8 +791,8 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
                   </div>
                   <textarea
                     rows={8}
-                    value={customBody}
-                    onChange={e => setCustomBody(e.target.value)}
+                    value={sourceBody}
+                    onChange={e => handleInlineBodyChange(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[#DFCEBF] bg-white text-xs leading-7 text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#8E5364]"
                   />
                 </div>

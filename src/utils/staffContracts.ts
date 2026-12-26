@@ -448,3 +448,175 @@ export const resolveAdminDisplayName = (settings?: InstitutionSettings | null): 
   if (!leader) return DEFAULT_ADMIN_NAME;
   return leader.startsWith('أ.') || leader.startsWith('أستاذ') ? leader : `أ. ${leader}`;
 };
+
+export type ContractBlockKind = 'heading' | 'numbered' | 'bullet' | 'paragraph';
+
+export interface ContractBlock {
+  id: string;
+  kind: ContractBlockKind;
+  text: string;
+}
+
+export interface ContractSectionGroup {
+  id: string;
+  heading: ContractBlock | null;
+  items: ContractBlock[];
+  defaultItemKind: 'numbered' | 'bullet' | 'paragraph';
+}
+
+let contractBlockSeq = 0;
+
+export const createContractBlockId = (): string => {
+  contractBlockSeq += 1;
+  return `blk-${Date.now().toString(36)}-${contractBlockSeq}`;
+};
+
+const NUMBERED_LINE_RE = /^(?:\d+|[٠-٩]+)\s*[.\-–—\)]\s*(.+)$/;
+const BULLET_LINE_RE = /^[-•*▪–—]\s+(.+)$/;
+const ORDINAL_HEADING_RE = /^(?:أولاً|اولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|سابعاً|ثامناً|تاسعاً|عاشراً)\s*[:：\-]?/;
+
+const isContractHeadingLine = (line: string): boolean => {
+  if (!line || line.length > 72) return false;
+  if (/\{\{/.test(line)) return false;
+  if (NUMBERED_LINE_RE.test(line) || BULLET_LINE_RE.test(line)) return false;
+  if (ORDINAL_HEADING_RE.test(line)) return true;
+  if (/^الإقرار(?:\s+والتعهد)?$/.test(line) || /^التعهد(?:\s+والإقرار)?$/.test(line)) return true;
+  if (/^التمهيد\s*[:：]?$/.test(line) || /^ملاحظات(?:\s+عامة)?\s*[:：]?$/.test(line)) return true;
+  if (line.includes('|') && !line.endsWith('.')) return true;
+  if (line.startsWith('مقرأة ') && !line.endsWith('.') && !line.endsWith(':')) return true;
+  if (/[:：]$/.test(line) && line.length <= 50) return true;
+  return false;
+};
+
+export const parseContractBodyToBlocks = (body: string): ContractBlock[] => {
+  const lines = (body || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: ContractBlock[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    const numberedMatch = trimmed.match(NUMBERED_LINE_RE);
+    if (numberedMatch) {
+      blocks.push({
+        id: `blk-init-${i}-${blocks.length}`,
+        kind: 'numbered',
+        text: numberedMatch[1].trim()
+      });
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(BULLET_LINE_RE);
+    if (bulletMatch) {
+      blocks.push({
+        id: `blk-init-${i}-${blocks.length}`,
+        kind: 'bullet',
+        text: bulletMatch[1].trim()
+      });
+      continue;
+    }
+
+    if (isContractHeadingLine(trimmed)) {
+      blocks.push({
+        id: `blk-init-${i}-${blocks.length}`,
+        kind: 'heading',
+        text: trimmed
+      });
+      continue;
+    }
+
+    blocks.push({
+      id: `blk-init-${i}-${blocks.length}`,
+      kind: 'paragraph',
+      text: trimmed
+    });
+  }
+
+  return blocks;
+};
+
+export const inferSectionDefaultItemKind = (
+  heading: ContractBlock | null,
+  items: ContractBlock[]
+): 'numbered' | 'bullet' | 'paragraph' => {
+  if (items.some(item => item.kind === 'numbered')) return 'numbered';
+  if (items.some(item => item.kind === 'bullet')) return 'bullet';
+  const headingText = heading?.text || '';
+  if (headingText.includes('المهام') || headingText.includes('الالتزامات')) return 'numbered';
+  if (headingText.includes('أحكام') || headingText.includes('ضوابط') || headingText.includes('شروط')) return 'bullet';
+  return 'paragraph';
+};
+
+export const groupContractBlocksIntoSections = (
+  blocks: ContractBlock[]
+): ContractSectionGroup[] => {
+  const groups: ContractSectionGroup[] = [];
+  let current: ContractSectionGroup | null = null;
+
+  for (const block of blocks) {
+    if (block.kind === 'heading') {
+      if (current) {
+        current.defaultItemKind = inferSectionDefaultItemKind(current.heading, current.items);
+        groups.push(current);
+      }
+      current = {
+        id: `sec-${block.id}`,
+        heading: block,
+        items: [],
+        defaultItemKind: 'bullet'
+      };
+    } else {
+      if (!current) {
+        current = {
+          id: `sec-intro`,
+          heading: null,
+          items: [],
+          defaultItemKind: 'paragraph'
+        };
+      }
+      current.items.push(block);
+    }
+  }
+
+  if (current) {
+    current.defaultItemKind = inferSectionDefaultItemKind(current.heading, current.items);
+    groups.push(current);
+  }
+
+  return groups;
+};
+
+export const serializeContractBlocks = (blocks: ContractBlock[]): string => {
+  const chunks: string[] = [];
+  let numberedCounter = 0;
+  let prevKind: ContractBlockKind | null = null;
+
+  for (const block of blocks) {
+    const cleanText = block.text.trim();
+    if (!cleanText) continue;
+
+    if (block.kind === 'heading') {
+      numberedCounter = 0;
+      const prefix = prevKind === null ? '' : '\n\n';
+      chunks.push(`${prefix}${cleanText}`);
+    } else if (block.kind === 'numbered') {
+      if (prevKind !== 'numbered') numberedCounter = 0;
+      numberedCounter += 1;
+      const prefix = prevKind === null ? '' : '\n';
+      chunks.push(`${prefix}${numberedCounter}. ${cleanText}`);
+    } else if (block.kind === 'bullet') {
+      numberedCounter = 0;
+      const prefix = prevKind === null ? '' : '\n';
+      chunks.push(`${prefix}- ${cleanText}`);
+    } else {
+      numberedCounter = 0;
+      const prefix = prevKind === null ? '' : prevKind === 'heading' ? '\n' : '\n\n';
+      chunks.push(`${prefix}${cleanText}`);
+    }
+
+    prevKind = block.kind;
+  }
+
+  return chunks.join('');
+};
+

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, FileText, RotateCcw, Save, X } from 'lucide-react';
+import { AlignRight, Eye, FileText, ListChecks, RotateCcw, Save, X } from 'lucide-react';
+import { ContractClausesEditor } from './ContractClausesEditor';
 import {
   InstitutionSettings,
   StaffContractTemplate,
@@ -39,7 +40,7 @@ export const StaffContractTemplatesModal: React.FC<StaffContractTemplatesModalPr
   const [activeKey, setActiveKey] = useState<StaffContractTemplateKey>(initialKey);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [showPreview, setShowPreview] = useState(false);
+  const [viewMode, setViewMode] = useState<'clauses' | 'raw' | 'preview'>('clauses');
   const [isSaving, setIsSaving] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -197,20 +198,7 @@ export const StaffContractTemplatesModal: React.FC<StaffContractTemplatesModalPr
               />
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowPreview(prev => !prev)}
-                className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                  showPreview
-                    ? 'bg-[#2D5A43] text-white border-[#2D5A43]'
-                    : 'bg-[#FAF6F2] text-[#7B3F30] border-[#E2D5CC] hover:bg-[#F2ECE6]'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>{showPreview ? 'العودة للتحرير' : 'معاينة بعد التعبئة'}</span>
-              </button>
-
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleResetDefault}
@@ -223,7 +211,63 @@ export const StaffContractTemplatesModal: React.FC<StaffContractTemplatesModalPr
             </div>
           </div>
 
-          {!showPreview ? (
+          {/* Mode Toggle: Clauses Editor / Full Text / Preview */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#FAF6F2] border border-[#E8DFD8]">
+              <button
+                type="button"
+                onClick={() => setViewMode('clauses')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  viewMode === 'clauses'
+                    ? 'bg-[#8E5364] text-white shadow-2xs'
+                    : 'text-stone-700 hover:bg-white/80'
+                }`}
+              >
+                <ListChecks className="w-3.5 h-3.5" />
+                <span>البنود والتعديل السريع</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('raw')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  viewMode === 'raw'
+                    ? 'bg-[#8E5364] text-white shadow-2xs'
+                    : 'text-stone-700 hover:bg-white/80'
+                }`}
+              >
+                <AlignRight className="w-3.5 h-3.5" />
+                <span>النص الكامل</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  viewMode === 'preview'
+                    ? 'bg-[#2D5A43] text-white shadow-2xs'
+                    : 'text-stone-700 hover:bg-white/80'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>معاينة بعد التعبئة</span>
+              </button>
+            </div>
+
+            {viewMode === 'clauses' && (
+              <span className="text-[11px] text-stone-500">
+                عدّلي أو احذفي أي بند مباشرةً بأيقونات التعديل والحذف، وأضيفي بنوداً جديدة
+              </span>
+            )}
+          </div>
+
+          {viewMode === 'clauses' ? (
+            <ContractClausesEditor
+              body={body}
+              onChangeBody={setBody}
+              variant="editor"
+              canEdit={true}
+              showPlaceholders={true}
+            />
+          ) : viewMode === 'raw' ? (
             <>
               {/* Placeholder Insert Buttons */}
               <div className="space-y-2">
