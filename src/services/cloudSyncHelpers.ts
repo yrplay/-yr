@@ -244,11 +244,17 @@ export const sanitizeStaffUserForFirestore = (raw: any): any => {
       ? 'مشرفة حلقات'
       : 'معلمة حلقة';
   const resolvedPin = String(cleaned.passcode || cleaned.pin || '').trim();
-  const resolvedCircles = Array.isArray(cleaned.circleIds)
-    ? cleaned.circleIds.filter(Boolean).map(String)
-    : Array.isArray(cleaned.assignedCircles)
-    ? cleaned.assignedCircles.filter(Boolean).map(String)
-    : [];
+  const resolvedCircleIdSet = new Set<string>();
+  if (Array.isArray(cleaned.circleIds)) {
+    cleaned.circleIds.filter(Boolean).forEach((id: any) => resolvedCircleIdSet.add(String(id)));
+  }
+  if (Array.isArray(cleaned.assignedCircles)) {
+    cleaned.assignedCircles.filter(Boolean).forEach((id: any) => resolvedCircleIdSet.add(String(id)));
+  }
+  const resolvedCircles = Array.from(resolvedCircleIdSet);
+  const resolvedTrackIds = Array.isArray(cleaned.trackIds)
+    ? Array.from(new Set<string>(cleaned.trackIds.filter(Boolean).map(String)))
+    : undefined;
   const nowIso = new Date().toISOString();
 
   const resolvedIcon = String(cleaned.icon || cleaned.avatarIcon || 'mushaf');
@@ -265,6 +271,7 @@ export const sanitizeStaffUserForFirestore = (raw: any): any => {
     pin: resolvedPin,
     circleIds: resolvedCircles,
     assignedCircles: resolvedCircles,
+    ...(resolvedTrackIds ? { trackIds: resolvedTrackIds } : {}),
     icon: resolvedIcon,
     avatarIcon: resolvedIcon,
     avatarColor: String(cleaned.avatarColor || '#ad4e00'),

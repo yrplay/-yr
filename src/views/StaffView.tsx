@@ -5,7 +5,7 @@ import {
   Mail, Phone, X, Upload, Trash2, Sparkles, FileSignature,
   Copy, KeyRound, Table, LayoutGrid, Lock, PenLine, Target,
   CheckSquare, Calendar, BookOpen, Trophy, BarChart3,
-  Users, CreditCard, Settings, Layers, RefreshCw, FileText, Paperclip, ExternalLink
+  Users, CreditCard, Settings, Layers, RefreshCw, FileText, Paperclip, ExternalLink, AlertTriangle, UserMinus
 } from 'lucide-react';
 import {
   User,
@@ -33,10 +33,17 @@ import {
   getTrackScopedCircles,
   getTrackScopedStudents,
   getTrackScopedStaff,
-  getStaffCirclesInTrack
+  getStaffCirclesInTrack,
+  userMatchesCircle
 } from '../services/trackScope';
 import { StaffContractTemplatesModal } from '../components/StaffContractTemplatesModal';
 import { StaffContractModal } from '../components/StaffContractModal';
+import { SupervisorRecoveryModal } from '../components/SupervisorRecoveryModal';
+import {
+  buildSafeUnassignFromTrackPayload,
+  getUserAllCircleIds,
+  resolveAllAssignedTracksForUser
+} from '../utils/staffRecovery';
 import {
   StaffContractRecord,
   StaffContractTemplate,
@@ -293,6 +300,10 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
   const [editingStaff, setEditingStaff] = useState<User | null>(null);
   const [preservedExternalCircleIds, setPreservedExternalCircleIds] = useState<string[]>([]);
   const [teacherToDelete, setTeacherToDelete] = useState<User | null>(null);
+  const [confirmGlobalDeleteStep, setConfirmGlobalDeleteStep] = useState(false);
+  const [confirmGlobalDeleteAck, setConfirmGlobalDeleteAck] = useState(false);
+  const [isProcessingDeleteOrUnassign, setIsProcessingDeleteOrUnassign] = useState(false);
+  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
   const [saveFeedbackBanner, setSaveFeedbackBanner] = useState<{
     type: 'success' | 'error';
@@ -548,15 +559,28 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
       }
 
       setEditingStaff(user);
-      const visibleScopedCircleIds = (user.circleIds || []).filter(id =>
-        scopedCircleIdSet.has(id)
-      );
-      const externalCircleIds = effectiveTrackId
-        ? (user.circleIds || []).filter(
-            id => !scopedCircleIdSet.has(id) && circles.some(c => c.id === id)
-          )
-        : [];
-      setPreservedExternalCircleIds(externalCircleIds);
+      const allUserCircleIds = getUserAllCircleIds(user);
+      const allUserCircleIdSet = new Set(allUserCircleIds);
+      const visibleScopedCircleIds = scopedCircles
+        .filter(c => userMatchesCircle(user, c, allUserCircleIdSet))
+        .map(c => c.id);
+
+      // Preserve ALL circles outside active scoped circles (other tracks + archived circles)
+      const externalCircleIdSet = new Set<string>();
+      if (effectiveTrackId) {
+        allUserCircleIds.forEach(id => {
+          if (!scopedCircleIdSet.has(id)) {
+            externalCircleIdSet.add(id);
+          }
+        });
+        circles.forEach(c => {
+          if (!c || scopedCircleIdSet.has(c.id)) return;
+          if (userMatchesCircle(user, c, allUserCircleIdSet)) {
+            externalCircleIdSet.add(c.id);
+          }
+        });
+      }
+      setPreservedExternalCircleIds(Array.from(externalCircleIdSet));
       setStaffForm({
         name: user.name,
         role: user.role,
@@ -663,6 +687,15 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
     try {
       if (editingStaff) {
         const existingProfile = resolveStaffProfile(editingStaff, settings);
+        const existingTrackIdSet = new Set<string>();
+        if (editingStaff.trackId) existingTrackIdSet.add(String(editingStaff.trackId));
+        if (Array.isArray(editingStaff.trackIds)) {
+          editingStaff.trackIds.filter(Boolean).forEach(tId => existingTrackIdSet.add(String(tId)));
+        }
+        if (effectiveTrackId && (cleanCircleIds.length > 0 || existingTrackIdSet.has(effectiveTrackId))) {
+          existingTrackIdSet.add(effectiveTrackId);
+        }
+        const mergedTrackIds = Array.from(existingTrackIdSet);
         const updatePayload: Partial<User> = {
           id: editingStaff.id,
           name: cleanName,
@@ -674,6 +707,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           pin: cleanPasscode,
           circleIds: mergedCircleIds,
           assignedCircles: mergedCircleIds,
+          ...(mergedTrackIds.length > 0 ? { trackIds: mergedTrackIds, trackId: editingStaff.trackId || mergedTrackIds[0] } : {}),
           icon: cleanAvatarIcon,
           avatarIcon: cleanAvatarIcon,
           avatarColor: cleanAvatarColor,
@@ -719,7 +753,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           monthlySalary: getDefaultMonthlySalaryForRole(cleanRole) ?? 0,
           tasks: getDefaultTasksForUser({ id: newStaffId, role: cleanRole }) || [],
           leaderPrivateNotes: '',
-          ...(effectiveTrackId ? { trackId: effectiveTrackId } : {})
+          ...(effectiveTrackId ? { trackId: effectiveTrackId, trackIds: [effectiveTrackId] } : {})
         };
         const created = await Promise.race([
           createUser(createPayload),
@@ -880,14 +914,27 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           </div>
 
           {(hasFullAccess(currentUser) || !!currentUser?.permissions?.canAccessStaff) && (
-            <button
-              type="button"
-              onClick={() => setTemplatesModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FAF6F2] hover:bg-[#EFE3DA] text-[#7B3F30] border border-[#E2D5CC] text-xs font-bold transition shadow-2xs cursor-pointer whitespace-nowrap"
-            >
-              <FileText className="w-4 h-4" />
-              <span>إدارة قوالب العقود والتعهدات</span>
-            </button>
+            <>
+              {(sectionFilter === 'supervisors' || sectionFilter === 'all') && (
+                <button
+                  type="button"
+                  onClick={() => setRecoveryModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition shadow-2xs cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>استعادة / إعادة ربط المشرفات</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTemplatesModalOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FAF6F2] hover:bg-[#EFE3DA] text-[#7B3F30] border border-[#E2D5CC] text-xs font-bold transition shadow-2xs cursor-pointer whitespace-nowrap"
+              >
+                <FileText className="w-4 h-4" />
+                <span>إدارة قوالب العقود والتعهدات</span>
+              </button>
+            </>
           )}
 
           <button
@@ -1087,6 +1134,18 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           <p className="text-xs text-stone-500 max-w-md mx-auto">
             يمكنكِ إضافة {sectionFilter === 'supervisors' ? 'مشرفة' : 'معلمة'} جديدة وإسناد حلقات {scopedTrackFullLabel} إليها مباشرة.
           </p>
+          {sectionFilter === 'supervisors' && (hasFullAccess(currentUser) || !!currentUser?.permissions?.canAccessStaff) && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => setRecoveryModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>استعادة / إعادة ربط المشرفات</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : viewMode === 'table' ? (
         <div className="bg-white rounded-3xl border border-[#E8DFD8] shadow-2xs overflow-hidden">
@@ -1347,9 +1406,13 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                               {canDeleteTargetUser(currentUser, user) && (
                                 <button
                                   type="button"
-                                  onClick={() => setTeacherToDelete(user)}
+                                  onClick={() => {
+                                    setTeacherToDelete(user);
+                                    setConfirmGlobalDeleteStep(false);
+                                    setConfirmGlobalDeleteAck(false);
+                                  }}
                                   className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
-                                  title="حذف الحساب"
+                                  title={effectiveTrackId ? `إزالة من ${scopedTrackShortLabel} أو حذف نهائي` : 'حذف الحساب'}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1601,9 +1664,13 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                     {canDeleteTargetUser(currentUser, user) && (
                       <button
                         type="button"
-                        onClick={() => setTeacherToDelete(user)}
+                        onClick={() => {
+                          setTeacherToDelete(user);
+                          setConfirmGlobalDeleteStep(false);
+                          setConfirmGlobalDeleteAck(false);
+                        }}
                         className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
-                        title="حذف الحساب"
+                        title={effectiveTrackId ? `إزالة من ${scopedTrackShortLabel} أو حذف نهائي` : 'حذف الحساب'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1992,43 +2059,261 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {teacherToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#E8DFD8] space-y-4 text-center" dir="rtl">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
-              <Trash2 className="w-6 h-6" />
-            </div>
-            <h3 className="text-base font-bold text-stone-900">
-              تأكيد حذف حساب: {teacherToDelete.name}
-            </h3>
-            <p className="text-xs text-stone-500 leading-relaxed">
-              هل أنتِ متأكدة من حذف حساب هذه العضوة من الكادر؟ سيتم إزالة الحساب من قائمة الدخول مع بقاء سجلات الطالبات محفوظة.
-            </p>
-            <div className="flex items-center justify-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setTeacherToDelete(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
-              >
-                تراجع
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const target = teacherToDelete;
-                  setTeacherToDelete(null);
-                  await deleteUser(target.id);
-                  showToast(`تم حذف حساب ${target.name}`, 'info');
-                }}
-                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
-              >
-                تأكيد الحذف
-              </button>
+      {/* Safe Track Unassign vs. Explicit Global Delete Confirmation Modal */}
+      {teacherToDelete && (() => {
+        const assignedTracksInfo = resolveAllAssignedTracksForUser(
+          teacherToDelete,
+          circles,
+          tracks,
+          settings
+        );
+        const canUnassignFromCurrentTrack = Boolean(effectiveTrackId);
+        const unassignPreview = effectiveTrackId
+          ? buildSafeUnassignFromTrackPayload({
+              user: teacherToDelete,
+              activeTrackId: effectiveTrackId,
+              allCircles: circles,
+              tracks
+            })
+          : null;
+        const closeModal = () => {
+          setTeacherToDelete(null);
+          setConfirmGlobalDeleteStep(false);
+          setConfirmGlobalDeleteAck(false);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/55 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#E8DFD8] space-y-4" dir="rtl">
+              <div className="flex items-start gap-3">
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${
+                  confirmGlobalDeleteStep
+                    ? 'bg-rose-50 border-rose-200 text-rose-600'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                }`}>
+                  {confirmGlobalDeleteStep ? <Trash2 className="w-5 h-5" /> : <UserMinus className="w-5 h-5" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-base font-bold text-stone-900">
+                    {confirmGlobalDeleteStep
+                      ? `تأكيد الحذف النهائي: ${teacherToDelete.name}`
+                      : canUnassignFromCurrentTrack
+                      ? `إدارة ارتباط: ${teacherToDelete.name}`
+                      : `تأكيد حذف حساب: ${teacherToDelete.name}`}
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5 leading-relaxed">
+                    {canUnassignFromCurrentTrack && !confirmGlobalDeleteStep
+                      ? `يمكنكِ إزالتها من مسار «${scopedTrackShortLabel}» فقط مع إبقاء حسابها ومشاركاتها في المسارات الأخرى وعقودها وملاحظاتها محفوظة بالكامل.`
+                      : 'الحذف النهائي يزيل هذا الحساب من قائمة الدخول ومن جميع المسارات المدرجة أدناه.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="p-1.5 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Explicit list of ALL assigned tracks */}
+              <div className="p-3.5 rounded-2xl bg-[#FCFAF8] border border-[#E8DFD8] space-y-2">
+                <div className="text-[11px] font-bold text-[#7B3F30]">
+                  المسارات المرتبطة بهذا الحساب ({assignedTracksInfo.length}):
+                </div>
+                {assignedTracksInfo.length === 0 ? (
+                  <p className="text-[11px] text-stone-500">لا توجد مسارات أو حلقات مرتبطة حالياً.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {assignedTracksInfo.map(info => (
+                      <div
+                        key={info.trackId}
+                        className="p-2.5 rounded-xl bg-white border border-[#EFE8E2] flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-stone-900">{info.trackName}</div>
+                          <div className="text-[10px] text-stone-500">
+                            {info.circles.length > 0
+                              ? `${info.circles.length} حلقة: ${info.circles.map(c => (c.name || '').replace(/[🪴🤎]/g, '').trim()).join('، ')}`
+                              : info.sourceReasons.join(' · ')}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {info.trackId === effectiveTrackId && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              المسار الحالي
+                            </span>
+                          )}
+                          {info.hasSignedContract && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                              عقد موقّع
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Safe Primary Action: Unassign from Active Track Only */}
+              {canUnassignFromCurrentTrack && unassignPreview && !confirmGlobalDeleteStep && (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={isProcessingDeleteOrUnassign}
+                    onClick={async () => {
+                      const target = teacherToDelete;
+                      setIsProcessingDeleteOrUnassign(true);
+                      try {
+                        await updateUser(
+                          target.id,
+                          {
+                            circleIds: unassignPreview.nextCircleIds,
+                            assignedCircles: unassignPreview.nextCircleIds,
+                            trackIds: unassignPreview.nextTrackIds,
+                            trackId: unassignPreview.nextTrackId
+                          },
+                          true
+                        );
+                        showToast(
+                          `تمت إزالة «${target.name}» من مسار ${scopedTrackShortLabel} فقط دون حذف حسابها أو المساس بالمسارات الأخرى والعقود`,
+                          'success'
+                        );
+                        closeModal();
+                      } catch {
+                        showToast('تعذرت الإزالة من المسار، يرجى المحاولة مرة أخرى', 'error');
+                      } finally {
+                        setIsProcessingDeleteOrUnassign(false);
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#9A5643] hover:bg-[#7B3F30] disabled:opacity-60 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <UserMinus className="w-4 h-4" />
+                    <span>إزالة من مسار {scopedTrackShortLabel} فقط (آمن)</span>
+                  </button>
+
+                  <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={closeModal}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                    >
+                      تراجع
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmGlobalDeleteStep(true);
+                        setConfirmGlobalDeleteAck(false);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف نهائي من المنصة...</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Explicit Permanent Global Delete Confirmation Step */}
+              {(!canUnassignFromCurrentTrack || confirmGlobalDeleteStep) && (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-2">
+                    <div className="flex items-start gap-2 text-xs font-bold text-rose-800">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                      <span>
+                        تحذير: سيؤدي الحذف النهائي إلى إزالة حساب «{teacherToDelete.name}» من المنصة وفك ارتباطها بجميع المسارات المذكورة أعلاه، مع بقاء سجلات الطالبات محفوظة.
+                      </span>
+                    </div>
+                    <label className="flex items-start gap-2 pt-1 text-xs font-semibold text-rose-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmGlobalDeleteAck}
+                        onChange={e => setConfirmGlobalDeleteAck(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-rose-600 shrink-0"
+                      />
+                      <span>
+                        أؤكد أنني اطّلعت على جميع المسارات المرتبطة أعلاه وأرغب في الحذف النهائي للحساب
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2">
+                    {canUnassignFromCurrentTrack ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmGlobalDeleteStep(false);
+                          setConfirmGlobalDeleteAck(false);
+                        }}
+                        className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                      >
+                        رجوع
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={closeModal}
+                        className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                      >
+                        تراجع
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!confirmGlobalDeleteAck || isProcessingDeleteOrUnassign}
+                      onClick={async () => {
+                        const target = teacherToDelete;
+                        setIsProcessingDeleteOrUnassign(true);
+                        try {
+                          await deleteUser(target.id);
+                          showToast(`تم حذف حساب ${target.name} نهائياً`, 'info');
+                          closeModal();
+                        } finally {
+                          setIsProcessingDeleteOrUnassign(false);
+                        }
+                      }}
+                      className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-45 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      تأكيد الحذف النهائي
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* Non-Destructive Supervisor Recovery & Re-link Modal */}
+      <SupervisorRecoveryModal
+        isOpen={recoveryModalOpen}
+        users={users}
+        circles={circles}
+        tracks={tracks}
+        settings={settings}
+        activeTrackId={effectiveTrackId}
+        activeTrackName={scopedTrackFullLabel}
+        onClose={() => setRecoveryModalOpen(false)}
+        onApplyRecovery={async updates => {
+          for (const item of updates) {
+            // Only update link fields — NEVER touch signed contracts, notes, permissions, passcode, or signatures
+            await updateUser(
+              item.userId,
+              {
+                circleIds: item.circleIds,
+                assignedCircles: item.circleIds,
+                trackIds: item.trackIds,
+                ...(item.trackId ? { trackId: item.trackId } : {})
+              },
+              true
+            );
+          }
+        }}
+        showToast={showToast}
+      />
 
       {/* Contract Templates Manager Modal */}
       <StaffContractTemplatesModal

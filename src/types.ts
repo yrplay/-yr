@@ -101,6 +101,8 @@ export interface User {
   phone?: string;
   circleIds: string[];
   assignedCircles?: string[];
+  trackId?: string;
+  trackIds?: string[];
   icon?: string;
   avatarIcon?: string;
   avatarColor?: string;

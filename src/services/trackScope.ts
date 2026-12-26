@@ -239,18 +239,59 @@ export const getTrackScopedExams = (params: {
   return (exams || []).filter(ex => examBelongsToTrack(ex, circles, plans, activeTrackId));
 };
 
+const normalizeStaffDisplayName = (value?: string | null): string =>
+  (value || '')
+    .replace(/^(?:أ\.|أستاذة|الأستاذة|الاستاذة|مشرفة|معلمة)\s+/g, '')
+    .replace(/[ًٌٍَُِّْـ]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const getCombinedUserCircleIds = (
+  user: Pick<User, 'circleIds' | 'assignedCircles'>
+): Set<string> => {
+  const ids = new Set<string>();
+  (user.circleIds || []).filter(Boolean).forEach(id => ids.add(String(id)));
+  (user.assignedCircles || []).filter(Boolean).forEach(id => ids.add(String(id)));
+  return ids;
+};
+
+export const userMatchesCircle = (
+  user: Pick<User, 'id' | 'name' | 'role' | 'circleIds' | 'assignedCircles'>,
+  circle: Circle,
+  userCircleIdSet?: Set<string>
+): boolean => {
+  if (!circle || !user) return false;
+  const ids = userCircleIdSet || getCombinedUserCircleIds(user);
+  if (ids.has(circle.id)) return true;
+  if (user.role === 'supervisor') {
+    if (circle.supervisorId && circle.supervisorId === user.id) return true;
+    // Preserve legacy supervisor records linked by name when supervisorId is missing
+    if (!circle.supervisorId && circle.supervisorName && user.name) {
+      const nUser = normalizeStaffDisplayName(user.name);
+      const nSup = normalizeStaffDisplayName(circle.supervisorName);
+      if (nUser && nSup && nUser === nSup) return true;
+    }
+    return false;
+  }
+  if (circle.teacherId && circle.teacherId === user.id) return true;
+  if (!circle.teacherId && circle.teacherName && user.name) {
+    const nUser = normalizeStaffDisplayName(user.name);
+    const nTeacher = normalizeStaffDisplayName(circle.teacherName);
+    if (nUser && nTeacher && nUser === nTeacher) return true;
+  }
+  return false;
+};
+
 export const getStaffCirclesInTrack = (
-  user: Pick<User, 'id' | 'role' | 'circleIds'>,
+  user: Pick<User, 'id' | 'name' | 'role' | 'circleIds' | 'assignedCircles'>,
   scopedCircles: Circle[]
 ): Circle[] => {
-  if (user.role === 'supervisor') {
-    return scopedCircles.filter(
-      c => c.supervisorId === user.id || user.circleIds?.includes(c.id)
-    );
-  }
-  return scopedCircles.filter(
-    c => c.teacherId === user.id || user.circleIds?.includes(c.id)
-  );
+  const ids = getCombinedUserCircleIds(user);
+  return scopedCircles.filter(c => userMatchesCircle(user, c, ids));
 };
 
 export const getTrackScopedStaff = (params: {
@@ -263,23 +304,32 @@ export const getTrackScopedStaff = (params: {
   const { users, scopedCircles, allCircles, activeTrackId, includeFullAccessAdmins = false } = params;
   if (!activeTrackId) return users || [];
 
-  const scopedCircleIds = new Set(scopedCircles.map(c => c.id));
-  const hasOtherTrackCircle = (u: User) =>
-    allCircles.some(
-      c =>
-        c &&
-        !c.isArchived &&
-        (c as any).status !== 'archived' &&
-        !scopedCircleIds.has(c.id) &&
-        (c.teacherId === u.id || c.supervisorId === u.id || u.circleIds?.includes(c.id))
-    );
+  const trackCirclesIncludingLegacy = (allCircles || []).filter(
+    c => c && circleBelongsToTrack(c, activeTrackId)
+  );
 
   return (users || []).filter(u => {
     if (!u) return false;
     if (hasFullAccess(u)) return includeFullAccessAdmins;
-    const assigned = getStaffCirclesInTrack(u, scopedCircles);
+
+    const ids = getCombinedUserCircleIds(u);
+    // 1. Active circles in the current track
+    const assigned = scopedCircles.filter(c => userMatchesCircle(u, c, ids));
     if (assigned.length > 0) return true;
-    const explicitTrackId = (u as any).trackId;
-    return Boolean(explicitTrackId && explicitTrackId === activeTrackId && !hasOtherTrackCircle(u));
+
+    // 2. Explicit trackIds array (multi-track safe)
+    if (Array.isArray(u.trackIds) && u.trackIds.includes(activeTrackId)) {
+      return true;
+    }
+
+    // 3. Explicit single trackId matching active track
+    const explicitTrackId = u.trackId;
+    if (explicitTrackId && explicitTrackId === activeTrackId) {
+      return true;
+    }
+
+    // 4. Legacy records linked via any circle (including archived circles) belonging to this track
+    return trackCirclesIncludingLegacy.some(c => userMatchesCircle(u, c, ids));
   });
 };
+
