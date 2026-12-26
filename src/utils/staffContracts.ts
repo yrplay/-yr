@@ -1,0 +1,450 @@
+import {
+  Circle,
+  InstitutionSettings,
+  isMishkatTrack,
+  isSaqaaTrack,
+  StaffContractRecord,
+  StaffContractRoleKey,
+  StaffContractTemplate,
+  StaffContractTemplateKey,
+  StaffContractTrackKey,
+  Track,
+  User
+} from '../types';
+
+export const CONTRACT_PLACEHOLDERS: Array<{ token: string; label: string }> = [
+  { token: '{{adminName}}', label: 'اسم إدارة المقرأة' },
+  { token: '{{staffName}}', label: 'اسم المشرفة / المعلمة' },
+  { token: '{{trackName}}', label: 'اسم المسار' },
+  { token: '{{startDate}}', label: 'تاريخ بداية التكليف' },
+  { token: '{{endDate}}', label: 'تاريخ نهاية التكليف' },
+  { token: '{{signDate}}', label: 'تاريخ التوقيع' }
+];
+
+export const CONTRACT_TEMPLATE_META: Record<
+  StaffContractTemplateKey,
+  {
+    key: StaffContractTemplateKey;
+    trackKey: StaffContractTrackKey;
+    roleKey: StaffContractRoleKey;
+    shortTabLabel: string;
+    trackLabel: string;
+    roleLabel: string;
+    defaultTitle: string;
+  }
+> = {
+  mishkat_supervisor: {
+    key: 'mishkat_supervisor',
+    trackKey: 'mishkat',
+    roleKey: 'supervisor',
+    shortTabLabel: 'مشرفة — مشكاة الغيم',
+    trackLabel: 'مسار مشكاة الغيم',
+    roleLabel: 'مشرفة حلقات',
+    defaultTitle: 'عقد تكليف مشرفة — مسار مشكاة الغيم'
+  },
+  saqaa_supervisor: {
+    key: 'saqaa_supervisor',
+    trackKey: 'saqaa',
+    roleKey: 'supervisor',
+    shortTabLabel: 'مشرفة — سقاء الغيم',
+    trackLabel: 'مسار سقاء الغيم',
+    roleLabel: 'مشرفة حلقات',
+    defaultTitle: 'عقد تكليف مشرفة — مسار سقاء الغيم'
+  },
+  mishkat_teacher: {
+    key: 'mishkat_teacher',
+    trackKey: 'mishkat',
+    roleKey: 'teacher',
+    shortTabLabel: 'معلمة — مشكاة الغيم',
+    trackLabel: 'مسار مشكاة الغيم',
+    roleLabel: 'معلمة حلقة',
+    defaultTitle: 'عقد تكليف معلمة — مسار مشكاة الغيم'
+  },
+  saqaa_teacher: {
+    key: 'saqaa_teacher',
+    trackKey: 'saqaa',
+    roleKey: 'teacher',
+    shortTabLabel: 'معلمة — سقاء الغيم',
+    trackLabel: 'مسار سقاء الغيم',
+    roleLabel: 'معلمة حلقة',
+    defaultTitle: 'عقد تكليف معلمة — مسار سقاء الغيم'
+  }
+};
+
+export const ALL_CONTRACT_TEMPLATE_KEYS: StaffContractTemplateKey[] = [
+  'mishkat_supervisor',
+  'saqaa_supervisor',
+  'mishkat_teacher',
+  'saqaa_teacher'
+];
+
+export const DEFAULT_ADMIN_NAME = 'أ. ريفة المنصوري';
+
+export const DEFAULT_CONTRACT_TEMPLATES: Record<StaffContractTemplateKey, StaffContractTemplate> = {
+  mishkat_supervisor: {
+    id: 'tpl-mishkat-supervisor',
+    key: 'mishkat_supervisor',
+    trackKey: 'mishkat',
+    roleKey: 'supervisor',
+    title: 'عقد تكليف مشرفة — مسار مشكاة الغيم',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    body: `مقرأة غيث الغيم | مسار مشكاة الغيم
+
+تم الاتفاق بين إدارة مقرأة غيث الغيم، ممثلةً بـ: {{adminName}}، والطرف الثاني الأستاذة: {{staffName}}، للعمل بصفة مشرفة حلقات في {{trackName}}، لمدة تبدأ من {{startDate}} وتنتهي في {{endDate}}، وذلك وفق البنود التالية:
+
+أولاً: المهام والالتزامات
+1. متابعة حضور وانضباط الطالبات والمعلمات في حلقات مسار مشكاة الغيم يومياً، ورصد حالات الغياب والاستئذان والتأخر بدقة.
+2. التحقق من التزام الحلقات بشروط الحفظ المتقن ومقدار التسميع والمراجعة الصغرى ومراجعة التمكين المعتمدة في الدليل.
+3. متابعة واجبات التجويد «أتقني» وتحدي الخميس والمراجعة الثنائية، والتأكد من تصحيحها ورصد درجاتها في الوقت المحدد.
+4. التنسيق والإشراف على لجان الاختبارات الشهرية ومراجعة نتائج الطالبات واعتماد التقارير الدورية قبل رفعها للإدارة.
+5. دعم المعلمات وتوجيههن وتيسير سبل التواصل معهن لحل أي عوائق تعليمية أو إدارية داخل الحلقات.
+6. متابعة الطالبات المتعثرات أو كثيرات الغياب والتواصل معهن بأسلوب تربوي محفّز لرفع نسب الاستمرار والإتقان.
+7. رفع التقارير الدورية وملاحظات التطوير لإدارة المقرأة في مواعيدها المحددة، والمحافظة على دقة بيانات المنصة.
+8. الالتزام بالسرية التامة لبيانات الطالبات والكادر وخطط المقرأة وعدم مشاركتها خارج نطاق العمل الرسمي.
+
+ثانياً: أحكام التكليف
+- يبدأ سريان هذا التكليف من {{startDate}} وحتى {{endDate}}، ويجدد باتفاق الطرفين.
+- تلتزم المشرفة بالضوابط المنهجية والإدارية المعتمدة في مقرأة غيث الغيم، وبالتعاون الإيجابي مع إدارة المقرأة وزميلاتها.
+- في حال الرغبة بالاعتذار عن إكمال المدة، يُشترط إبلاغ الإدارة خطياً قبل وقت كافٍ (لا يقل عن أسبوعين) لضمان سلاسة انتقال المهام.
+- يحتفظ هذا العقد بصفته الإدارية والتنظيمية الرسمية بمجرد اعتماده وتوقيعه من الطرفين.
+
+الإقرار والتعهد
+أقرّ أنا الأستاذة {{staffName}} باطلاعي الكامل على جميع البنود والمهام المذكورة أعلاه في {{trackName}}، وأتعهد بأدائها بأمانة وإتقان واحتساب، والمحافظة على سرية البيانات وقيم المقرأة.
+
+حُرّر في تاريخ: {{signDate}}`
+  },
+  saqaa_supervisor: {
+    id: 'tpl-saqaa-supervisor',
+    key: 'saqaa_supervisor',
+    trackKey: 'saqaa',
+    roleKey: 'supervisor',
+    title: 'عقد تكليف مشرفة — مسار سقاء الغيم',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    body: `مقرأة غيث الغيم | مسار سقاء الغيم
+
+تم الاتفاق بين إدارة مقرأة غيث الغيم، ممثلةً بـ: {{adminName}}، والطرف الثاني الأستاذة: {{staffName}}، للعمل بصفة مشرفة حلقات في {{trackName}}، لمدة تبدأ من {{startDate}} وتنتهي في {{endDate}}، وذلك وفق البنود التالية:
+
+أولاً: المهام والالتزامات
+1. متابعة التزام الطالبات بإرسال البطاقة اليومية (الحفظ الذاتي لمدة 5 أيام أسبوعياً) ورصد حالات الإنجاز أو الغياب بعذر أو بدون عذر.
+2. التحقق من توثيق الإنجاز المبكر ضمن الوقت المعتمد (من 5 فجراً حتى 5 عصراً) والمراجعة التراكمية اليومية.
+3. الإشراف على سير الجلسات الأسبوعية للتسميع في كل مجموعة والتأكد من رصد الحضور والتقييم بدقة.
+4. متابعة نظام الإنذارات والتنبيه قبل الاستبعاد (عند غياب بطاقتين بدون عذر أو غياب جلسة أسبوعية بدون عذر) والتواصل التربوي مع الطالبات قبل اتخاذ أي إجراء إداري.
+5. دعم معلمات المجموعات ومراجعة درجات التحديات المستمرة والاختبار الختامي ومطابقتها مع معايير الدرجات المعتمدة.
+6. رفع التقارير الدورية لإدارة المقرأة حول نسب الإنجاز والاستمرار وتحديات الطالبات.
+7. الالتزام التام بسرية بيانات الطالبات والكادر وخطط المقرأة وعدم تداولها خارج إطار العمل.
+
+ثانياً: أحكام التكليف
+- يبدأ سريان هذا التكليف من {{startDate}} وحتى {{endDate}}، ويجدد باتفاق الطرفين.
+- تلتزم المشرفة بالضوابط المنهجية المعتمدة في مسار سقاء الغيم (الحفظ الذاتي + الجلسة الأسبوعية).
+- عند الرغبة بالاعتذار عن الاستمرار، يُبلغ الطرف الأول قبل أسبوعين على الأقل لضمان استمرارية متابعة المجموعات.
+
+الإقرار والتعهد
+أقرّ أنا الأستاذة {{staffName}} باطلاعي الكامل على جميع البنود والمهام المذكورة أعلاه في {{trackName}}، وأتعهد بأدائها بأمانة وإتقان واحتساب، والمحافظة على سرية البيانات وقيم المقرأة.
+
+حُرّر في تاريخ: {{signDate}}`
+  },
+  mishkat_teacher: {
+    id: 'tpl-mishkat-teacher',
+    key: 'mishkat_teacher',
+    trackKey: 'mishkat',
+    roleKey: 'teacher',
+    title: 'عقد تكليف معلمة — مسار مشكاة الغيم',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    body: `مقرأة غيث الغيم | مسار مشكاة الغيم
+
+تم الاتفاق بين إدارة مقرأة غيث الغيم، ممثلةً بـ: {{adminName}}، والطرف الثاني الأستاذة: {{staffName}}، للعمل بصفة معلمة حلقة في {{trackName}}، لمدة تبدأ من {{startDate}} وتنتهي في {{endDate}}، وذلك وفق البنود التالية:
+
+أولاً: المهام والالتزامات
+1. الالتزام بمواعيد الحلقة المعتمدة وتسميع الطالبات وفق خططهن الفردية ومقدار الحفظ الجديد والمراجعة المقرر.
+2. تطبيق شروط الحفظ المتقن ودليل الإتقان، وتصحيح التلاوة وأحكام التجويد بأسلوب تربوي حكيم ومحفّز.
+3. رصد الحضور والتحضير المبكر والأوجه والأخطاء والدرجات في منصة المقرأة بشكل يومي ومنتظم.
+4. متابعة واجبات التجويد «أتقني» وتحدي الخميس والمراجعة الثنائية وتقييم مشاركات الطالبات في وقتها.
+5. تهيئة الطالبات للاختبارات الشهرية والمشاركة في التقييم عند التكليف.
+6. إبلاغ المشرفة والإدارة فوراً عند تكرار غياب أي طالبة أو وجود عائق يستلزم المتابعة.
+7. الحفاظ التام على سرية بيانات الطالبات والتسجيلات والتقارير وعدم مشاركتها خارج نطاق العمل.
+
+ثانياً: أحكام التكليف
+- يبدأ سريان هذا التكليف من {{startDate}} وحتى {{endDate}}، ويجدد باتفاق الطرفين.
+- في حال الاعتذار الطارئ عن الحلقة، تُبلَّغ المشرفة قبل الموعد بوقت كافٍ لتوفير البديل.
+- يُعدّ هذا العقد ملزماً تنظيمياً فور اعتماده وتوقيعه إلكترونياً من الطرفين.
+
+الإقرار والتعهد
+أقرّ أنا الأستاذة {{staffName}} باطلاعي الكامل على جميع البنود والمهام المذكورة أعلاه في {{trackName}}، وأتعهد بأداء رسالة تعليم القرآن الكريم بأمانة وإتقان واحتساب.
+
+حُرّر في تاريخ: {{signDate}}`
+  },
+  saqaa_teacher: {
+    id: 'tpl-saqaa-teacher',
+    key: 'saqaa_teacher',
+    trackKey: 'saqaa',
+    roleKey: 'teacher',
+    title: 'عقد تكليف معلمة — مسار سقاء الغيم',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    body: `مقرأة غيث الغيم | مسار سقاء الغيم
+
+تم الاتفاق بين إدارة مقرأة غيث الغيم، ممثلةً بـ: {{adminName}}، والطرف الثاني الأستاذة: {{staffName}}، للعمل بصفة معلمة حلقة في {{trackName}}، لمدة تبدأ من {{startDate}} وتنتهي في {{endDate}}، وذلك وفق البنود التالية:
+
+أولاً: المهام والالتزامات
+1. إدارة الجلسة الأسبوعية للتسميع في الموعد المعتمد للمجموعة، والاستماع للطالبات وتقويم التلاوة والحفظ والتجويد بدقة ورفق.
+2. مراجعة إنجاز البطاقة اليومية (الحفظ الذاتي ٥ أيام) والتحقق من استمرار المراجعة التراكمية للطالبات.
+3. رصد حالة حضور الجلسة الأسبوعية ومقدار التسميع وعدد الأوجه والدرجة (من 10) وملاحظات التحسين في المنصة فور انتهاء الجلسة.
+4. متابعة التحديات المستمرة وتحفيز الطالبات على الإنجاز المبكر والمحافظة على الورد اليومي.
+5. إبلاغ المشرفة بأي طالبة يتكرر غيابها بدون عذر في البطاقة اليومية أو الجلسة الأسبوعية لمتابعتها تربوياً.
+6. المحافظة على سرية بيانات الطالبات والتقارير وعدم مشاركتها خارج نطاق المقرأة.
+
+ثانياً: أحكام التكليف
+- يبدأ سريان هذا التكليف من {{startDate}} وحتى {{endDate}}، ويجدد باتفاق الطرفين.
+- عند الحاجة للاعتذار عن جلسة أسبوعية، يُنسّق مع المشرفة مسبقاً بوقت كافٍ لترتيب البديل أو إعادة الجدولة.
+- يُعدّ هذا العقد ملزماً تنظيمياً فور اعتماده وتوقيعه إلكترونياً من الطرفين.
+
+الإقرار والتعهد
+أقرّ أنا الأستاذة {{staffName}} باطلاعي الكامل على جميع البنود والمهام المذكورة أعلاه في {{trackName}}، وأتعهد بأداء رسالة تعليم القرآن الكريم بأمانة وإتقان واحتساب.
+
+حُرّر في تاريخ: {{signDate}}`
+  }
+};
+
+export const resolveTemplateKey = (
+  trackKey: StaffContractTrackKey,
+  roleKey: StaffContractRoleKey
+): StaffContractTemplateKey => `${trackKey}_${roleKey}` as StaffContractTemplateKey;
+
+export const getContractStorageKey = (
+  staffId: string,
+  trackKey: StaffContractTrackKey
+): string => `${staffId}__${trackKey}`;
+
+export const getTrackLabel = (trackKey: StaffContractTrackKey): string =>
+  trackKey === 'saqaa' ? 'مسار سقاء الغيم' : 'مسار مشكاة الغيم';
+
+export const getRoleLabel = (roleKey: StaffContractRoleKey): string =>
+  roleKey === 'supervisor' ? 'مشرفة حلقات' : 'معلمة حلقة';
+
+export const resolveContractRoleKey = (role?: string): StaffContractRoleKey =>
+  role === 'supervisor' ? 'supervisor' : 'teacher';
+
+export const resolveContractTrackKey = (
+  selectedTrackObj: Track | null | undefined,
+  user: User | null | undefined,
+  circles: Circle[],
+  tracks: Track[]
+): StaffContractTrackKey => {
+  if (selectedTrackObj) {
+    if (isSaqaaTrack(selectedTrackObj)) return 'saqaa';
+    if (isMishkatTrack(selectedTrackObj)) return 'mishkat';
+  }
+  const userCircleIds = new Set([...(user?.circleIds || []), ...(user?.assignedCircles || [])]);
+  for (const c of circles) {
+    if (!c || c.isArchived) continue;
+    if (userCircleIds.has(c.id)) {
+      const t = tracks.find(tr => tr.id === c.trackId);
+      if (isSaqaaTrack(t)) return 'saqaa';
+      if (isMishkatTrack(t)) return 'mishkat';
+    }
+  }
+  const userTrackId = (user as { trackId?: string } | null)?.trackId;
+  if (userTrackId) {
+    const t = tracks.find(tr => tr.id === userTrackId);
+    if (isSaqaaTrack(t)) return 'saqaa';
+  }
+  return 'mishkat';
+};
+
+export const getEffectiveTemplate = (
+  templateKey: StaffContractTemplateKey,
+  settings?: InstitutionSettings | null
+): StaffContractTemplate => {
+  const custom = settings?.staffContractTemplates?.[templateKey];
+  const fallback = DEFAULT_CONTRACT_TEMPLATES[templateKey];
+  if (!custom || !custom.body?.trim()) {
+    return fallback;
+  }
+  return {
+    ...fallback,
+    ...custom,
+    key: templateKey,
+    trackKey: fallback.trackKey,
+    roleKey: fallback.roleKey,
+    title: custom.title?.trim() || fallback.title,
+    body: custom.body
+  };
+};
+
+export const renderContractBody = (
+  templateBody: string,
+  vars: {
+    adminName: string;
+    staffName: string;
+    trackName: string;
+    startDate: string;
+    endDate: string;
+    signDate: string;
+  }
+): string => {
+  return (templateBody || '')
+    .replace(/\{\{\s*adminName\s*\}\}/g, vars.adminName || DEFAULT_ADMIN_NAME)
+    .replace(/\{\{\s*staffName\s*\}\}/g, vars.staffName || '—')
+    .replace(/\{\{\s*trackName\s*\}\}/g, vars.trackName || 'مسار مشكاة الغيم')
+    .replace(/\{\{\s*startDate\s*\}\}/g, vars.startDate || '—')
+    .replace(/\{\{\s*endDate\s*\}\}/g, vars.endDate || '—')
+    .replace(/\{\{\s*signDate\s*\}\}/g, vars.signDate || '—');
+};
+
+export const getStaffContractRecord = (
+  staffId: string,
+  trackKey: StaffContractTrackKey,
+  settings?: InstitutionSettings | null
+): StaffContractRecord | null => {
+  const map = settings?.staffContracts;
+  if (!map || !staffId) return null;
+  const scopedKey = getContractStorageKey(staffId, trackKey);
+  if (map[scopedKey]) return map[scopedKey];
+  return null;
+};
+
+export const isStaffContractSigned = (
+  contract?: StaffContractRecord | null
+): boolean => {
+  if (!contract) return false;
+  return Boolean(
+    contract.status === 'signed' ||
+      (contract.staffSigned && contract.staffAcknowledged && contract.staffSignatureText?.trim())
+  );
+};
+
+export const hasStaffContractAttachment = (
+  contract?: StaffContractRecord | null
+): boolean => {
+  if (!contract) return false;
+  return Boolean(contract.attachedFileDataUrl || contract.attachedFileUrl);
+};
+
+export const isSafeAttachmentUrl = (url?: string): boolean => {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:application/pdf')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
+export const formatContractWhatsAppUrl = (
+  phone: string | undefined,
+  text: string
+): string => {
+  const encoded = encodeURIComponent(text);
+  if (!phone) return `https://wa.me/?text=${encoded}`;
+  let digits = phone.replace(/[^\d]/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('05') && digits.length === 10) {
+    digits = `966${digits.slice(1)}`;
+  } else if (digits.startsWith('5') && digits.length === 9) {
+    digits = `966${digits}`;
+  }
+  return digits.length >= 8
+    ? `https://wa.me/${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+};
+
+export const mergeStaffContractTemplatesMap = (
+  ...maps: Array<Partial<Record<StaffContractTemplateKey, StaffContractTemplate>> | undefined>
+): Partial<Record<StaffContractTemplateKey, StaffContractTemplate>> => {
+  const result: Partial<Record<StaffContractTemplateKey, StaffContractTemplate>> = {};
+  for (const map of maps) {
+    if (!map || typeof map !== 'object') continue;
+    for (const key of ALL_CONTRACT_TEMPLATE_KEYS) {
+      const candidate = map[key];
+      if (!candidate) continue;
+      const existing = result[key];
+      if (!existing) {
+        result[key] = candidate;
+      } else {
+        const tNew = Date.parse(candidate.updatedAt || '') || 0;
+        const tOld = Date.parse(existing.updatedAt || '') || 0;
+        if (tNew >= tOld) {
+          result[key] = candidate;
+        }
+      }
+    }
+  }
+  return result;
+};
+
+export const mergeStaffContractsMap = (
+  ...maps: Array<Record<string, StaffContractRecord> | undefined>
+): Record<string, StaffContractRecord> => {
+  const result: Record<string, StaffContractRecord> = {};
+  for (const map of maps) {
+    if (!map || typeof map !== 'object') continue;
+    for (const [k, candidate] of Object.entries(map)) {
+      if (!candidate) continue;
+      const existing = result[k];
+      if (!existing) {
+        result[k] = candidate;
+      } else {
+        const tNew = Date.parse(candidate.updatedAt || '') || 0;
+        const tOld = Date.parse(existing.updatedAt || '') || 0;
+        if (tNew >= tOld) {
+          result[k] = candidate;
+        }
+      }
+    }
+  }
+  return result;
+};
+
+export const CONTRACT_TEMPLATES_LOCAL_KEY = 'ghaith_staff_contract_templates_v1';
+export const STAFF_CONTRACTS_LOCAL_KEY = 'ghaith_staff_contracts_v1';
+
+export const readLocalContractTemplates = (): Partial<Record<StaffContractTemplateKey, StaffContractTemplate>> => {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = localStorage.getItem(CONTRACT_TEMPLATES_LOCAL_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const writeLocalContractTemplates = (
+  templates: Partial<Record<StaffContractTemplateKey, StaffContractTemplate>>
+): void => {
+  try {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(CONTRACT_TEMPLATES_LOCAL_KEY, JSON.stringify(templates));
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+export const readLocalStaffContracts = (): Record<string, StaffContractRecord> => {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = localStorage.getItem(STAFF_CONTRACTS_LOCAL_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const writeLocalStaffContracts = (
+  contracts: Record<string, StaffContractRecord>
+): void => {
+  try {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(STAFF_CONTRACTS_LOCAL_KEY, JSON.stringify(contracts));
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+export const resolveAdminDisplayName = (settings?: InstitutionSettings | null): string => {
+  const leader = (settings?.leaderName || '').trim();
+  if (!leader) return DEFAULT_ADMIN_NAME;
+  return leader.startsWith('أ.') || leader.startsWith('أستاذ') ? leader : `أ. ${leader}`;
+};

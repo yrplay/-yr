@@ -5,7 +5,7 @@ import {
   Mail, Phone, X, Upload, Trash2, Sparkles, FileSignature,
   Copy, KeyRound, Table, LayoutGrid, Lock, PenLine, Target,
   CheckSquare, Calendar, BookOpen, Trophy, BarChart3,
-  Users, CreditCard, Settings, Layers, RefreshCw
+  Users, CreditCard, Settings, Layers, RefreshCw, FileText, Paperclip, ExternalLink
 } from 'lucide-react';
 import {
   User,
@@ -35,6 +35,24 @@ import {
   getTrackScopedStaff,
   getStaffCirclesInTrack
 } from '../services/trackScope';
+import { StaffContractTemplatesModal } from '../components/StaffContractTemplatesModal';
+import { StaffContractModal } from '../components/StaffContractModal';
+import {
+  StaffContractRecord,
+  StaffContractTemplate,
+  StaffContractTemplateKey,
+  StaffContractTrackKey
+} from '../types';
+import {
+  getStaffContractRecord,
+  hasStaffContractAttachment,
+  isSafeAttachmentUrl,
+  isStaffContractSigned,
+  resolveContractRoleKey,
+  resolveContractTrackKey,
+  resolveTemplateKey
+} from '../utils/staffContracts';
+import { formatHijriShort } from '../utils/hijriDate';
 
 const PERMISSION_ITEMS: {
   key: keyof UserPermissions;
@@ -153,8 +171,10 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
     deleteUser,
     settings,
     updateSettings,
-    showToast
+    showToast,
+    isPrivacyMode
   } = useApp();
+  const privacyBlur = isPrivacyMode ? 'blur-sm select-none' : '';
 
   const selectedTrackObj = React.useMemo(
     () =>
@@ -281,6 +301,12 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
 
   // Manual permissions modal state
   const [permissionsModalUser, setPermissionsModalUser] = useState<User | null>(null);
+  // Contracts & templates modal state
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [contractModalTarget, setContractModalTarget] = useState<{
+    user: User;
+    trackKey: StaffContractTrackKey;
+  } | null>(null);
   const [userPermissionsState, setUserPermissionsState] = useState<UserPermissions>({
     canRecordAttendance: true,
     canRecordRecitation: true,
@@ -853,10 +879,21 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
             </button>
           </div>
 
+          {(hasFullAccess(currentUser) || !!currentUser?.permissions?.canAccessStaff) && (
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FAF6F2] hover:bg-[#EFE3DA] text-[#7B3F30] border border-[#E2D5CC] text-xs font-bold transition shadow-2xs cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" />
+              <span>إدارة قوالب العقود والتعهدات</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => handleOpenStaffModal()}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white text-xs font-bold transition shadow-xs cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white text-xs font-bold transition shadow-xs cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>{addButtonLabel}</span>
@@ -1087,6 +1124,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                   <th className="py-3.5 px-4 font-bold">
                     {isTrackScopedSplitMode ? `حلقات ${scopedTrackShortLabel}` : 'الحلقات المسندة'}
                   </th>
+                  <th className="py-3.5 px-4 font-bold">العقد والتعهد</th>
                   <th className="py-3.5 px-4 font-bold text-center">التوقيع</th>
                 </tr>
               </thead>
@@ -1106,6 +1144,16 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                   ).length;
 
                   const roleInfo = roleLabels[user.role] || roleLabels.teacher;
+                  const userContractTrackKey = resolveContractTrackKey(selectedTrackObj, user, circles, tracks);
+                  const userContract = getStaffContractRecord(user.id, userContractTrackKey, settings);
+                  const contractSigned = isStaffContractSigned(userContract);
+                  const contractHasAttachment = hasStaffContractAttachment(userContract);
+                  const contractAttachmentHref = isSafeAttachmentUrl(userContract?.attachedFileDataUrl)
+                    ? userContract?.attachedFileDataUrl || ''
+                    : isSafeAttachmentUrl(userContract?.attachedFileUrl)
+                      ? userContract?.attachedFileUrl || ''
+                      : '';
+                  const isContractEligible = !isDevAccount && (user.role === 'supervisor' || user.role === 'teacher');
 
                   return (
                     <tr key={user.id} className="hover:bg-stone-50/70 transition">
@@ -1211,7 +1259,58 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                         )}
                       </td>
 
-                      {/* 7) التوقيع والإجراءات */}
+                      {/* 7) العقد والتعهد */}
+                      <td className="py-3.5 px-4">
+                        {isContractEligible ? (
+                          <div className="space-y-1 min-w-[150px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {contractSigned ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold whitespace-nowrap">
+                                  عقد موقّع ✓
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold whitespace-nowrap">
+                                  بانتظار توقيع العقد
+                                </span>
+                              )}
+
+                              {contractHasAttachment && contractAttachmentHref && (
+                                <a
+                                  href={contractAttachmentHref}
+                                  target={userContract?.attachedFileDataUrl ? undefined : '_blank'}
+                                  rel={userContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
+                                  download={userContract?.attachedFileDataUrl ? (userContract.attachedFileName || `عقد-${user.name}`) : undefined}
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline whitespace-nowrap"
+                                  title="معاينة أو تحميل الملف المرفق"
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  <span>ملف مرفق ✓</span>
+                                </a>
+                              )}
+                            </div>
+
+                            {contractSigned && userContract && (
+                              <div className={`text-[10px] text-stone-500 privacy-text-blur ${privacyBlur}`}>
+                                {userContract.startDate || '—'} – {userContract.endDate || '—'}
+                                {userContract.staffSignedAt ? ` · ${formatHijriShort(userContract.staffSignedAt)}` : ''}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setContractModalTarget({ user, trackKey: userContractTrackKey })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF6F2] hover:bg-[#EFE3DA] text-[#7B3F30] border border-[#E2D5CC] text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                            >
+                              <FileSignature className="w-3 h-3" />
+                              <span>العقد والتعهد</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-stone-400">—</span>
+                        )}
+                      </td>
+
+                      {/* 8) التوقيع والإجراءات */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center justify-center gap-2 flex-wrap">
                           {user.signatureUrl ? (
@@ -1284,6 +1383,16 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
             ).length;
 
             const roleInfo = roleLabels[user.role] || roleLabels.teacher;
+            const cardContractTrackKey = resolveContractTrackKey(selectedTrackObj, user, circles, tracks);
+            const cardContract = getStaffContractRecord(user.id, cardContractTrackKey, settings);
+            const cardContractSigned = isStaffContractSigned(cardContract);
+            const cardHasAttachment = hasStaffContractAttachment(cardContract);
+            const cardAttachmentHref = isSafeAttachmentUrl(cardContract?.attachedFileDataUrl)
+              ? cardContract?.attachedFileDataUrl || ''
+              : isSafeAttachmentUrl(cardContract?.attachedFileUrl)
+                ? cardContract?.attachedFileUrl || ''
+                : '';
+            const cardContractEligible = !isDevAccount && (user.role === 'supervisor' || user.role === 'teacher');
 
             return (
               <div
@@ -1420,6 +1529,50 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                         }`}
                       >
                         {isUserWelcomeSelfEditable(user) ? 'مفعّلة' : 'مغلقة'}
+                      </button>
+                    </div>
+                  )}
+                  {cardContractEligible && (
+                    <div className="p-3 rounded-2xl bg-[#FCFAF8] border border-[#E8DFD8] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        {cardContractSigned ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                            عقد موقّع ✓
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                            بانتظار توقيع العقد
+                          </span>
+                        )}
+
+                        {cardHasAttachment && cardAttachmentHref && (
+                          <a
+                            href={cardAttachmentHref}
+                            target={cardContract?.attachedFileDataUrl ? undefined : '_blank'}
+                            rel={cardContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
+                            download={cardContract?.attachedFileDataUrl ? (cardContract.attachedFileName || `عقد-${user.name}`) : undefined}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>ملف مرفق ✓</span>
+                          </a>
+                        )}
+                      </div>
+
+                      {cardContractSigned && cardContract && (
+                        <div className={`text-[10px] text-stone-500 privacy-text-blur ${privacyBlur}`}>
+                          الفترة: {cardContract.startDate || '—'} – {cardContract.endDate || '—'}
+                          {cardContract.staffSignedAt ? ` · ${formatHijriShort(cardContract.staffSignedAt)}` : ''}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setContractModalTarget({ user, trackKey: cardContractTrackKey })}
+                        className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-[#EFE3DA] text-[#7B3F30] border border-[#DFCEBF] text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FileSignature className="w-3.5 h-3.5" />
+                        <span>العقد والتعهد</span>
                       </button>
                     </div>
                   )}
@@ -1876,6 +2029,54 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
           </div>
         </div>
       )}
+
+      {/* Contract Templates Manager Modal */}
+      <StaffContractTemplatesModal
+        isOpen={templatesModalOpen}
+        initialKey={resolveTemplateKey(
+          isSaqaaMode ? 'saqaa' : 'mishkat',
+          sectionFilter === 'supervisors' ? 'supervisor' : 'teacher'
+        ) as StaffContractTemplateKey}
+        settings={settings}
+        currentUser={currentUser}
+        onClose={() => setTemplatesModalOpen(false)}
+        onSaveTemplate={async (template: StaffContractTemplate) => {
+          await updateSettings(
+            {
+              staffContractTemplates: {
+                ...(settings.staffContractTemplates || {}),
+                [template.key]: template
+              }
+            },
+            true
+          );
+        }}
+        showToast={showToast}
+      />
+
+      {/* Staff Dual-Party Contract & Pledge Modal */}
+      <StaffContractModal
+        isOpen={!!contractModalTarget}
+        staffUser={contractModalTarget?.user || null}
+        trackKey={contractModalTarget?.trackKey || (isSaqaaMode ? 'saqaa' : 'mishkat')}
+        roleOverride={contractModalTarget ? resolveContractRoleKey(contractModalTarget.user.role) : undefined}
+        settings={settings}
+        currentUser={currentUser}
+        isPrivacyMode={isPrivacyMode}
+        onClose={() => setContractModalTarget(null)}
+        onSaveContract={async (storageKey: string, contract: StaffContractRecord) => {
+          await updateSettings(
+            {
+              staffContracts: {
+                ...(settings.staffContracts || {}),
+                [storageKey]: contract
+              }
+            },
+            true
+          );
+        }}
+        showToast={showToast}
+      />
     </div>
   );
 };

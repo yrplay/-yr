@@ -612,6 +612,58 @@ body.privacy-mode-active .privacy-salary {
   display: inline-block;
 }
 
+/* =========================================================================
+   Dedicated Print / PDF Layout for Staff Contracts (عقود التكليف والتعهد)
+   ========================================================================= */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body:has(.contract-print-overlay) > #root {
+    display: none !important;
+  }
+
+  .contract-print-overlay {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+    backdrop-filter: none !important;
+  }
+
+  .contract-print-dialog {
+    max-width: 100% !important;
+    max-height: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .contract-print-body {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .contract-export-surface {
+    border: 1.5px solid #d4c4bc !important;
+    border-radius: 12px !important;
+    padding: 20px 24px !important;
+    background: #ffffff !important;
+    direction: rtl !important;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+}
+
 
 
 

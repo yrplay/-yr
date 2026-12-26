@@ -27,10 +27,18 @@ import { UpcomingCohortsView } from './views/UpcomingCohortsView';
 import { SaqaaWeeklySessionsView } from './views/SaqaaWeeklySessionsView';
 import { StaffLoginGate } from './components/StaffLoginGate';
 import { Footer } from './components/Footer';
-import { CheckCircle2, AlertCircle, Info, Lock, X, BellRing, MessageSquare, Clock, Pin } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Info, Lock, X, BellRing, MessageSquare, Clock, Pin, FileSignature } from 'lucide-react';
 import { UpdateNotification } from './components/UpdateNotification';
+import { StaffContractModal } from './components/StaffContractModal';
 import { isLocalDemoMode } from './demoMode';
-import { hasFullAccess, isMishkatTrack, isSaqaaTrack } from './types';
+import { hasFullAccess, isMishkatTrack, isSaqaaTrack, type StaffContractRecord } from './types';
+import {
+  getStaffContractRecord,
+  getTrackLabel,
+  isStaffContractSigned,
+  resolveContractRoleKey,
+  resolveContractTrackKey
+} from './utils/staffContracts';
 import { syncInstitutionLogoAsPWAAppIcon } from './services/pwaIconSync';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -87,7 +95,7 @@ interface FloatingChatAlert {
 }
 
 const AppContent: React.FC = () => {
-  const { loading, error, toast, triggerQuickModal, settings, updateSettings, currentUser, users, tracks, selectedTrackId: globalTrackId, switchUser, showToast, dismissToast, cloudDataReady, cloudStatus, isPrivacyMode } = useApp();
+  const { loading, error, toast, triggerQuickModal, settings, updateSettings, currentUser, users, tracks, circles, selectedTrackId: globalTrackId, switchUser, showToast, dismissToast, cloudDataReady, cloudStatus, isPrivacyMode } = useApp();
   const [initialNavigation] = useState(readNavigationFromUrl);
   const [currentView, setCurrentView] = useState<ViewType>(initialNavigation.view);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -113,6 +121,46 @@ const AppContent: React.FC = () => {
     }
     return false;
   });
+
+  // Unsigned contract prompt banner & direct signing modal for Supervisors & Teachers
+  const [dismissedContractBannerKey, setDismissedContractBannerKey] = useState<string>('');
+  const [ownContractModalOpen, setOwnContractModalOpen] = useState<boolean>(false);
+
+  const currentGlobalTrackObj = React.useMemo(
+    () => tracks.find(t => t.id === globalTrackId) || null,
+    [tracks, globalTrackId]
+  );
+
+  const myContractTrackKey = React.useMemo(
+    () => resolveContractTrackKey(currentGlobalTrackObj, currentUser, circles, tracks),
+    [currentGlobalTrackObj, currentUser, circles, tracks]
+  );
+
+  const myContractRecord = React.useMemo(
+    () => (currentUser ? getStaffContractRecord(currentUser.id, myContractTrackKey, settings) : null),
+    [settings, currentUser, myContractTrackKey]
+  );
+
+  const myContractBannerKey = currentUser ? `${currentUser.id}__${myContractTrackKey}` : '';
+  const shouldShowUnsignedContractBanner = Boolean(
+    isAuthenticated &&
+    currentUser &&
+    isSupervisorOrTeacherOnly(currentUser) &&
+    !isStaffContractSigned(myContractRecord) &&
+    dismissedContractBannerKey !== myContractBannerKey
+  );
+
+  const handleSaveOwnContract = async (storageKey: string, contract: StaffContractRecord) => {
+    await updateSettings(
+      {
+        staffContracts: {
+          ...(settings.staffContracts || {}),
+          [storageKey]: contract
+        }
+      },
+      true
+    );
+  };
   const [authChecking, setAuthChecking] = useState(true);
   const [authError, setAuthError] = useState('');
   const authDataRef = React.useRef({ users, switchUser });
@@ -691,6 +739,44 @@ const AppContent: React.FC = () => {
         </div>
       )}
 
+      {/* تنبيه لطيف لتوقيع عقد التكليف والتعهد — للمشرفات والمعلمات فقط عند عدم توقيع العقد */}
+      {shouldShowUnsignedContractBanner && (
+        <div className="bg-[#FDF8F2] border-b border-[#E8DFD8] px-4 py-2.5 shadow-2xs animate-in fade-in slide-in-from-top duration-200 print:hidden" dir="rtl">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-800 flex items-center justify-center shrink-0">
+                <FileSignature className="w-4 h-4" />
+              </div>
+              <p className="text-xs sm:text-[13px] font-medium text-[#5A3A2E] leading-relaxed">
+                عقد التكليف والتعهد الخاص بكِ في{' '}
+                <span className="font-bold text-[#7B3F30]">{getTrackLabel(myContractTrackKey)}</span>{' '}
+                بانتظار المراجعة والتوقيع الإلكتروني.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setOwnContractModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#9A5643] hover:bg-[#7B3F30] text-white text-xs font-bold transition shadow-2xs cursor-pointer active:scale-95"
+              >
+                <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                <span>مراجعة وتوقيع العقد</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedContractBannerKey(myContractBannerKey)}
+                title="إخفاء التنبيه مؤقتاً"
+                aria-label="إخفاء التنبيه مؤقتاً"
+                className="p-1.5 rounded-xl bg-white hover:bg-stone-100 text-stone-500 border border-[#E8DFD8] transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* الإشعار العائم العلوي للرسائل والتعاميم الواردة (يختفي تلقائياً بعد 15 ثانية) */}
       {floatingChatAlert && (
         <div
@@ -1018,6 +1104,22 @@ const AppContent: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* نافذة عقد التكليف والتعهد المباشرة للمشرفة/المعلمة لتوقيع عقدها من الشريط العلوي */}
+      {ownContractModalOpen && currentUser && (
+        <StaffContractModal
+          isOpen={ownContractModalOpen}
+          staffUser={currentUser}
+          trackKey={myContractTrackKey}
+          roleOverride={resolveContractRoleKey(currentUser.role)}
+          settings={settings}
+          currentUser={currentUser}
+          isPrivacyMode={isPrivacyMode}
+          onClose={() => setOwnContractModalOpen(false)}
+          onSaveContract={handleSaveOwnContract}
+          showToast={showToast}
+        />
       )}
 
     </div>

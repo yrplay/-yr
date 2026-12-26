@@ -1384,6 +1384,54 @@ export interface SaqaaWeeklySessionRecord {
   updatedAt: string;
 }
 
+export type StaffContractTrackKey = 'mishkat' | 'saqaa';
+export type StaffContractRoleKey = 'supervisor' | 'teacher';
+export type StaffContractTemplateKey =
+  | 'mishkat_supervisor'
+  | 'saqaa_supervisor'
+  | 'mishkat_teacher'
+  | 'saqaa_teacher';
+
+export interface StaffContractTemplate {
+  id: string;
+  key: StaffContractTemplateKey;
+  trackKey: StaffContractTrackKey;
+  roleKey: StaffContractRoleKey;
+  title: string;
+  body: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface StaffContractRecord {
+  id: string;
+  staffId: string;
+  staffName: string;
+  staffRole: StaffContractRoleKey;
+  trackKey: StaffContractTrackKey;
+  trackName: string;
+  templateKey: StaffContractTemplateKey;
+  startDate: string;
+  endDate: string;
+  signDate: string;
+  adminName: string;
+  adminApproved: boolean;
+  adminApprovedAt?: string;
+  staffAcknowledged: boolean;
+  staffSignatureText: string;
+  staffSigned: boolean;
+  staffSignedAt?: string;
+  customBody?: string;
+  attachedFileName?: string;
+  attachedFileDataUrl?: string;
+  attachedFileUrl?: string;
+  attachedFileType?: string;
+  attachedAt?: string;
+  status: 'signed' | 'pending';
+  notes?: string;
+  updatedAt: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -1411,6 +1459,8 @@ export interface InstitutionSettings {
   staffProfiles?: Record<string, StaffProfileConfig>;
   staffOperations?: Record<string, StaffProfileConfig>;
   staffAttendanceRecords?: Record<string, StaffAttendanceRecord>;
+  staffContractTemplates?: Partial<Record<StaffContractTemplateKey, StaffContractTemplate>>;
+  staffContracts?: Record<string, StaffContractRecord>;
   staffChatMessages?: StaffChatMessage[];
   deletedStaffChatIds?: string[];
   pinnedStaffAnnouncement?: PinnedStaffAnnouncement;

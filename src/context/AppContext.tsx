@@ -85,6 +85,14 @@ import {
   isExactOwnerReefa,
   isExactFounderOmar
 } from '../utils/staffHelpers';
+import {
+  mergeStaffContractTemplatesMap,
+  mergeStaffContractsMap,
+  readLocalContractTemplates,
+  writeLocalContractTemplates,
+  readLocalStaffContracts,
+  writeLocalStaffContracts
+} from '../utils/staffContracts';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { onAuthStateChanged, sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
@@ -1724,6 +1732,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       initialCached?.settings?.saqaaWeeklySessions,
       readLocalSaqaaWeeklySessions()
     );
+    const mergedInitialContractTemplates = mergeStaffContractTemplatesMap(
+      readLocalContractTemplates(),
+      initialCached?.settings?.staffContractTemplates
+    );
+    const mergedInitialStaffContracts = mergeStaffContractsMap(
+      readLocalStaffContracts(),
+      initialCached?.settings?.staffContracts
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
@@ -1753,6 +1769,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (mergedInitialSaqaaWeeklySessions) {
       hydrated.saqaaWeeklySessions = mergedInitialSaqaaWeeklySessions;
+    }
+    if (Object.keys(mergedInitialContractTemplates).length > 0) {
+      hydrated.staffContractTemplates = mergedInitialContractTemplates;
+    }
+    if (Object.keys(mergedInitialStaffContracts).length > 0) {
+      hydrated.staffContracts = mergedInitialStaffContracts;
     }
     const localLogo = readLocalInstitutionLogo();
     if (localLogo) {
@@ -2426,6 +2448,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (mergedSaqaaWeeklySessionsPending) {
         writeLocalSaqaaWeeklySessions(mergedSaqaaWeeklySessionsPending);
       }
+      const mergedContractTemplatesPending = mergeStaffContractTemplatesMap(
+        readLocalContractTemplates(),
+        incomingSettings.staffContractTemplates,
+        localSettings.staffContractTemplates
+      );
+      if (Object.keys(mergedContractTemplatesPending).length > 0) {
+        writeLocalContractTemplates(mergedContractTemplatesPending);
+      }
+      const mergedStaffContractsPending = mergeStaffContractsMap(
+        readLocalStaffContracts(),
+        incomingSettings.staffContracts,
+        localSettings.staffContracts
+      );
+      if (Object.keys(mergedStaffContractsPending).length > 0) {
+        writeLocalStaffContracts(mergedStaffContractsPending);
+      }
 
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
@@ -2442,6 +2480,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...(mergedDeletedSaqaaBatchKeysPending.length > 0 ? { deletedSaqaaBatchKeys: mergedDeletedSaqaaBatchKeysPending } : {}),
           ...(mergedSaqaaBatchesPending ? { saqaaBatches: mergedSaqaaBatchesPending } : {}),
           ...(mergedSaqaaWeeklySessionsPending ? { saqaaWeeklySessions: mergedSaqaaWeeklySessionsPending } : {}),
+          ...(Object.keys(mergedContractTemplatesPending).length > 0 ? { staffContractTemplates: mergedContractTemplatesPending } : {}),
+          ...(Object.keys(mergedStaffContractsPending).length > 0 ? { staffContracts: mergedStaffContractsPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -2969,6 +3009,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (mergedSaqaaWeeklySessions) {
         writeLocalSaqaaWeeklySessions(mergedSaqaaWeeklySessions);
       }
+      const mergedContractTemplates = mergeStaffContractTemplatesMap(
+        readLocalContractTemplates(),
+        localSettings.staffContractTemplates,
+        incomingSettings.staffContractTemplates
+      );
+      if (Object.keys(mergedContractTemplates).length > 0) {
+        writeLocalContractTemplates(mergedContractTemplates);
+      }
+      const mergedStaffContracts = mergeStaffContractsMap(
+        readLocalStaffContracts(),
+        localSettings.staffContracts,
+        incomingSettings.staffContracts
+      );
+      if (Object.keys(mergedStaffContracts).length > 0) {
+        writeLocalStaffContracts(mergedStaffContracts);
+      }
 
       const localLogoCache = readLocalInstitutionLogo();
       const localLogoTime = Math.max(
@@ -3017,6 +3073,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(mergedDeletedSaqaaBatchKeys.length > 0 ? { deletedSaqaaBatchKeys: mergedDeletedSaqaaBatchKeys } : {}),
         ...(mergedSaqaaBatches ? { saqaaBatches: mergedSaqaaBatches } : {}),
         ...(mergedSaqaaWeeklySessions ? { saqaaWeeklySessions: mergedSaqaaWeeklySessions } : {}),
+        ...(Object.keys(mergedContractTemplates).length > 0 ? { staffContractTemplates: mergedContractTemplates } : {}),
+        ...(Object.keys(mergedStaffContracts).length > 0 ? { staffContracts: mergedStaffContracts } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -7741,6 +7799,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (Array.isArray(newSettings.saqaaWeeklySessions)) {
       writeLocalSaqaaWeeklySessions(newSettings.saqaaWeeklySessions);
     }
+    if (newSettings.staffContractTemplates) {
+      const mergedTpls = mergeStaffContractTemplatesMap(
+        baseSettings.staffContractTemplates,
+        newSettings.staffContractTemplates
+      );
+      next.staffContractTemplates = mergedTpls;
+      writeLocalContractTemplates(mergedTpls);
+    }
+    if (newSettings.staffContracts) {
+      const mergedCons = mergeStaffContractsMap(
+        baseSettings.staffContracts,
+        newSettings.staffContracts
+      );
+      next.staffContracts = mergedCons;
+      writeLocalStaffContracts(mergedCons);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -7764,6 +7838,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = 'تحديث سجل دفعات مسار سقاء الغيم';
       } else if (newSettings.saqaaWeeklySessions) {
         summary = 'تسجيل وتحديث الجلسات الأسبوعية لمسار سقاء الغيم';
+      } else if (newSettings.staffContractTemplates) {
+        summary = 'تحديث قوالب عقود التكليف والتعهد للكادر';
+      } else if (newSettings.staffContracts) {
+        summary = 'تحديث وتوقيع عقد تكليف وتعهد للكادر';
       } else if (newSettings.upcomingCohorts) {
         summary = 'تحديث سجلات الدورات القادمة وتجهيز المسجلات';
       }
