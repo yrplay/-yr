@@ -23,13 +23,14 @@ import {
   getTrackScopedChallenges,
   studentBelongsToTrack
 } from '../services/trackScope';
+import { RafiqatAlUnsModule } from '../components/RafiqatAlUnsModule';
 
 export const ChallengesView: React.FC = () => {
   const {
     challenges, studentChallengeSubmissions, students, circles, tracks,
     createChallenge, updateChallenge, archiveChallenge, restoreChallenge, deleteChallenge,
     saveChallengeSubmission, toggleChallengeEarlyAchievement, toggleChallengeWeeklyStar,
-    currentUser, quickModalAction, clearQuickModal, settings,
+    currentUser, quickModalAction, clearQuickModal, settings, updateSettings, isPrivacyMode,
     attendanceRecords, allStudentScores, selectedTrackId, selectedDate, setSelectedDate
   } = useApp();
 
@@ -103,7 +104,13 @@ export const ChallengesView: React.FC = () => {
     [availableChallenges]
   );
 
-  const [activeTab, setActiveTab] = useState<'thursday' | 'archived' | 'peer_review'>('thursday');
+  const [activeTab, setActiveTab] = useState<'thursday' | 'archived' | 'peer_review' | 'rafiqat'>('thursday');
+
+  React.useEffect(() => {
+    if (!isMishkatMode && activeTab === 'rafiqat') {
+      setActiveTab('thursday');
+    }
+  }, [isMishkatMode, activeTab]);
 
   const displayedChallenges = React.useMemo(
     () => (activeTab === 'archived' ? archivedChallenges : activeChallenges),
@@ -595,6 +602,23 @@ export const ChallengesView: React.FC = () => {
             <Users className={`w-4 h-4 shrink-0 ${activeTab === 'peer_review' ? 'text-white' : 'text-theme-primary'}`} />
           </button>
 
+          {isMishkatMode && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('rafiqat')}
+              title="تحدي رفيقتا الأُنس"
+              aria-label="تحدي رفيقتا الأُنس"
+              className={`h-10 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-2xs active:scale-95 ${
+                activeTab === 'rafiqat'
+                  ? 'bg-[#8E5364] text-white border border-[#8E5364]'
+                  : 'bg-[#FBF3EE] text-[#8E5364] hover:bg-[#F5E7DF] border border-[#E5C9D0]'
+              }`}
+            >
+              <HeartHandshake className={`w-4 h-4 shrink-0 ${activeTab === 'rafiqat' ? 'text-white' : 'text-[#8E5364]'}`} />
+              <span className="hidden sm:inline">رفيقتا الأُنس</span>
+            </button>
+          )}
+
           <div className="h-6 w-px bg-stone-300/70 mx-1 shrink-0" />
 
           <button
@@ -609,8 +633,25 @@ export const ChallengesView: React.FC = () => {
         </div>
       </div>
 
+      {/* تحدي رفيقتا الأُنس — خاص بمسار مشكاة الغيم */}
+      {isMishkatMode && activeTab === 'rafiqat' && (
+        <RafiqatAlUnsModule
+          trackId={activeTrackId || selectedTrackObj?.id || 't-1'}
+          trackName={selectedTrackObj?.name || 'مشكاة الغيم'}
+          tracks={tracks}
+          allStudents={students}
+          circles={circles}
+          attendanceRecords={attendanceRecords || []}
+          settings={settings}
+          defaultDate={challengeDate}
+          isPrivacyMode={isPrivacyMode}
+          canEditRules={hasFullAccess(currentUser) || Boolean(currentUser?.permissions?.canManageChallenges)}
+          onUpdateSettings={updateSettings}
+        />
+      )}
+
       {/* Challenges List Selector (عرض التحديات النشطة أو المؤرشفة مع إمكانية الأرشفة والاستعادة والحذف والتعديل) */}
-      {activeTab !== 'peer_review' && (
+      {activeTab !== 'peer_review' && activeTab !== 'rafiqat' && (
         <div className="bg-white p-4 sm:p-5 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-3">
           <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-2.5">
             <div className="flex items-center gap-2">
@@ -748,7 +789,7 @@ export const ChallengesView: React.FC = () => {
       )}
 
       {/* Challenge Overview Card (معلومات وتفاصيل التحدي المختار) */}
-      {currentChallenge && activeTab !== 'peer_review' && displayedChallenges.length > 0 && (
+      {currentChallenge && activeTab !== 'peer_review' && activeTab !== 'rafiqat' && displayedChallenges.length > 0 && (
         <div className="bg-white p-6 rounded-3xl border border-[#E8DFD8] shadow-2xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-100 pb-3">
             <div>
@@ -879,7 +920,7 @@ export const ChallengesView: React.FC = () => {
       )}
 
       {/* Roster & Evaluation Table for Challenge (Permanent Clean Table View with Integrated Filters) */}
-      {activeTab !== 'peer_review' ? (
+      {activeTab !== 'rafiqat' && (activeTab !== 'peer_review' ? (
         <div className="bg-white rounded-3xl border border-[#E8DFD8] shadow-2xs overflow-hidden">
           {/* Header & Live Summary */}
           <div className="p-4 sm:p-5 border-b border-stone-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1537,7 +1578,7 @@ export const ChallengesView: React.FC = () => {
             })}
           </div>
         </div>
-      )}
+      ))}
 
       {/* Challenge Evaluation Modal */}
       {evalModalOpen && evalStudent && (

@@ -99,6 +99,12 @@ import {
   stripFinanceUndefinedDeep,
   writeLocalFinanceBudget
 } from '../utils/financeBudget';
+import {
+  mergeRafiqatConfig,
+  readLocalRafiqatConfig,
+  stripRafiqatUndefinedDeep,
+  writeLocalRafiqatConfig
+} from '../utils/rafiqatAlUns';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { onAuthStateChanged, sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
@@ -1750,6 +1756,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       readLocalFinanceBudget(),
       initialCached?.settings?.financeBudget
     );
+    const mergedInitialRafiqat = mergeRafiqatConfig(
+      readLocalRafiqatConfig(),
+      initialCached?.settings?.rafiqatAlUns
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
@@ -1788,6 +1798,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (mergedInitialFinanceBudget) {
       hydrated.financeBudget = mergedInitialFinanceBudget;
+    }
+    if (mergedInitialRafiqat) {
+      hydrated.rafiqatAlUns = mergedInitialRafiqat;
     }
     const localLogo = readLocalInstitutionLogo();
     if (localLogo) {
@@ -2485,6 +2498,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (mergedFinanceBudgetPending) {
         writeLocalFinanceBudget(mergedFinanceBudgetPending);
       }
+      const mergedRafiqatPending = mergeRafiqatConfig(
+        readLocalRafiqatConfig(),
+        incomingSettings.rafiqatAlUns,
+        localSettings.rafiqatAlUns
+      );
+      if (mergedRafiqatPending) {
+        writeLocalRafiqatConfig(mergedRafiqatPending);
+      }
 
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
@@ -2504,6 +2525,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...(Object.keys(mergedContractTemplatesPending).length > 0 ? { staffContractTemplates: mergedContractTemplatesPending } : {}),
           ...(Object.keys(mergedStaffContractsPending).length > 0 ? { staffContracts: mergedStaffContractsPending } : {}),
           ...(mergedFinanceBudgetPending ? { financeBudget: mergedFinanceBudgetPending } : {}),
+          ...(mergedRafiqatPending ? { rafiqatAlUns: mergedRafiqatPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -3055,6 +3077,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (mergedFinanceBudget) {
         writeLocalFinanceBudget(mergedFinanceBudget);
       }
+      const mergedRafiqat = mergeRafiqatConfig(
+        readLocalRafiqatConfig(),
+        localSettings.rafiqatAlUns,
+        incomingSettings.rafiqatAlUns
+      );
+      if (mergedRafiqat) {
+        writeLocalRafiqatConfig(mergedRafiqat);
+      }
 
       const localLogoCache = readLocalInstitutionLogo();
       const localLogoTime = Math.max(
@@ -3106,6 +3136,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(Object.keys(mergedContractTemplates).length > 0 ? { staffContractTemplates: mergedContractTemplates } : {}),
         ...(Object.keys(mergedStaffContracts).length > 0 ? { staffContracts: mergedStaffContracts } : {}),
         ...(mergedFinanceBudget ? { financeBudget: mergedFinanceBudget } : {}),
+        ...(mergedRafiqat ? { rafiqatAlUns: mergedRafiqat } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -7851,6 +7882,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       next.financeBudget = cleanedBudget;
       writeLocalFinanceBudget(cleanedBudget);
     }
+    if (newSettings.rafiqatAlUns) {
+      const cleanedRafiqat = stripRafiqatUndefinedDeep(newSettings.rafiqatAlUns);
+      next.rafiqatAlUns = cleanedRafiqat;
+      writeLocalRafiqatConfig(cleanedRafiqat);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -7880,6 +7916,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = 'تحديث وتوقيع عقد تكليف وتعهد للكادر';
       } else if (newSettings.financeBudget) {
         summary = 'تحديث بيانات الإدارة المالية والميزانية الشهرية';
+      } else if (newSettings.rafiqatAlUns) {
+        summary = 'تحديث تحدي رفيقتا الأُنس ومزامنة الحضور';
       } else if (newSettings.upcomingCohorts) {
         summary = 'تحديث سجلات الدورات القادمة وتجهيز المسجلات';
       }

@@ -1473,6 +1473,71 @@ export interface FinanceBudgetConfig {
   updatedAt: string;
 }
 
+export type RafiqatRuleKey =
+  | 'self_recitation_3'
+  | 'partner_recitation_2'
+  | 'prayer_recitation_1'
+  | 'early_achievement'
+  | 'attach_card_image'
+  | 'att_early_prep'
+  | 'att_present_only'
+  | 'daily_self_recitation'
+  | 'partner_recitation'
+  | 'prayer_recitation'
+  | 'achievement_card'
+  | string;
+
+export interface RafiqatCriterion {
+  id: string;
+  ruleKey: RafiqatRuleKey;
+  label: string;
+  maxPoints: number;
+  syncSource?: 'none' | 'attendance_early_prep' | 'attendance_present_only';
+  archived?: boolean;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export type RafiqatPhaseKey = 'phase1_thursday' | 'phase2_week2' | 'phase2_week3' | 'phase2_week4';
+
+export interface RafiqatStudentRuleScore {
+  ruleKey: RafiqatRuleKey;
+  points: number;
+  completed: boolean;
+  source: 'manual' | 'attendance_sync';
+  manualOverride?: boolean;
+  syncedAttendanceId?: string;
+  syncedDate?: string;
+  updatedAt: string;
+}
+
+export interface RafiqatPeriodRecord {
+  periodId: string; // e.g., "1448-07::phase1_thursday"
+  monthKey: string; // e.g., "1448-07"
+  phaseKey: RafiqatPhaseKey;
+  label: string;
+  startDate: string; // ISO YYYY-MM-DD
+  endDate: string;   // ISO YYYY-MM-DD
+  finalized?: boolean;
+  finalizedAt?: string;
+  /** Immutable snapshot of criteria used for this period (protects finalized past weeks from future edits) */
+  criteriaSnapshot: RafiqatCriterion[];
+  /** Student scores indexed by studentId -> ruleKey -> entry */
+  studentScores: Record<string, Record<string, RafiqatStudentRuleScore>>;
+  /** Idempotency registry keyed by `${trackId}::${periodId}::${studentId}::${ruleKey}` */
+  syncRegistry: Record<string, { attendanceId: string; date: string; status: string; syncedAt: string }>;
+  updatedAt: string;
+}
+
+export interface RafiqatAlUnsConfig {
+  /** Active/future editable criteria templates */
+  phase1Criteria: RafiqatCriterion[];
+  phase2Criteria: RafiqatCriterion[];
+  /** Saved period records keyed by periodId */
+  periods: Record<string, RafiqatPeriodRecord>;
+  updatedAt: string;
+}
+
 // 15. الإعدادات وسجل الرقابة
 export interface InstitutionSettings {
   name: string;
@@ -1503,6 +1568,7 @@ export interface InstitutionSettings {
   staffContractTemplates?: Partial<Record<StaffContractTemplateKey, StaffContractTemplate>>;
   staffContracts?: Record<string, StaffContractRecord>;
   financeBudget?: FinanceBudgetConfig;
+  rafiqatAlUns?: RafiqatAlUnsConfig;
   staffChatMessages?: StaffChatMessage[];
   deletedStaffChatIds?: string[];
   pinnedStaffAnnouncement?: PinnedStaffAnnouncement;
