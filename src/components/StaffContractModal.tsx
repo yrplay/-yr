@@ -31,21 +31,34 @@ import {
 } from '../types';
 import {
   CONTRACT_TEMPLATE_META,
+  deleteContractAttachmentFromCloud,
   formatContractWhatsAppUrl,
   getContractStorageKey,
   getEffectiveTemplate,
   getRoleLabel,
   getStaffContractRecord,
   getTrackLabel,
-  hasStaffContractAttachment,
   isSafeAttachmentUrl,
   isStaffContractSigned,
+  loadContractAttachmentFromCloud,
   renderContractBody,
   resolveAdminDisplayName,
-  resolveTemplateKey
+  resolveTemplateKey,
+  saveContractAttachmentToCloud,
+  stripUndefinedDeep
 } from '../utils/staffContracts';
-import { optimizeImageFile } from '../utils/imageOptimizer';
+import {
+  CONTRACT_IMAGE_MAX_BASE64_BYTES,
+  CONTRACT_PDF_MAX_BYTES,
+  compressContractImageFile
+} from '../utils/imageOptimizer';
 import { formatHijriDate, formatHijriShort } from '../utils/hijriDate';
+
+interface SaveContractOutcome {
+  cloudSynced?: boolean;
+  queuedOffline?: boolean;
+  error?: string;
+}
 
 interface StaffContractModalProps {
   isOpen: boolean;
@@ -56,11 +69,12 @@ interface StaffContractModalProps {
   currentUser: User | null;
   isPrivacyMode: boolean;
   onClose: () => void;
-  onSaveContract: (storageKey: string, contract: StaffContractRecord) => Promise<void>;
+  onSaveContract: (storageKey: string, contract: StaffContractRecord) => Promise<SaveContractOutcome | void>;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const MAX_INLINE_PDF_BYTES = 160 * 1024;
+const PDF_TOO_LARGE_MSG =
+  'حجم ملف PDF كبير للحفظ المباشر (الحد الأقصى 700 كيلوبايت) — يُرجى ضغطه أو رفعه على Google Drive ولصق الرابط عبر زر (رابط ملف).';
 
 export const StaffContractModal: React.FC<StaffContractModalProps> = ({
   isOpen,
@@ -103,9 +117,14 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
   // Attachment state
   const [attachedFileName, setAttachedFileName] = useState('');
   const [attachedFileDataUrl, setAttachedFileDataUrl] = useState('');
+  const [attachedFileRef, setAttachedFileRef] = useState('');
   const [attachedFileUrl, setAttachedFileUrl] = useState('');
   const [attachedFileType, setAttachedFileType] = useState('');
   const [attachedAt, setAttachedAt] = useState<string | undefined>(undefined);
+  const [attachmentNeedsCloudUpload, setAttachmentNeedsCloudUpload] = useState(false);
+  const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
+  const [isCompressingFile, setIsCompressingFile] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [showUrlInput, setShowUrlInput] = useState(false);
 
@@ -116,6 +135,7 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !staffUser) return;
+    let cancelled = false;
     const existing = getStaffContractRecord(staffUser.id, trackKey, settings);
     const tpl = getEffectiveTemplate(templateKey, settings);
     const todayHijri = formatHijriDate(new Date());
@@ -134,13 +154,43 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
     setNotes(existing?.notes || '');
     setAttachedFileName(existing?.attachedFileName || '');
     setAttachedFileDataUrl(existing?.attachedFileDataUrl || '');
+    setAttachedFileRef(existing?.attachedFileRef || '');
     setAttachedFileUrl(existing?.attachedFileUrl || '');
     setAttachedFileType(existing?.attachedFileType || '');
     setAttachedAt(existing?.attachedAt);
+    setAttachmentNeedsCloudUpload(false);
+    setSaveError('');
     setUrlInput('');
     setShowUrlInput(false);
     setShowRawCustomEditor(false);
     setCopiedText(false);
+
+    if (existing?.attachedFileRef && !existing?.attachedFileDataUrl) {
+      setIsLoadingAttachment(true);
+      loadContractAttachmentFromCloud(existing.attachedFileRef)
+        .then(loaded => {
+          if (cancelled || !loaded) return;
+          setAttachedFileDataUrl(loaded.dataUrl);
+          if (loaded.fileName && !existing.attachedFileName) {
+            setAttachedFileName(loaded.fileName);
+          }
+          if (loaded.fileType && !existing.attachedFileType) {
+            setAttachedFileType(loaded.fileType);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: user can retry or re-upload
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingAttachment(false);
+        });
+    } else {
+      setIsLoadingAttachment(false);
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, staffUser?.id, trackKey, templateKey]);
 
   if (!isOpen || !staffUser) return null;
@@ -176,7 +226,10 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
     attachmentHref.startsWith('data:image/') ||
     /\.(png|jpe?g|webp|gif)(\?|$)/i.test(attachedFileName || attachedFileUrl);
 
-  const buildRecord = (overrides?: Partial<StaffContractRecord>): StaffContractRecord => {
+  const buildRecord = (
+    overrides?: Partial<StaffContractRecord>,
+    resolvedAttachmentRef?: string
+  ): StaffContractRecord => {
     const nowIso = new Date().toISOString();
     const effectiveSigned =
       overrides?.staffSigned !== undefined ? overrides.staffSigned : staffSigned;
@@ -190,8 +243,9 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
     const isNowSigned = effectiveSigned && effectiveAck && effectiveSigText.length > 0;
     const effectiveAdminApproved =
       overrides?.adminApproved !== undefined ? overrides.adminApproved : adminApproved;
+    const finalAttachmentRef = resolvedAttachmentRef !== undefined ? resolvedAttachmentRef : attachedFileRef;
 
-    return {
+    const rawRecord: Record<string, any> = {
       id: existingRecord?.id || `contract-${staffUser.id}-${trackKey}`,
       staffId: staffUser.id,
       staffName: staffUser.name,
@@ -204,38 +258,122 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
       signDate: signDate.trim() || formatHijriDate(new Date()),
       adminName: adminName.trim() || defaultAdminName,
       adminApproved: effectiveAdminApproved,
-      adminApprovedAt: effectiveAdminApproved
-        ? existingRecord?.adminApprovedAt || nowIso
-        : undefined,
       staffAcknowledged: effectiveAck,
       staffSignatureText: effectiveSigText,
       staffSigned: isNowSigned,
-      staffSignedAt: isNowSigned ? existingRecord?.staffSignedAt || staffSignedAt || nowIso : undefined,
-      ...(useCustomBody && customBody.trim() ? { customBody: customBody.trim() } : {}),
-      ...(attachedFileName ? { attachedFileName } : {}),
-      ...(attachedFileDataUrl ? { attachedFileDataUrl } : {}),
-      ...(attachedFileUrl ? { attachedFileUrl } : {}),
-      ...(attachedFileType ? { attachedFileType } : {}),
-      ...(attachedAt ? { attachedAt } : {}),
       status: isNowSigned ? 'signed' : 'pending',
-      ...(notes.trim() ? { notes: notes.trim() } : {}),
-      updatedAt: nowIso,
-      ...overrides
+      updatedAt: nowIso
     };
+
+    if (effectiveAdminApproved) {
+      rawRecord.adminApprovedAt = existingRecord?.adminApprovedAt || nowIso;
+    }
+    if (isNowSigned) {
+      rawRecord.staffSignedAt = existingRecord?.staffSignedAt || staffSignedAt || nowIso;
+    }
+    if (useCustomBody && customBody.trim()) {
+      rawRecord.customBody = customBody.trim();
+    }
+    if (notes.trim()) {
+      rawRecord.notes = notes.trim();
+    }
+
+    // Store compact metadata on master_state; binary data lives in dedicated attachment doc via attachedFileRef
+    if (attachedFileUrl) {
+      rawRecord.attachedFileName = attachedFileName || 'ملف عقد موقّع (رابط خارجي)';
+      rawRecord.attachedFileUrl = attachedFileUrl;
+      rawRecord.attachedFileType = attachedFileType || 'url';
+      if (attachedAt) rawRecord.attachedAt = attachedAt;
+    } else if (finalAttachmentRef) {
+      rawRecord.attachedFileName = attachedFileName || 'ملف عقد موقّع';
+      rawRecord.attachedFileRef = finalAttachmentRef;
+      rawRecord.attachedFileType = attachedFileType || 'application/octet-stream';
+      if (attachedAt) rawRecord.attachedAt = attachedAt;
+    } else if (attachedFileDataUrl) {
+      // Only reached if caller kept an inline legacy attachment without re-uploading
+      rawRecord.attachedFileName = attachedFileName || 'ملف عقد موقّع';
+      rawRecord.attachedFileDataUrl = attachedFileDataUrl;
+      rawRecord.attachedFileType = attachedFileType || 'application/octet-stream';
+      if (attachedAt) rawRecord.attachedAt = attachedAt;
+    }
+
+    if (overrides) {
+      Object.assign(rawRecord, overrides);
+    }
+
+    return stripUndefinedDeep(rawRecord) as StaffContractRecord;
   };
 
-  const handleSaveDraftOrAdmin = async () => {
+  const persistContractRecord = async (
+    overrides?: Partial<StaffContractRecord>,
+    successMsg = 'تم حفظ بيانات العقد والمرفق بنجاح ✓'
+  ) => {
     setIsSaving(true);
+    setSaveError('');
     try {
       const storageKey = getContractStorageKey(staffUser.id, trackKey);
-      const record = buildRecord();
-      await onSaveContract(storageKey, record);
-      showToast(`تم حفظ بيانات عقد «${staffUser.name}» في السحابة بنجاح`, 'success');
-    } catch {
-      showToast('تعذر حفظ بيانات العقد، يرجى المحاولة مرة أخرى', 'error');
+      let nextAttachmentRef = attachedFileRef;
+      const previousRef = existingRecord?.attachedFileRef || '';
+
+      // 1. Upload newly selected/compressed attachment to its own Firestore doc (keeps master_state well under 1 MB)
+      if (attachedFileDataUrl && (attachmentNeedsCloudUpload || !attachedFileRef)) {
+        nextAttachmentRef = await saveContractAttachmentToCloud({
+          storageKey,
+          staffId: staffUser.id,
+          trackKey,
+          fileName: attachedFileName || 'ملف عقد موقّع',
+          fileType: attachedFileType || 'application/octet-stream',
+          dataUrl: attachedFileDataUrl,
+          attachedAt: attachedAt || new Date().toISOString()
+        });
+        setAttachedFileRef(nextAttachmentRef);
+        setAttachmentNeedsCloudUpload(false);
+      } else if (!attachedFileDataUrl && !attachedFileUrl && !attachedFileRef && previousRef) {
+        // User removed previously stored attachment
+        await deleteContractAttachmentFromCloud(previousRef);
+        nextAttachmentRef = '';
+      } else if (attachedFileUrl && previousRef) {
+        // User replaced uploaded file with an external link
+        await deleteContractAttachmentFromCloud(previousRef);
+        nextAttachmentRef = '';
+      }
+
+      // 2. Build clean record (zero undefined fields) and await Firestore save
+      const record = buildRecord(overrides, nextAttachmentRef);
+      const outcome = await onSaveContract(storageKey, record);
+
+      if (outcome && outcome.cloudSynced === false) {
+        if (outcome.error) {
+          const msg = `تعذر حفظ بيانات العقد في Firestore: ${outcome.error}`;
+          setSaveError(msg);
+          showToast(msg, 'error');
+          return;
+        }
+        if (outcome.queuedOffline) {
+          const msg = 'تم حفظ نسخة محلية بانتظار المزامنة السحابية عند توفر الاتصال.';
+          setSaveError(msg);
+          showToast(msg, 'info');
+          return;
+        }
+        const msg = 'تعذر تأكيد الحفظ السحابي في Firestore — يُرجى المحاولة مرة أخرى.';
+        setSaveError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+
+      showToast(successMsg, 'success');
+    } catch (err: any) {
+      const exactErr = err?.message || err?.code || String(err || 'خطأ غير معروف');
+      const fullMsg = `تعذر حفظ بيانات العقد والمرفق: ${exactErr}`;
+      setSaveError(fullMsg);
+      showToast(fullMsg, 'error');
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleSaveDraftOrAdmin = async () => {
+    await persistContractRecord(undefined, 'تم حفظ بيانات العقد والمرفق بنجاح ✓');
   };
 
   const handleSignAndApprove = async () => {
@@ -247,104 +385,138 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
       showToast('يرجى كتابة الاسم للتوقيع الإلكتروني في الحقل المخصص', 'error');
       return;
     }
-    setIsSaving(true);
-    try {
-      const nowIso = new Date().toISOString();
-      const storageKey = getContractStorageKey(staffUser.id, trackKey);
-      const record = buildRecord({
+    const nowIso = new Date().toISOString();
+    setStaffSigned(true);
+    setStaffSignedAt(nowIso);
+    await persistContractRecord(
+      {
         staffAcknowledged: true,
         staffSigned: true,
         staffSignedAt: nowIso,
         status: 'signed',
         signDate: signDate.trim() || formatHijriDate(new Date())
-      });
-      setStaffSigned(true);
-      setStaffSignedAt(nowIso);
-      await onSaveContract(storageKey, record);
-      showToast(`تم اعتماد وتوقيع عقد «${staffUser.name}» وحفظه سحابياً بنجاح`, 'success');
-    } catch {
-      showToast('تعذر اعتماد التوقيع، يرجى المحاولة مرة أخرى', 'error');
-    } finally {
-      setIsSaving(false);
-    }
+      },
+      'تم اعتماد وتوقيع العقد وحفظه بنجاح ✓'
+    );
   };
 
   const handleUploadAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+    setSaveError('');
 
-    const isImage = file.type.startsWith('image/');
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const lowerName = (file.name || '').toLowerCase();
+    const isImage =
+      file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/.test(lowerName);
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+
     if (!isImage && !isPdf) {
-      showToast('يرجى اختيار ملف صورة (PNG / JPG) أو ملف PDF فقط', 'error');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('حجم الملف كبير جداً (الحد الأقصى 5 ميجابايت)', 'error');
+      showToast('يُرجى اختيار ملف صورة (PNG / JPG / WEBP) أو ملف PDF فقط', 'error');
       return;
     }
 
-    try {
-      if (isImage) {
-        const compressed = await optimizeImageFile(file, 900, 1200, 85_000);
+    if (isImage) {
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('حجم الصورة الأصلي كبير جداً (الحد الأقصى 15 ميجابايت)', 'error');
+        return;
+      }
+      setIsCompressingFile(true);
+      try {
+        const compressed = await compressContractImageFile(
+          file,
+          1200,
+          0.75,
+          CONTRACT_IMAGE_MAX_BASE64_BYTES
+        );
         const nowIso = new Date().toISOString();
-        setAttachedFileName(file.name);
-        setAttachedFileDataUrl(compressed);
+        const kb = Math.max(1, Math.round(compressed.sizeBytes / 1024));
+        const safeJpegName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+        setAttachedFileName(safeJpegName);
+        setAttachedFileDataUrl(compressed.dataUrl);
         setAttachedFileUrl('');
-        setAttachedFileType(file.type || 'image/jpeg');
+        setAttachedFileType('image/jpeg');
         setAttachedAt(nowIso);
-        showToast('تم تجهيز صورة العقد الموقّع — اضغطي حفظ لتثبيتها في السحابة', 'info');
-      } else {
-        if (file.size > MAX_INLINE_PDF_BYTES) {
-          showToast(
-            'حجم ملف PDF يتجاوز 160 كيلوبايت للمزامنة الفورية داخل Firestore؛ يمكنكِ رفعه على Drive وإلصاق الرابط مباشرة عبر خيار «رابط ملف»',
-            'error'
-          );
-          setShowUrlInput(true);
-          return;
-        }
+        setAttachmentNeedsCloudUpload(true);
+        showToast(`تم ضغط الصورة وتجهيزها (${kb} كيلوبايت) — اضغطي «حفظ بيانات العقد والمرفق»`, 'info');
+      } catch (err: any) {
+        const msg = err?.message || 'تعذرت معالجة وضغط الصورة المحددة';
+        setSaveError(msg);
+        showToast(msg, 'error');
+      } finally {
+        setIsCompressingFile(false);
+      }
+      return;
+    }
+
+    // PDF guardrail: max 700 KB for direct Firestore save
+    if (file.size > CONTRACT_PDF_MAX_BYTES) {
+      setSaveError(PDF_TOO_LARGE_MSG);
+      showToast(PDF_TOO_LARGE_MSG, 'error');
+      setShowUrlInput(true);
+      return;
+    }
+
+    setIsCompressingFile(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
+        reader.onerror = () => reject(new Error('تعذرت قراءة ملف PDF المحدد'));
         reader.onload = ev => {
-          const dataUrl = String(ev.target?.result || '');
-          if (dataUrl.startsWith('data:application/pdf')) {
-            setAttachedFileName(file.name);
-            setAttachedFileDataUrl(dataUrl);
-            setAttachedFileUrl('');
-            setAttachedFileType('application/pdf');
-            setAttachedAt(new Date().toISOString());
-            showToast('تم إرفاق ملف PDF بنجاح — اضغطي حفظ لتثبيته في السحابة', 'info');
+          const result = String(ev.target?.result || '');
+          if (!result.startsWith('data:application/pdf')) {
+            reject(new Error('الملف المحدد ليس بصيغة PDF صالحة'));
+            return;
           }
+          resolve(result);
         };
         reader.readAsDataURL(file);
-      }
-    } catch {
-      showToast('تعذرت قراءة أو معالجة الملف المرفق', 'error');
+      });
+      setAttachedFileName(file.name);
+      setAttachedFileDataUrl(dataUrl);
+      setAttachedFileUrl('');
+      setAttachedFileType('application/pdf');
+      setAttachedAt(new Date().toISOString());
+      setAttachmentNeedsCloudUpload(true);
+      const kb = Math.max(1, Math.round(file.size / 1024));
+      showToast(`تم تجهيز ملف PDF (${kb} كيلوبايت) — اضغطي «حفظ بيانات العقد والمرفق»`, 'info');
+    } catch (err: any) {
+      const msg = err?.message || 'تعذرت قراءة ملف PDF المرفق';
+      setSaveError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsCompressingFile(false);
     }
   };
 
   const handleAttachExternalUrl = () => {
     const trimmed = urlInput.trim();
     if (!isSafeAttachmentUrl(trimmed) || trimmed.startsWith('data:')) {
-      showToast('يرجى إدخال رابط HTTPS أو HTTP صالح لملف العقد الموقّع', 'error');
+      showToast('يُرجى إدخال رابط HTTPS أو HTTP صالح لملف العقد الموقّع', 'error');
       return;
     }
+    setSaveError('');
     setAttachedFileName('ملف عقد موقّع (رابط خارجي)');
     setAttachedFileUrl(trimmed);
     setAttachedFileDataUrl('');
+    setAttachedFileRef('');
     setAttachedFileType('url');
     setAttachedAt(new Date().toISOString());
+    setAttachmentNeedsCloudUpload(false);
     setUrlInput('');
     setShowUrlInput(false);
-    showToast('تم إرفاق الرابط — اضغطي حفظ لتثبيته في السحابة', 'info');
+    showToast('تم إرفاق الرابط — اضغطي «حفظ بيانات العقد والمرفق» لتثبيته', 'info');
   };
 
   const handleRemoveAttachment = () => {
+    setSaveError('');
     setAttachedFileName('');
     setAttachedFileDataUrl('');
+    setAttachedFileRef('');
     setAttachedFileUrl('');
     setAttachedFileType('');
     setAttachedAt(undefined);
+    setAttachmentNeedsCloudUpload(false);
   };
 
   const handleCopyText = async () => {
@@ -881,15 +1053,19 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
                   {hasAttachment && (
                     <span className="text-[11px] font-bold text-emerald-700">ملف مرفق ✓</span>
                   )}
+                  {isLoadingAttachment && (
+                    <span className="text-[11px] text-stone-500">جاري تحميل المرفق...</span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 text-[#7B3F30] border border-[#DFCEBF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap">
+                  <label className={`px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 text-[#7B3F30] border border-[#DFCEBF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${isCompressingFile ? 'opacity-60 pointer-events-none' : ''}`}>
                     <Upload className="w-3.5 h-3.5" />
-                    <span>رفع ملف (PNG/JPG/PDF)</span>
+                    <span>{isCompressingFile ? 'جاري تجهيز الملف...' : 'رفع ملف (PNG/JPG/PDF)'}</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp,application/pdf"
+                      disabled={isCompressingFile}
                       onChange={handleUploadAttachment}
                       className="hidden"
                     />
@@ -1006,24 +1182,43 @@ export const StaffContractModal: React.FC<StaffContractModalProps> = ({
         </div>
 
         {/* Footer (hidden in print) */}
-        <div className="no-print px-5 sm:px-6 py-4 bg-[#FCFAF8] border-t border-[#E8DFD8] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-stone-600 hover:bg-stone-100 transition cursor-pointer"
-          >
-            إغلاق
-          </button>
+        <div className="no-print px-5 sm:px-6 py-4 bg-[#FCFAF8] border-t border-[#E8DFD8] space-y-2.5 shrink-0">
+          {saveError && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center justify-between gap-2"
+            >
+              <span className="leading-relaxed">{saveError}</span>
+              <button
+                type="button"
+                onClick={() => setSaveError('')}
+                className="p-1 rounded-lg hover:bg-rose-100 text-rose-700 cursor-pointer shrink-0"
+                aria-label="إغلاق رسالة الخطأ"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={handleSaveDraftOrAdmin}
-            disabled={isSaving}
-            className="px-5 py-2.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات العقد والمرفق'}</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-stone-600 hover:bg-stone-100 transition cursor-pointer"
+            >
+              إغلاق
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveDraftOrAdmin}
+              disabled={isSaving || isCompressingFile}
+              className="px-5 py-2.5 rounded-xl bg-[#8E5364] hover:bg-[#744251] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{isSaving ? 'جاري الحفظ...' : 'حفظ بيانات العقد والمرفق'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

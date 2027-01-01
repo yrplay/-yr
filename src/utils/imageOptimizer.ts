@@ -85,3 +85,88 @@ export const optimizeImageFile = (
     reader.readAsDataURL(file);
   });
 };
+
+export const CONTRACT_IMAGE_MAX_BASE64_BYTES = 350 * 1024;
+export const CONTRACT_PDF_MAX_BYTES = 700 * 1024;
+
+/**
+ * Resizes and compresses a contract attachment image (PNG / JPG / WEBP) via HTML5 Canvas
+ * to JPEG (max width 1200px, starting quality 0.75) guaranteeing the resulting Base64 data URL
+ * is strictly under 350 KB so Firestore writes never approach the 1 MB document limit.
+ */
+export const compressContractImageFile = (
+  file: File,
+  maxWidth = 1200,
+  initialQuality = 0.75,
+  maxBase64Bytes = CONTRACT_IMAGE_MAX_BASE64_BYTES
+): Promise<{ dataUrl: string; sizeBytes: number; width: number; height: number }> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذرت قراءة ملف الصورة المحدد'));
+    reader.onload = ev => {
+      const sourceUrl = typeof ev.target?.result === 'string' ? ev.target.result : '';
+      if (!sourceUrl) {
+        reject(new Error('ملف الصورة فارغ أو تالف'));
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => reject(new Error('تعذر فك ترميز الصورة — يُرجى اختيار صورة PNG أو JPG أو WEBP صالحة'));
+      img.onload = () => {
+        try {
+          const origW = img.naturalWidth || img.width || maxWidth;
+          const origH = img.naturalHeight || img.height || maxWidth;
+          let targetW = origW;
+          let targetH = origH;
+
+          if (targetW > maxWidth) {
+            const ratio = maxWidth / targetW;
+            targetW = Math.max(1, Math.round(targetW * ratio));
+            targetH = Math.max(1, Math.round(targetH * ratio));
+          }
+
+          const renderJpeg = (w: number, h: number, q: number): string => {
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور عبر Canvas');
+            // White background ensures transparent PNGs stay sharp and readable as JPEG
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            return canvas.toDataURL('image/jpeg', q);
+          };
+
+          const scales = [1, 0.85, 0.7, 0.55, 0.42];
+          const qualities = [initialQuality, 0.65, 0.55, 0.45, 0.35].filter(
+            (v, idx, arr) => v > 0 && v <= 1 && arr.indexOf(v) === idx
+          );
+
+          for (const scale of scales) {
+            const w = Math.max(64, Math.round(targetW * scale));
+            const h = Math.max(64, Math.round(targetH * scale));
+            for (const q of qualities) {
+              const candidate = renderJpeg(w, h, q);
+              if (candidate.startsWith('data:image/jpeg') && candidate.length < maxBase64Bytes) {
+                resolve({ dataUrl: candidate, sizeBytes: candidate.length, width: w, height: h });
+                return;
+              }
+            }
+          }
+
+          reject(
+            new Error(
+              'تعذر ضغط الصورة إلى أقل من 350 كيلوبايت — يُرجى اختيار صورة أصغر أو رفعها على Google Drive وإلصاق الرابط عبر زر (رابط ملف).'
+            )
+          );
+        } catch (err: any) {
+          reject(new Error(err?.message || 'حدث خطأ أثناء ضغط الصورة'));
+        }
+      };
+      img.src = sourceUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+};
+

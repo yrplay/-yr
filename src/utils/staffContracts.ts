@@ -1,3 +1,5 @@
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { db } from '../firebase';
 import {
   Circle,
   InstitutionSettings,
@@ -316,7 +318,7 @@ export const hasStaffContractAttachment = (
   contract?: StaffContractRecord | null
 ): boolean => {
   if (!contract) return false;
-  return Boolean(contract.attachedFileDataUrl || contract.attachedFileUrl);
+  return Boolean(contract.attachedFileDataUrl || contract.attachedFileRef || contract.attachedFileUrl);
 };
 
 export const isSafeAttachmentUrl = (url?: string): boolean => {
@@ -619,4 +621,102 @@ export const serializeContractBlocks = (blocks: ContractBlock[]): string => {
 
   return chunks.join('');
 };
+
+const CONTRACT_ATTACHMENT_CACHE = new Map<string, string>();
+const MAX_ATTACHMENT_DOC_BASE64_BYTES = 980 * 1024; // Safety margin under Firestore 1 MB document limit
+
+export const stripUndefinedDeep = <T>(value: T): T => {
+  if (Array.isArray(value)) {
+    return value
+      .filter(item => item !== undefined)
+      .map(item => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v === undefined) continue;
+      out[k] = stripUndefinedDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+};
+
+export const buildContractAttachmentDocId = (storageKey: string): string => {
+  const safe = String(storageKey || 'contract')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  return `contract_att_${safe}`;
+};
+
+export const saveContractAttachmentToCloud = async (params: {
+  storageKey: string;
+  staffId: string;
+  trackKey: StaffContractTrackKey;
+  fileName: string;
+  fileType: string;
+  dataUrl: string;
+  attachedAt: string;
+}): Promise<string> => {
+  const { storageKey, staffId, trackKey, fileName, fileType, dataUrl, attachedAt } = params;
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    throw new Error('بيانات الملف المرفق فارغة');
+  }
+  if (dataUrl.length > MAX_ATTACHMENT_DOC_BASE64_BYTES) {
+    throw new Error(
+      'حجم الملف المرفق بعد الترميز يتجاوز الحد المسموح للحفظ المباشر في Firestore — يُرجى ضغطه أو استخدام خيار (رابط ملف).'
+    );
+  }
+  const docId = buildContractAttachmentDocId(storageKey);
+  const payload = stripUndefinedDeep({
+    id: docId,
+    type: 'staff_contract_attachment',
+    staffId,
+    trackKey,
+    fileName: fileName || 'ملف عقد موقّع',
+    fileType: fileType || 'application/octet-stream',
+    dataUrl,
+    attachedAt: attachedAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    // Keeps payload compliant with institution_database/{docId} security rule without touching master_state
+    users: []
+  });
+
+  await setDoc(doc(db, 'institution_database', docId), payload);
+  CONTRACT_ATTACHMENT_CACHE.set(docId, dataUrl);
+  return docId;
+};
+
+export const loadContractAttachmentFromCloud = async (
+  refId: string
+): Promise<{ dataUrl: string; fileName?: string; fileType?: string } | null> => {
+  if (!refId) return null;
+  const cached = CONTRACT_ATTACHMENT_CACHE.get(refId);
+  if (cached) {
+    return { dataUrl: cached };
+  }
+  const snap = await getDoc(doc(db, 'institution_database', refId));
+  if (!snap.exists()) return null;
+  const data = snap.data() as Record<string, any>;
+  if (typeof data?.dataUrl === 'string' && isSafeAttachmentUrl(data.dataUrl)) {
+    CONTRACT_ATTACHMENT_CACHE.set(refId, data.dataUrl);
+    return {
+      dataUrl: data.dataUrl,
+      fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
+      fileType: typeof data.fileType === 'string' ? data.fileType : undefined
+    };
+  }
+  return null;
+};
+
+export const deleteContractAttachmentFromCloud = async (refId: string): Promise<void> => {
+  if (!refId) return;
+  CONTRACT_ATTACHMENT_CACHE.delete(refId);
+  try {
+    await deleteDoc(doc(db, 'institution_database', refId));
+  } catch {
+    // Best-effort cleanup; ignore if doc already removed
+  }
+};
+
 

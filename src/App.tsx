@@ -151,7 +151,7 @@ const AppContent: React.FC = () => {
   );
 
   const handleSaveOwnContract = async (storageKey: string, contract: StaffContractRecord) => {
-    await updateSettings(
+    return await updateSettings(
       {
         staffContracts: {
           ...(settings.staffContracts || {}),

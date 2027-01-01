@@ -1426,11 +1426,50 @@ export interface StaffContractRecord {
   customBody?: string;
   attachedFileName?: string;
   attachedFileDataUrl?: string;
+  attachedFileRef?: string;
   attachedFileUrl?: string;
   attachedFileType?: string;
   attachedAt?: string;
   status: 'signed' | 'pending';
   notes?: string;
+  updatedAt: string;
+}
+
+export type FinanceBudgetValueType = 'amount' | 'percent';
+
+export type FinanceBudgetCategory =
+  | 'supervisor'
+  | 'teacher'
+  | 'designer'
+  | 'emergency'
+  | 'personal'
+  | 'custom';
+
+export interface FinanceBudgetLine {
+  id: string;
+  label: string;
+  category: FinanceBudgetCategory;
+  trackKey: string; // 'mishkat' | 'saqaa' | track.id
+  valueType: FinanceBudgetValueType; // 'amount' (SAR) | 'percent' (% of track collected subscriptions)
+  value: number;
+  notes?: string;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export interface FinanceBudgetMonthEntry {
+  monthKey: string; // e.g., "1448-07"
+  monthLabel: string; // e.g., "رجب 1448هـ"
+  revenueOverrides?: Record<string, number>;
+  lines?: FinanceBudgetLine[];
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface FinanceBudgetConfig {
+  defaultLines: FinanceBudgetLine[];
+  months: Record<string, FinanceBudgetMonthEntry>;
+  fiscalYear?: number;
   updatedAt: string;
 }
 
@@ -1463,6 +1502,7 @@ export interface InstitutionSettings {
   staffAttendanceRecords?: Record<string, StaffAttendanceRecord>;
   staffContractTemplates?: Partial<Record<StaffContractTemplateKey, StaffContractTemplate>>;
   staffContracts?: Record<string, StaffContractRecord>;
+  financeBudget?: FinanceBudgetConfig;
   staffChatMessages?: StaffChatMessage[];
   deletedStaffChatIds?: string[];
   pinnedStaffAnnouncement?: PinnedStaffAnnouncement;

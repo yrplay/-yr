@@ -1,8 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { 
   DollarSign, Users, CreditCard, FileText, FileCheck, CheckCircle2, 
-  AlertCircle, Search, ArrowRight, ShieldAlert, Check, Edit3, Settings, Calendar, Filter, RotateCcw, Layers, Archive, X
+  AlertCircle, Search, ArrowRight, ShieldAlert, Check, Edit3, Settings, Calendar, Filter, RotateCcw, Layers, Archive, X, Wallet
 } from 'lucide-react';
+import { FinanceBudgetSection } from '../components/FinanceBudgetSection';
 import { useApp } from '../context/AppContext';
 import {
   hasFullAccess,
@@ -173,6 +174,7 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+  const [moduleTab, setModuleTab] = useState<'subscriptions' | 'budget'>('subscriptions');
   const [subscriptionTab, setSubscriptionTab] = useState<'active' | 'archived'>('active');
   const [selectedSub, setSelectedSub] = useState<Partial<StudentSubscription> | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -1034,6 +1036,56 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
         </div>
       </div>
 
+      {/* شريط التبديل بين كشف الاشتراكات ووحدة الإدارة المالية والميزانية */}
+      <div className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-stone-900 border border-[#E2D5CC] dark:border-stone-800 shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setModuleTab('subscriptions')}
+          className={`h-9 px-4 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
+            moduleTab === 'subscriptions'
+              ? 'bg-[#8E5364] text-white shadow-xs'
+              : 'text-stone-600 dark:text-stone-300 hover:bg-[#FAF7F5] hover:text-[#8E5364]'
+          }`}
+        >
+          <CreditCard className="w-4 h-4 shrink-0" />
+          <span>كشف اشتراكات الطالبات</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setModuleTab('budget')}
+          className={`h-9 px-4 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
+            moduleTab === 'budget'
+              ? 'bg-[#8E5364] text-white shadow-xs'
+              : 'text-stone-600 dark:text-stone-300 hover:bg-[#FAF7F5] hover:text-[#8E5364]'
+          }`}
+        >
+          <Wallet className="w-4 h-4 shrink-0" />
+          <span>الإدارة المالية والميزانية</span>
+        </button>
+      </div>
+
+      {moduleTab === 'budget' ? (
+        <FinanceBudgetSection
+          activeTrack={activeTrack}
+          tracks={tracks}
+          circles={circles}
+          students={students}
+          studentSubscriptions={studentSubscriptions || []}
+          settings={settings}
+          defaultFee={defaultFee}
+          currency={currency}
+          activeHijriYear={activeHijriYear}
+          activeHijriMonthIndex={activeHijriMonthIndex}
+          todayHijriDay={todayHijriDay}
+          currentCycle={currentCycle}
+          selectedCycleFilter={selectedCycleFilter}
+          knownCustomCycles={knownCustomCycles}
+          isPrivacyMode={isPrivacyMode}
+          onSelectTrack={setSelectedTrackId}
+          onUpdateSettings={updateSettings}
+        />
+      ) : (
+        <>
       {/* بطاقات المؤشرات المالية العلوية (تتحدث لحظياً عند حفظ أي تعديل) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {/* بطاقة 1: إجمالي الطالبات */}
@@ -1592,6 +1644,8 @@ export const SubscriptionsFinancialsView: React.FC<SubscriptionsFinancialsViewPr
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* نافذة تعديل بيانات الاشتراك وسند السداد التفاعلية */}
       {showPaymentModal && selectedSub && (

@@ -1333,18 +1333,30 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                                 </span>
                               )}
 
-                              {contractHasAttachment && contractAttachmentHref && (
-                                <a
-                                  href={contractAttachmentHref}
-                                  target={userContract?.attachedFileDataUrl ? undefined : '_blank'}
-                                  rel={userContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
-                                  download={userContract?.attachedFileDataUrl ? (userContract.attachedFileName || `عقد-${user.name}`) : undefined}
-                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline whitespace-nowrap"
-                                  title="معاينة أو تحميل الملف المرفق"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  <span>ملف مرفق ✓</span>
-                                </a>
+                              {contractHasAttachment && (
+                                contractAttachmentHref ? (
+                                  <a
+                                    href={contractAttachmentHref}
+                                    target={userContract?.attachedFileDataUrl ? undefined : '_blank'}
+                                    rel={userContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
+                                    download={userContract?.attachedFileDataUrl ? (userContract.attachedFileName || `عقد-${user.name}`) : undefined}
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline whitespace-nowrap"
+                                    title="معاينة أو تحميل الملف المرفق"
+                                  >
+                                    <Paperclip className="w-3 h-3" />
+                                    <span>ملف مرفق ✓</span>
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setContractModalTarget({ user, trackKey: userContractTrackKey })}
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline whitespace-nowrap cursor-pointer"
+                                    title="فتح العقد لمعاينة أو تحميل الملف المرفق"
+                                  >
+                                    <Paperclip className="w-3 h-3" />
+                                    <span>ملف مرفق ✓</span>
+                                  </button>
+                                )
                               )}
                             </div>
 
@@ -1608,17 +1620,28 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
                           </span>
                         )}
 
-                        {cardHasAttachment && cardAttachmentHref && (
-                          <a
-                            href={cardAttachmentHref}
-                            target={cardContract?.attachedFileDataUrl ? undefined : '_blank'}
-                            rel={cardContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
-                            download={cardContract?.attachedFileDataUrl ? (cardContract.attachedFileName || `عقد-${user.name}`) : undefined}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>ملف مرفق ✓</span>
-                          </a>
+                        {cardHasAttachment && (
+                          cardAttachmentHref ? (
+                            <a
+                              href={cardAttachmentHref}
+                              target={cardContract?.attachedFileDataUrl ? undefined : '_blank'}
+                              rel={cardContract?.attachedFileDataUrl ? undefined : 'noopener noreferrer'}
+                              download={cardContract?.attachedFileDataUrl ? (cardContract.attachedFileName || `عقد-${user.name}`) : undefined}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>ملف مرفق ✓</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setContractModalTarget({ user, trackKey: cardContractTrackKey })}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2D5A43] hover:underline cursor-pointer"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              <span>ملف مرفق ✓</span>
+                            </button>
+                          )
                         )}
                       </div>
 
@@ -2350,7 +2373,7 @@ export const StaffView: React.FC<StaffViewProps> = ({ sectionFilter = 'all' }) =
         isPrivacyMode={isPrivacyMode}
         onClose={() => setContractModalTarget(null)}
         onSaveContract={async (storageKey: string, contract: StaffContractRecord) => {
-          await updateSettings(
+          return await updateSettings(
             {
               staffContracts: {
                 ...(settings.staffContracts || {}),

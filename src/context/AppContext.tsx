@@ -93,6 +93,12 @@ import {
   readLocalStaffContracts,
   writeLocalStaffContracts
 } from '../utils/staffContracts';
+import {
+  mergeFinanceBudgetConfig,
+  readLocalFinanceBudget,
+  stripFinanceUndefinedDeep,
+  writeLocalFinanceBudget
+} from '../utils/financeBudget';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { onAuthStateChanged, sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
@@ -279,7 +285,7 @@ interface AppContextType {
   saveExamResult: (result: Partial<StudentExamResult>) => Promise<void>;
   
   updateGradingConfig: (trackId: string, config: Partial<TrackGradingConfig>) => Promise<void>;
-  updateSettings: (settings: Partial<InstitutionSettings>, silent?: boolean) => Promise<{ cloudSynced: boolean; queuedOffline: boolean }>;
+  updateSettings: (settings: Partial<InstitutionSettings>, silent?: boolean) => Promise<{ cloudSynced: boolean; queuedOffline: boolean; error?: string }>;
   closeCurrentMishkatCycleAsBatch: (
     batch: MishkatBatchRecord,
     options?: {
@@ -1740,6 +1746,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       readLocalStaffContracts(),
       initialCached?.settings?.staffContracts
     );
+    const mergedInitialFinanceBudget = mergeFinanceBudgetConfig(
+      readLocalFinanceBudget(),
+      initialCached?.settings?.financeBudget
+    );
     const hydrated: InstitutionSettings = initialCached?.settings
       ? { ...baseSettings, ...initialCached.settings }
       : baseSettings;
@@ -1775,6 +1785,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (Object.keys(mergedInitialStaffContracts).length > 0) {
       hydrated.staffContracts = mergedInitialStaffContracts;
+    }
+    if (mergedInitialFinanceBudget) {
+      hydrated.financeBudget = mergedInitialFinanceBudget;
     }
     const localLogo = readLocalInstitutionLogo();
     if (localLogo) {
@@ -2464,6 +2477,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (Object.keys(mergedStaffContractsPending).length > 0) {
         writeLocalStaffContracts(mergedStaffContractsPending);
       }
+      const mergedFinanceBudgetPending = mergeFinanceBudgetConfig(
+        readLocalFinanceBudget(),
+        incomingSettings.financeBudget,
+        localSettings.financeBudget
+      );
+      if (mergedFinanceBudgetPending) {
+        writeLocalFinanceBudget(mergedFinanceBudgetPending);
+      }
 
       if (hasPendingLocalChangesRef.current || Date.now() - lastLocalMutationTimeRef.current < 1500) {
         const nextSettings = {
@@ -2482,6 +2503,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...(mergedSaqaaWeeklySessionsPending ? { saqaaWeeklySessions: mergedSaqaaWeeklySessionsPending } : {}),
           ...(Object.keys(mergedContractTemplatesPending).length > 0 ? { staffContractTemplates: mergedContractTemplatesPending } : {}),
           ...(Object.keys(mergedStaffContractsPending).length > 0 ? { staffContracts: mergedStaffContractsPending } : {}),
+          ...(mergedFinanceBudgetPending ? { financeBudget: mergedFinanceBudgetPending } : {}),
           staffProfiles: mergedStaffProfiles,
           staffAttendanceRecords: mergedStaffAttendance
         };
@@ -3025,6 +3047,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (Object.keys(mergedStaffContracts).length > 0) {
         writeLocalStaffContracts(mergedStaffContracts);
       }
+      const mergedFinanceBudget = mergeFinanceBudgetConfig(
+        readLocalFinanceBudget(),
+        localSettings.financeBudget,
+        incomingSettings.financeBudget
+      );
+      if (mergedFinanceBudget) {
+        writeLocalFinanceBudget(mergedFinanceBudget);
+      }
 
       const localLogoCache = readLocalInstitutionLogo();
       const localLogoTime = Math.max(
@@ -3075,6 +3105,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(mergedSaqaaWeeklySessions ? { saqaaWeeklySessions: mergedSaqaaWeeklySessions } : {}),
         ...(Object.keys(mergedContractTemplates).length > 0 ? { staffContractTemplates: mergedContractTemplates } : {}),
         ...(Object.keys(mergedStaffContracts).length > 0 ? { staffContracts: mergedStaffContracts } : {}),
+        ...(mergedFinanceBudget ? { financeBudget: mergedFinanceBudget } : {}),
         staffProfiles: mergedStaffProfiles,
         staffAttendanceRecords: mergedStaffAttendance
       };
@@ -7753,7 +7784,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateSettings = async (
     newSettings: Partial<InstitutionSettings>,
     silent?: boolean
-  ): Promise<{ cloudSynced: boolean; queuedOffline: boolean }> => {
+  ): Promise<{ cloudSynced: boolean; queuedOffline: boolean; error?: string }> => {
     const baseSettings = (masterStateRef.current.settings || settings) as InstitutionSettings;
     const next: InstitutionSettings = { ...baseSettings, ...newSettings };
     if ('logoUrl' in newSettings && (newSettings.logoUrl !== baseSettings.logoUrl || newSettings.logoUpdatedAt)) {
@@ -7815,6 +7846,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       next.staffContracts = mergedCons;
       writeLocalStaffContracts(mergedCons);
     }
+    if (newSettings.financeBudget) {
+      const cleanedBudget = stripFinanceUndefinedDeep(newSettings.financeBudget);
+      next.financeBudget = cleanedBudget;
+      writeLocalFinanceBudget(cleanedBudget);
+    }
     masterStateRef.current.settings = next;
     setSettings(next);
     if (!silent) {
@@ -7842,6 +7878,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         summary = 'تحديث قوالب عقود التكليف والتعهد للكادر';
       } else if (newSettings.staffContracts) {
         summary = 'تحديث وتوقيع عقد تكليف وتعهد للكادر';
+      } else if (newSettings.financeBudget) {
+        summary = 'تحديث بيانات الإدارة المالية والميزانية الشهرية';
       } else if (newSettings.upcomingCohorts) {
         summary = 'تحديث سجلات الدورات القادمة وتجهيز المسجلات';
       }
@@ -7858,13 +7896,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       } else {
         showToast('تعذرت المزامنة السحابية للإعدادات، تم الاحتفاظ بنسخة محلية ⚠️', 'error');
       }
-      return { cloudSynced: res.cloudSynced, queuedOffline: res.queuedOffline };
+      return { cloudSynced: res.cloudSynced, queuedOffline: res.queuedOffline, error: res.error };
     } else {
       const res = await persistState({
         settings: next,
         _immediateSync: true
       });
-      return { cloudSynced: res.cloudSynced, queuedOffline: res.queuedOffline };
+      return { cloudSynced: res.cloudSynced, queuedOffline: res.queuedOffline, error: res.error };
     }
   };
 
