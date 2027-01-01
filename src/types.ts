@@ -1522,6 +1522,7 @@ export type RafiqatCardElementKey =
   | 'heart'
   | 'studentB'
   | 'combinedScore'
+  | 'weeklyScore'
   | 'quote'
   | 'notes'
   | 'signoff';
@@ -1575,6 +1576,7 @@ export interface RafiqatHonorCardConfig {
   footerQuote: string;
   showIndividualScores: boolean;
   showCombinedScore: boolean;
+  showWeeklyPairScore?: boolean;
   supervisorOverride?: string;
   teacherOverride?: string;
   // Extended manual text controls
@@ -1586,6 +1588,7 @@ export interface RafiqatHonorCardConfig {
   soloLabel?: string;
   combinedScoreLabel?: string;
   soloScoreLabel?: string;
+  weeklyScoreLabel?: string;
   teacherLabel?: string;
   supervisorLabel?: string;
   notesText?: string;

@@ -44,6 +44,12 @@ interface PairScoreSummary {
   combined: number;
   maxCombined: number;
   maxEach: number;
+  weeklyTotal?: number;
+  weeklyMax?: number;
+  thursdayTotal?: number;
+  thursdayMax?: number;
+  sunWedTotal?: number;
+  sunWedMax?: number;
 }
 
 interface RafiqatHonorCardStudioModalProps {
@@ -175,6 +181,7 @@ const CORE_ELEMENT_LABELS: Record<RafiqatCardElementKey, string> = {
   heart: 'أيقونة الربط',
   studentB: 'صندوق الرفيقة الثانية',
   combinedScore: 'شارة المجموع الكلي',
+  weeklyScore: 'شارة المجموع الأسبوعي للثنائية',
   quote: 'العبارة التحفيزية',
   notes: 'الملاحظة الإضافية',
   signoff: 'توقيع المعلمة والمشرفة'
@@ -1292,6 +1299,36 @@ export const RafiqatHonorCardStudioModal: React.FC<RafiqatHonorCardStudioModalPr
                         </div>
                       )}
 
+                      {/* المجموع الأسبوعي للثنائية (الخميس + الأحد–الأربعاء) */}
+                      {config.showWeeklyPairScore !== false &&
+                        !isElementHidden('weeklyScore') &&
+                        typeof pairScores.weeklyTotal === 'number' &&
+                        typeof pairScores.weeklyMax === 'number' && (
+                          <div
+                            onPointerDown={e => startDrag({ kind: 'core', key: 'weeklyScore' }, e)}
+                            style={{
+                              ...elStyle('weeklyScore', 13),
+                              backgroundColor: colors.pillBg,
+                              borderColor: colors.scoreBorder,
+                              color: colors.scoreText
+                            }}
+                            className={`inline-flex flex-wrap items-center justify-center gap-2 px-4 py-1.5 rounded-full border shadow-2xs ${selClass('weeklyScore')}`}
+                          >
+                            <span className="text-[11px] font-bold">
+                              {activePair.studentB
+                                ? config.weeklyScoreLabel || 'المجموع الأسبوعي للثنائية:'
+                                : 'المجموع الأسبوعي للطالبة:'}
+                            </span>
+                            <span
+                              dir="ltr"
+                              style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                              className={`inline-block font-mono font-extrabold ${isPrivacyMode ? 'blur-xs select-none' : ''}`}
+                            >
+                              {maskScore(pairScores.weeklyTotal)} / {maskScore(pairScores.weeklyMax)}
+                            </span>
+                          </div>
+                        )}
+
                       {/* العبارة التحفيزية */}
                       {!isElementHidden('quote') && (
                         <p
@@ -1427,6 +1464,15 @@ export const RafiqatHonorCardStudioModal: React.FC<RafiqatHonorCardStudioModalPr
                         <span className="font-bold text-stone-700">إظهار مجموع الثنائية</span>
                         <input type="checkbox" checked={config.showCombinedScore} onChange={e => updateDesignDraft(c => ({ ...c, showCombinedScore: e.target.checked }))} className="accent-[#8E5364] w-4 h-4 cursor-pointer" />
                       </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="font-bold text-[#2D5A43]">إظهار المجموع الأسبوعي للثنائية</span>
+                        <input
+                          type="checkbox"
+                          checked={config.showWeeklyPairScore !== false}
+                          onChange={e => updateDesignDraft(c => ({ ...c, showWeeklyPairScore: e.target.checked }))}
+                          className="accent-[#2D5A43] w-4 h-4 cursor-pointer"
+                        />
+                      </label>
                     </div>
 
                     {/* تعديل أسماء العرض على البطاقة فقط (لا يغيّر قاعدة البيانات) */}
@@ -1486,6 +1532,17 @@ export const RafiqatHonorCardStudioModal: React.FC<RafiqatHonorCardStudioModalPr
                   <div>
                     <label className="block text-[11px] font-bold text-stone-600 mb-1">مسمى المجموع الكلي</label>
                     <input type="text" value={config.combinedScoreLabel || ''} onFocus={() => markEditingActive(2000)} onChange={e => updateDesignDraft(c => ({ ...c, combinedScoreLabel: e.target.value }))} className="w-full px-3 py-1.5 rounded-xl bg-[#FAF7F5] border border-[#E2D5CC] outline-hidden focus:border-[#8E5364]" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#2D5A43] mb-1">مسمى المجموع الأسبوعي للثنائية</label>
+                    <input
+                      type="text"
+                      placeholder="المجموع الأسبوعي للثنائية:"
+                      value={config.weeklyScoreLabel || ''}
+                      onFocus={() => markEditingActive(2000)}
+                      onChange={e => updateDesignDraft(c => ({ ...c, weeklyScoreLabel: e.target.value }))}
+                      className="w-full px-3 py-1.5 rounded-xl bg-[#FAF7F5] border border-[#C6DFD2] outline-hidden focus:border-[#2D5A43]"
+                    />
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-stone-600 mb-1">العبارة التحفيزية</label>

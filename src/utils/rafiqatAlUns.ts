@@ -202,6 +202,7 @@ export const DEFAULT_HONOR_CARD_CONFIG: RafiqatHonorCardConfig = {
   footerQuote: 'بوركت همتكما وصحبتكما على موائد القرآن — ثبتكما الله وزادكما فضلاً ونوراً',
   showIndividualScores: true,
   showCombinedScore: true,
+  showWeeklyPairScore: true,
   supervisorOverride: '',
   teacherOverride: '',
   academyName: '',
@@ -212,6 +213,7 @@ export const DEFAULT_HONOR_CARD_CONFIG: RafiqatHonorCardConfig = {
   soloLabel: 'الطالبة المتميّزة',
   combinedScoreLabel: 'مجموع الثنائية:',
   soloScoreLabel: 'مجموع النقاط:',
+  weeklyScoreLabel: 'المجموع الأسبوعي للثنائية:',
   teacherLabel: 'المعلمة',
   supervisorLabel: 'المشرفة',
   notesText: '',
@@ -1574,3 +1576,129 @@ export const buildCanonicalSubmissionFromScores = (params: {
     totalPointsEarned: finalTotal
   };
 };
+
+export interface WeeklyPairBreakdown {
+  thursdayA: number;
+  thursdayB: number;
+  sunWedA: number;
+  sunWedB: number;
+  thursdayPairTotal: number;
+  thursdayPairMax: number;
+  sunWedPairTotal: number;
+  sunWedPairMax: number;
+  weeklyTotalA: number;
+  weeklyTotalB: number;
+  weeklyPairTotal: number;
+  weeklyPairMax: number;
+}
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Computes combined weekly pair score for the active Hijri week:
+ * Thursday challenge (capped at 60/student -> 120/pair) + Sun–Wed week (capped at 40/student -> 80/pair)
+ * = 100/student or 200/pair max.
+ */
+export const resolveWeeklyPairBreakdown = (params: {
+  studentAId: string;
+  studentBId?: string;
+  getThursdayTotal: (studentId: string) => number;
+  getSunWedTotal: (studentId: string) => number;
+  thursdayCap?: number;
+  sunWedCap?: number;
+}): WeeklyPairBreakdown => {
+  const {
+    studentAId,
+    studentBId,
+    getThursdayTotal,
+    getSunWedTotal,
+    thursdayCap = THURSDAY_POINT_CAP,
+    sunWedCap = WEEKDAY_POINT_CAP
+  } = params;
+  const hasB = Boolean(studentBId);
+  const clamp = (val: number, cap: number) => round2(Math.min(cap, Math.max(0, Number(val) || 0)));
+
+  const thursdayA = clamp(getThursdayTotal(studentAId), thursdayCap);
+  const thursdayB = hasB ? clamp(getThursdayTotal(studentBId!), thursdayCap) : 0;
+  const sunWedA = clamp(getSunWedTotal(studentAId), sunWedCap);
+  const sunWedB = hasB ? clamp(getSunWedTotal(studentBId!), sunWedCap) : 0;
+
+  const thursdayPairTotal = round2(thursdayA + thursdayB);
+  const thursdayPairMax = hasB ? thursdayCap * 2 : thursdayCap;
+  const sunWedPairTotal = round2(sunWedA + sunWedB);
+  const sunWedPairMax = hasB ? sunWedCap * 2 : sunWedCap;
+  const weeklyTotalA = round2(thursdayA + sunWedA);
+  const weeklyTotalB = hasB ? round2(thursdayB + sunWedB) : 0;
+  const weeklyPairTotal = round2(weeklyTotalA + weeklyTotalB);
+  const weeklyPairMax = thursdayPairMax + sunWedPairMax;
+
+  return {
+    thursdayA,
+    thursdayB,
+    sunWedA,
+    sunWedB,
+    thursdayPairTotal,
+    thursdayPairMax,
+    sunWedPairTotal,
+    sunWedPairMax,
+    weeklyTotalA,
+    weeklyTotalB,
+    weeklyPairTotal,
+    weeklyPairMax
+  };
+};
+
+/**
+ * Matches the corresponding Sun–Wed phase record (`phase2_week2/3/4`) in the selected Hijri month
+ * for a given Thursday date. Falls back to the first populated Sun–Wed week, or `phase2_week2`.
+ */
+export const resolvePairedSunWedPhaseKey = (
+  config: RafiqatAlUnsConfig,
+  monthKey: string,
+  thursdayDateIso?: string
+): Exclude<RafiqatPhaseKey, 'phase1_thursday'> => {
+  const weekKeys: Array<Exclude<RafiqatPhaseKey, 'phase1_thursday'>> = [
+    'phase2_week2',
+    'phase2_week3',
+    'phase2_week4'
+  ];
+
+  if (thursdayDateIso) {
+    // 1. Exact date range overlap
+    const exactMatch = weekKeys.find(wk => {
+      const rec = config.periods?.[buildRafiqatPeriodId(monthKey, wk)];
+      if (!rec?.startDate) return false;
+      const end = rec.endDate || rec.startDate;
+      return thursdayDateIso >= rec.startDate && thursdayDateIso <= end;
+    });
+    if (exactMatch) return exactMatch;
+
+    // 2. Nearest Sun–Wed window within ±7 days of the Thursday
+    const targetMs = Date.parse(thursdayDateIso);
+    if (!Number.isNaN(targetMs)) {
+      let bestKey: Exclude<RafiqatPhaseKey, 'phase1_thursday'> | null = null;
+      let bestDist = Infinity;
+      weekKeys.forEach(wk => {
+        const rec = config.periods?.[buildRafiqatPeriodId(monthKey, wk)];
+        if (!rec?.startDate) return;
+        const startMs = Date.parse(rec.startDate);
+        const endMs = Date.parse(rec.endDate || rec.startDate);
+        if (Number.isNaN(startMs)) return;
+        const dist = Math.min(Math.abs(targetMs - startMs), Number.isNaN(endMs) ? Infinity : Math.abs(targetMs - endMs));
+        if (dist <= 7 * 86400000 && dist < bestDist) {
+          bestDist = dist;
+          bestKey = wk;
+        }
+      });
+      if (bestKey) return bestKey;
+    }
+  }
+
+  // 3. First Sun–Wed week that has any recorded student scores
+  const populated = weekKeys.find(wk => {
+    const rec = config.periods?.[buildRafiqatPeriodId(monthKey, wk)];
+    return Boolean(rec?.studentScores && Object.keys(rec.studentScores).length > 0);
+  });
+  return populated || 'phase2_week2';
+};
+

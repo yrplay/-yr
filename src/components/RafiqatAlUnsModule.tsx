@@ -45,7 +45,9 @@ import { CANONICAL_HIJRI_MONTHS } from '../services/subscriptionMath';
 import { HIJRI_MONTHS, HIJRI_YEARS, getHijriMonthLength, getHijriParts, getTodayISO } from '../utils/hijriDate';
 import {
   RAFIQAT_PHASES,
+  THURSDAY_POINT_CAP,
   THURSDAY_STUDENT_POINT_CAP,
+  WEEKDAY_POINT_CAP,
   buildCanonicalSubmissionFromScores,
   buildHonorCardGlobalPresetKey,
   buildHonorCardPeriodKey,
@@ -73,6 +75,8 @@ import {
   mapCriteriaToChallengeTasks,
   overlayAttendanceOntoChallengeScores,
   partitionRafiqatRoster,
+  resolvePairedSunWedPhaseKey,
+  resolveWeeklyPairBreakdown,
   stripRafiqatUndefinedDeep,
   syncAttendanceIntoRafiqatPeriod
 } from '../utils/rafiqatAlUns';
@@ -485,6 +489,173 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     }
     return computeStudentPeriodTotal(activePeriod, activeCriteria, studentId, activePhaseKey);
   };
+
+  // =====================================================================
+  // Live Weekly Pair Totals (Active Hijri Week):
+  // Thursday (cap 60/student -> 120/pair) + Sun–Wed (cap 40/student -> 80/pair)
+  // = 100/student or 200/pair max. Always live-synced from canonical Thursday.
+  // =====================================================================
+  const weeklyPairedThursdayContext = useMemo(() => {
+    if (isCanonicalThursdayMode && activeCanonicalChallenge) {
+      return {
+        mode: 'canonical' as const,
+        challenge: activeCanonicalChallenge,
+        criteria: canonicalCriteria,
+        scores: canonicalThursdayScores,
+        subMap: canonicalSubmissionByStudent,
+        dateIso: activeCanonicalChallenge.startDate
+      };
+    }
+
+    if (activePhaseKey !== 'phase1_thursday' && monthThursdayChallenges.length > 0) {
+      const start = activePeriod.startDate || '';
+      const end = activePeriod.endDate || start;
+      let matched = monthThursdayChallenges.find(ch => {
+        const d = ch.startDate || '';
+        return Boolean(d && start && d >= start && d <= end);
+      });
+      if (!matched && start) {
+        const targetMs = Date.parse(start);
+        if (!Number.isNaN(targetMs)) {
+          let bestDist = Infinity;
+          monthThursdayChallenges.forEach(ch => {
+            const dMs = Date.parse(ch.startDate || '');
+            if (Number.isNaN(dMs)) return;
+            const dist = Math.abs(dMs - targetMs);
+            if (dist <= 7 * 86400000 && dist < bestDist) {
+              bestDist = dist;
+              matched = ch;
+            }
+          });
+        }
+      }
+      const chosen =
+        matched ||
+        activeCanonicalChallenge ||
+        monthThursdayChallenges.find(ch => ch.type === 'thursday_challenge') ||
+        monthThursdayChallenges[0];
+      if (chosen) {
+        const crits = mapChallengeTasksToCriteria(chosen);
+        const base = deriveStudentScoresFromSubmissions({
+          challenge: chosen,
+          criteria: crits,
+          submissions: studentChallengeSubmissions,
+          eligibleStudentIds
+        });
+        const scores = overlayAttendanceOntoChallengeScores({
+          challenge: chosen,
+          criteria: crits,
+          baseScores: base,
+          students: eligibleStudents,
+          attendanceRecords: scopedAttendance
+        });
+        const subMap = new Map<string, StudentChallengeSubmission>();
+        (studentChallengeSubmissions || []).forEach(sub => {
+          if (sub && sub.challengeId === chosen.id && eligibleStudentIds.has(sub.studentId)) {
+            subMap.set(sub.studentId, sub);
+          }
+        });
+        return {
+          mode: 'canonical' as const,
+          challenge: chosen,
+          criteria: crits,
+          scores,
+          subMap,
+          dateIso: chosen.startDate
+        };
+      }
+    }
+
+    const legacyPid =
+      activePhaseKey === 'phase1_thursday'
+        ? activePeriodId
+        : monthThursdayIds[0] || buildRafiqatPeriodId(selectedMonthKey, 'phase1_thursday');
+    const legacyRec =
+      activePhaseKey === 'phase1_thursday'
+        ? activePeriod
+        : draftConfig.periods?.[legacyPid];
+    const legacyCrits = getEffectiveCriteriaByPeriodId(draftConfig, legacyPid, 'phase1_thursday');
+    return {
+      mode: 'legacy' as const,
+      rec: legacyRec,
+      criteria: legacyCrits,
+      dateIso: legacyRec?.thursdayDate || legacyRec?.startDate
+    };
+  }, [
+    isCanonicalThursdayMode,
+    activeCanonicalChallenge,
+    canonicalCriteria,
+    canonicalThursdayScores,
+    canonicalSubmissionByStudent,
+    activePhaseKey,
+    monthThursdayChallenges,
+    activePeriod,
+    activePeriodId,
+    studentChallengeSubmissions,
+    eligibleStudentIds,
+    eligibleStudents,
+    scopedAttendance,
+    monthThursdayIds,
+    selectedMonthKey,
+    draftConfig
+  ]);
+
+  const weeklyPairedSunWedContext = useMemo(() => {
+    const phaseKey: Exclude<RafiqatPhaseKey, 'phase1_thursday'> =
+      activePhaseKey !== 'phase1_thursday'
+        ? activePhaseKey
+        : resolvePairedSunWedPhaseKey(
+            draftConfig,
+            selectedMonthKey,
+            weeklyPairedThursdayContext.dateIso
+          );
+    const pid = buildRafiqatPeriodId(selectedMonthKey, phaseKey);
+    const rec = activePhaseKey !== 'phase1_thursday' ? activePeriod : draftConfig.periods?.[pid];
+    const crits = getEffectiveCriteriaForPeriod(draftConfig, selectedMonthKey, phaseKey);
+    const phaseMeta = RAFIQAT_PHASES.find(p => p.key === phaseKey);
+    return {
+      phaseKey,
+      label: phaseMeta?.shortLabel || 'الأحد–الأربعاء',
+      rec,
+      criteria: crits
+    };
+  }, [activePhaseKey, activePeriod, draftConfig, selectedMonthKey, weeklyPairedThursdayContext.dateIso]);
+
+  const getStudentWeeklyThursday = (studentId: string): number => {
+    if (weeklyPairedThursdayContext.mode === 'canonical') {
+      return computeCanonicalStudentTotal({
+        challenge: weeklyPairedThursdayContext.challenge,
+        criteria: weeklyPairedThursdayContext.criteria,
+        studentScoreMap: weeklyPairedThursdayContext.scores[studentId],
+        submission: weeklyPairedThursdayContext.subMap.get(studentId),
+        cap: THURSDAY_POINT_CAP
+      });
+    }
+    return computeStudentPeriodTotal(
+      weeklyPairedThursdayContext.rec,
+      weeklyPairedThursdayContext.criteria,
+      studentId,
+      'phase1_thursday'
+    );
+  };
+
+  const getStudentWeeklySunWed = (studentId: string): number =>
+    computeStudentPeriodTotal(
+      weeklyPairedSunWedContext.rec,
+      weeklyPairedSunWedContext.criteria,
+      studentId,
+      weeklyPairedSunWedContext.phaseKey
+    );
+
+  const getWeeklyPairBreakdownFor = (pair: { studentA: Student; studentB?: Student | null }) =>
+    resolveWeeklyPairBreakdown({
+      studentAId: pair.studentA.id,
+      studentBId: pair.studentB?.id,
+      getThursdayTotal: getStudentWeeklyThursday,
+      getSunWedTotal: getStudentWeeklySunWed,
+      thursdayCap: THURSDAY_POINT_CAP,
+      sunWedCap: WEEKDAY_POINT_CAP
+    });
 
   // Automatic, silent, idempotent Attendance-to-Challenges sync for Weeks 2–4 (legacy period records)
   useEffect(() => {
@@ -2256,6 +2427,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
               const totalB = pair.studentB ? getStudentTotalForActive(pair.studentB.id) : 0;
               const combined = Math.round((totalA + totalB) * 100) / 100;
               const maxCombined = pair.studentB ? maxPointsPerStudent * 2 : maxPointsPerStudent;
+              const weekly = getWeeklyPairBreakdownFor(pair);
 
               return (
                 <div
@@ -2311,7 +2483,13 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                       </button>
 
                       <div className="px-3 py-1 rounded-xl bg-white border border-[#E5C9D0] text-xs font-bold text-[#8E5364]">
-                        {pair.isUnpaired ? 'مجموع الطالبة: ' : 'مجموع الثنائية: '}
+                        {activePhaseKey === 'phase1_thursday'
+                          ? pair.isUnpaired
+                            ? 'نقاط الخميس: '
+                            : 'مجموع الخميس: '
+                          : pair.isUnpaired
+                            ? 'مجموع الطالبة: '
+                            : 'مجموع الثنائية: '}
                         <span
                           dir="ltr"
                           style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
@@ -2320,6 +2498,45 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                           {combined} / {maxCombined}
                         </span>
                       </div>
+
+                      <div className="px-3 py-1 rounded-xl bg-[#EFF6F2] border border-[#C6DFD2] text-xs font-bold text-[#2D5A43]">
+                        {pair.isUnpaired ? 'المجموع الأسبوعي: ' : 'المجموع الأسبوعي للثنائية: '}
+                        <span
+                          dir="ltr"
+                          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                          className={`inline-block font-mono font-extrabold ${privacyBlur}`}
+                        >
+                          {weekly.weeklyPairTotal} / {weekly.weeklyPairMax}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* تفصيل المجموع الأسبوعي للثنائية: الخميس (60/طالبة) + الأحد–الأربعاء (40/طالبة) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-2xl bg-white/80 border border-[#EAE0D8] text-[11px] text-stone-600">
+                    <span className="font-bold text-[#2D5A43]">تفصيل الأسبوع الهجري النشط</span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span>
+                        الخميس:{' '}
+                        <span
+                          dir="ltr"
+                          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                          className={`inline-block font-mono font-bold text-[#8E5364] ${privacyBlur}`}
+                        >
+                          {weekly.thursdayPairTotal} / {weekly.thursdayPairMax}
+                        </span>
+                      </span>
+                      <span className="text-stone-300">|</span>
+                      <span>
+                        الأحد–الأربعاء ({weeklyPairedSunWedContext.label}):{' '}
+                        <span
+                          dir="ltr"
+                          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                          className={`inline-block font-mono font-bold text-[#9A5643] ${privacyBlur}`}
+                        >
+                          {weekly.sunWedPairTotal} / {weekly.sunWedPairMax}
+                        </span>
+                      </span>
                     </div>
                   </div>
 
@@ -2368,6 +2585,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
         }
         hijriMonthLabel={selectedMonthLabel}
         getPairScores={pair => {
+          const weekly = getWeeklyPairBreakdownFor(pair);
           if (activeView === 'leaderboard') {
             const rowA = monthlyLeaderboard.individualRows.find(r => r.student.id === pair.studentA.id);
             const rowB = pair.studentB
@@ -2381,7 +2599,13 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
               totalB,
               combined: Math.round((totalA + totalB) * 100) / 100,
               maxCombined: pair.studentB ? maxEach * 2 : maxEach,
-              maxEach
+              maxEach,
+              weeklyTotal: weekly.weeklyPairTotal,
+              weeklyMax: weekly.weeklyPairMax,
+              thursdayTotal: weekly.thursdayPairTotal,
+              thursdayMax: weekly.thursdayPairMax,
+              sunWedTotal: weekly.sunWedPairTotal,
+              sunWedMax: weekly.sunWedPairMax
             };
           }
           const totalA = getStudentTotalForActive(pair.studentA.id);
@@ -2391,7 +2615,13 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
             totalB,
             combined: Math.round((totalA + totalB) * 100) / 100,
             maxCombined: pair.studentB ? maxPointsPerStudent * 2 : maxPointsPerStudent,
-            maxEach: maxPointsPerStudent
+            maxEach: maxPointsPerStudent,
+            weeklyTotal: weekly.weeklyPairTotal,
+            weeklyMax: weekly.weeklyPairMax,
+            thursdayTotal: weekly.thursdayPairTotal,
+            thursdayMax: weekly.thursdayPairMax,
+            sunWedTotal: weekly.sunWedPairTotal,
+            sunWedMax: weekly.sunWedPairMax
           };
         }}
         settings={settings}
