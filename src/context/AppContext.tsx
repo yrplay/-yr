@@ -7883,7 +7883,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       writeLocalFinanceBudget(cleanedBudget);
     }
     if (newSettings.rafiqatAlUns) {
-      const cleanedRafiqat = stripRafiqatUndefinedDeep(newSettings.rafiqatAlUns);
+      lastLocalMutationTimeRef.current = Date.now();
+      const baseRafiqat = baseSettings.rafiqatAlUns;
+      const incomingRafiqat = newSettings.rafiqatAlUns;
+      const mergedPeriodCards = {
+        ...(baseRafiqat?.honorCardConfigsByPeriod || {}),
+        ...(incomingRafiqat.honorCardConfigsByPeriod || {})
+      };
+      const cleanedRafiqat = stripRafiqatUndefinedDeep({
+        ...incomingRafiqat,
+        ...(incomingRafiqat.honorCardConfig
+          ? { honorCardConfig: incomingRafiqat.honorCardConfig }
+          : baseRafiqat?.honorCardConfig
+            ? { honorCardConfig: baseRafiqat.honorCardConfig }
+            : {}),
+        ...(Object.keys(mergedPeriodCards).length > 0
+          ? { honorCardConfigsByPeriod: mergedPeriodCards }
+          : {})
+      });
       next.rafiqatAlUns = cleanedRafiqat;
       writeLocalRafiqatConfig(cleanedRafiqat);
     }

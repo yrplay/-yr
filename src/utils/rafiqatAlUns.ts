@@ -1,13 +1,18 @@
 import {
   AttendanceRecord,
+  Challenge,
+  ChallengeTask,
   Circle,
   InstitutionSettings,
   RafiqatAlUnsConfig,
   RafiqatCriterion,
+  RafiqatHonorCardConfig,
   RafiqatPeriodRecord,
   RafiqatPhaseKey,
+  RafiqatReplacementPair,
   RafiqatStudentRuleScore,
   Student,
+  StudentChallengeSubmission,
   Track,
   deduplicateStudentsByName,
   isMishkatBatchArchivedStudent,
@@ -189,8 +194,62 @@ const isUntouchedLegacyPhase2 = (list: RafiqatCriterion[]): boolean => {
   return list.every(c => c.isDefault && LEGACY_PHASE2_LABELS.has(c.label));
 };
 
+export const DEFAULT_HONOR_CARD_CONFIG: RafiqatHonorCardConfig = {
+  theme: 'classic_warm',
+  fontFamily: 'thmanyah',
+  scale: 1,
+  headerTitle: 'لوحة تكريم رفيقتا الأُنس',
+  footerQuote: 'بوركت همتكما وصحبتكما على موائد القرآن — ثبتكما الله وزادكما فضلاً ونوراً',
+  showIndividualScores: true,
+  showCombinedScore: true,
+  supervisorOverride: '',
+  teacherOverride: '',
+  academyName: '',
+  metaTextOverride: '',
+  periodTextOverride: '',
+  studentALabel: 'الرفيقة الأولى',
+  studentBLabel: 'الرفيقة الثانية',
+  soloLabel: 'الطالبة المتميّزة',
+  combinedScoreLabel: 'مجموع الثنائية:',
+  soloScoreLabel: 'مجموع النقاط:',
+  teacherLabel: 'المعلمة',
+  supervisorLabel: 'المشرفة',
+  notesText: '',
+  transforms: {},
+  customTexts: [],
+  hiddenElementKeys: [],
+  pairNameOverrides: {}
+};
+
+/** Single canonical key for per-week / per-track Honor Card Studio overrides. */
+export const buildHonorCardPeriodKey = (trackId: string, challengeWeekId: string): string =>
+  `${(trackId || 'mishkat').trim()}::${(challengeWeekId || 'default').trim()}`;
+
+/** Single canonical global preset key per track. */
+export const buildHonorCardGlobalPresetKey = (trackId: string): string =>
+  `${(trackId || 'mishkat').trim()}::global_default`;
+
 export const buildRafiqatPeriodId = (monthKey: string, phaseKey: RafiqatPhaseKey): string =>
   `${monthKey}::${phaseKey}`;
+
+export const buildThursdayPeriodId = (monthKey: string, thursdayIso: string): string =>
+  `${monthKey}::phase1_thursday::${thursdayIso}`;
+
+export const isThursdayPeriodId = (periodId: string): boolean =>
+  periodId.includes('::phase1_thursday');
+
+export const cloneCriteriaAsDraft = (source: RafiqatCriterion[]): RafiqatCriterion[] => {
+  const now = new Date().toISOString();
+  return (source || [])
+    .filter(c => !c.archived)
+    .map((c, idx) => ({
+      ...c,
+      id: `rc-d-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      archived: false,
+      isDefault: false,
+      updatedAt: now
+    }));
+};
 
 export const buildRafiqatSyncKey = (
   trackId: string,
@@ -218,8 +277,87 @@ export const ensureRafiqatAlUnsConfig = (
         ? buildDefaultPhase2Criteria()
         : rawPhase2,
     periods: existing?.periods && typeof existing.periods === 'object' ? { ...existing.periods } : {},
+    replacementPairs: Array.isArray(existing?.replacementPairs)
+      ? existing!.replacementPairs.filter(
+          rp => rp && rp.id && rp.studentAId && rp.studentBId && rp.studentAId !== rp.studentBId
+        )
+      : [],
+    honorCardConfig: existing?.honorCardConfig
+      ? {
+          ...DEFAULT_HONOR_CARD_CONFIG,
+          ...existing.honorCardConfig,
+          colors: { ...(existing.honorCardConfig.colors || {}) },
+          transforms: { ...(existing.honorCardConfig.transforms || {}) },
+          customTexts: Array.isArray(existing.honorCardConfig.customTexts)
+            ? existing.honorCardConfig.customTexts.map(ct => ({ ...ct }))
+            : [],
+          hiddenElementKeys: Array.isArray(existing.honorCardConfig.hiddenElementKeys)
+            ? [...existing.honorCardConfig.hiddenElementKeys]
+            : [],
+          pairNameOverrides: existing.honorCardConfig.pairNameOverrides
+            ? { ...existing.honorCardConfig.pairNameOverrides }
+            : {}
+        }
+      : { ...DEFAULT_HONOR_CARD_CONFIG },
+    honorCardConfigsByPeriod:
+      existing?.honorCardConfigsByPeriod && typeof existing.honorCardConfigsByPeriod === 'object'
+        ? { ...existing.honorCardConfigsByPeriod }
+        : {},
     updatedAt: existing?.updatedAt || now
   };
+};
+
+/** Returns all saved Thursday period IDs for a given Hijri month (including legacy `${monthKey}::phase1_thursday`). */
+export const listThursdayPeriodIds = (
+  config: RafiqatAlUnsConfig,
+  monthKey: string
+): string[] => {
+  const legacyId = buildRafiqatPeriodId(monthKey, 'phase1_thursday');
+  const prefix = `${legacyId}::`;
+  const found = Object.keys(config.periods || {}).filter(
+    id => id === legacyId || id.startsWith(prefix)
+  );
+  if (found.length === 0) return [legacyId];
+  return found.sort((a, b) => {
+    const recA = config.periods?.[a];
+    const recB = config.periods?.[b];
+    const dA = recA?.thursdayDate || recA?.startDate || '';
+    const dB = recB?.thursdayDate || recB?.startDate || '';
+    return dA.localeCompare(dB) || a.localeCompare(b);
+  });
+};
+
+/** Returns all saved Thursday period IDs across ALL months (for optional "نسخ بنود خميس سابق كمسودة"). */
+export const listAllThursdayPeriods = (
+  config: RafiqatAlUnsConfig
+): RafiqatPeriodRecord[] => {
+  return Object.values(config.periods || {})
+    .filter(p => p && p.phaseKey === 'phase1_thursday' && Array.isArray(p.criteriaSnapshot) && p.criteriaSnapshot.length > 0)
+    .sort((a, b) => {
+      const dA = a.thursdayDate || a.startDate || '';
+      const dB = b.thursdayDate || b.startDate || '';
+      return dB.localeCompare(dA);
+    });
+};
+
+export const getEffectiveCriteriaByPeriodId = (
+  config: RafiqatAlUnsConfig,
+  periodId: string,
+  phaseKey: RafiqatPhaseKey
+): RafiqatCriterion[] => {
+  const existingPeriod = config.periods?.[periodId];
+  // For finalized/locked periods OR independent Thursday sessions with their own saved snapshot,
+  // ALWAYS return that period's own snapshot so editing one Thursday never mutates another.
+  if (
+    existingPeriod &&
+    Array.isArray(existingPeriod.criteriaSnapshot) &&
+    existingPeriod.criteriaSnapshot.length > 0 &&
+    (existingPeriod.finalized || phaseKey === 'phase1_thursday')
+  ) {
+    return existingPeriod.criteriaSnapshot.filter(c => existingPeriod.finalized ? true : !c.archived);
+  }
+  const template = phaseKey === 'phase1_thursday' ? config.phase1Criteria : config.phase2Criteria;
+  return (template || []).filter(c => !c.archived);
 };
 
 export const getEffectiveCriteriaForPeriod = (
@@ -228,28 +366,21 @@ export const getEffectiveCriteriaForPeriod = (
   phaseKey: RafiqatPhaseKey
 ): RafiqatCriterion[] => {
   const periodId = buildRafiqatPeriodId(monthKey, phaseKey);
-  const existingPeriod = config.periods?.[periodId];
-  if (existingPeriod?.finalized && Array.isArray(existingPeriod.criteriaSnapshot) && existingPeriod.criteriaSnapshot.length > 0) {
-    return existingPeriod.criteriaSnapshot;
-  }
-  const template = phaseKey === 'phase1_thursday' ? config.phase1Criteria : config.phase2Criteria;
-  return (template || []).filter(c => !c.archived);
+  return getEffectiveCriteriaByPeriodId(config, periodId, phaseKey);
 };
 
-export const getOrCreatePeriodRecord = (
+export const getOrCreatePeriodRecordById = (
   config: RafiqatAlUnsConfig,
+  periodId: string,
   monthKey: string,
   phaseKey: RafiqatPhaseKey,
   defaultDate?: string
 ): RafiqatPeriodRecord => {
-  const periodId = buildRafiqatPeriodId(monthKey, phaseKey);
   const existing = config.periods?.[periodId];
   if (existing) {
     return {
       ...existing,
-      criteriaSnapshot: existing.finalized
-        ? existing.criteriaSnapshot
-        : getEffectiveCriteriaForPeriod(config, monthKey, phaseKey),
+      criteriaSnapshot: getEffectiveCriteriaByPeriodId(config, periodId, phaseKey),
       studentScores: existing.studentScores || {},
       syncRegistry: existing.syncRegistry || {}
     };
@@ -261,13 +392,57 @@ export const getOrCreatePeriodRecord = (
     monthKey,
     phaseKey,
     label: phaseMeta.label,
+    title: phaseKey === 'phase1_thursday' ? 'خميس الانطلاقة' : phaseMeta.label,
+    thursdayDate: phaseKey === 'phase1_thursday' ? fallbackDate : undefined,
     startDate: fallbackDate,
     endDate: fallbackDate,
     finalized: false,
-    criteriaSnapshot: getEffectiveCriteriaForPeriod(config, monthKey, phaseKey),
+    criteriaSnapshot: getEffectiveCriteriaByPeriodId(config, periodId, phaseKey),
     studentScores: {},
     syncRegistry: {},
     updatedAt: new Date().toISOString()
+  };
+};
+
+export const getOrCreatePeriodRecord = (
+  config: RafiqatAlUnsConfig,
+  monthKey: string,
+  phaseKey: RafiqatPhaseKey,
+  defaultDate?: string
+): RafiqatPeriodRecord => {
+  const periodId = buildRafiqatPeriodId(monthKey, phaseKey);
+  return getOrCreatePeriodRecordById(config, periodId, monthKey, phaseKey, defaultDate);
+};
+
+/** Creates a brand-new independent Thursday record with its own criteria snapshot (optionally copied as draft). */
+export const createIndependentThursdayPeriod = (params: {
+  monthKey: string;
+  thursdayIso: string;
+  title?: string;
+  idea?: string;
+  sourceCriteria?: RafiqatCriterion[];
+}): RafiqatPeriodRecord => {
+  const { monthKey, thursdayIso, title, idea, sourceCriteria } = params;
+  const now = new Date().toISOString();
+  const baseCriteria =
+    sourceCriteria && sourceCriteria.length > 0
+      ? cloneCriteriaAsDraft(sourceCriteria)
+      : buildDefaultPhase1Criteria();
+  return {
+    periodId: buildThursdayPeriodId(monthKey, thursdayIso),
+    monthKey,
+    phaseKey: 'phase1_thursday',
+    label: 'خميس الانطلاقة',
+    title: (title || '').trim() || `تحدي الخميس — ${formatHijriDisplay(thursdayIso)}`,
+    idea: (idea || '').trim() || '',
+    thursdayDate: thursdayIso,
+    startDate: thursdayIso,
+    endDate: thursdayIso,
+    finalized: false,
+    criteriaSnapshot: baseCriteria,
+    studentScores: {},
+    syncRegistry: {},
+    updatedAt: now
   };
 };
 
@@ -326,7 +501,14 @@ export const isActiveNonArchivedCircle = (
   archivedBatchIds: Set<string>
 ): boolean => {
   if (!circle) return false;
-  if (circle.isArchived || (circle as any).status === 'archived') return false;
+  if (circle.isArchived === true) return false;
+  if ((circle as any).archived === true) return false;
+  if ((circle as any).status === 'archived') return false;
+  const rawArchivedAt = (circle as any).archivedAt;
+  if (typeof rawArchivedAt === 'string' ? rawArchivedAt.trim().length > 0 : Boolean(rawArchivedAt)) {
+    return false;
+  }
+  if (circle.cohortStatus === 'archived') return false;
   if (circle.batchId && archivedBatchIds.has(circle.batchId)) return false;
   return true;
 };
@@ -337,7 +519,7 @@ const parseMonthKeyNumeric = (monthKey: string): number => {
   return (Number(m[1]) || 1448) * 100 + (Number(m[2]) || 1);
 };
 
-const isStudentEnrolledInMonth = (student: Student, selectedMonthKey: string): boolean => {
+export const isStudentEnrolledInMonth = (student: Student, selectedMonthKey: string): boolean => {
   const rawDate = (student.joinDate || '').trim();
   if (!rawDate) return true;
   // If formatted as Hijri YYYY-MM-DD (year 1350..1550)
@@ -423,6 +605,12 @@ export const partitionRafiqatRoster = (params: {
     }
     // Strictly require active, non-archived circle
     if (!activeCircleIds.has(st.circleId)) return false;
+    // Strictly require active status and no archivedAt flag (excludes archived, suspended, dropped, transferred, inactive)
+    if (st.status !== 'active') return false;
+    if (st.archived === true) return false;
+    if (typeof st.archivedAt === 'string' ? st.archivedAt.trim().length > 0 : Boolean(st.archivedAt)) {
+      return false;
+    }
     // Exclude archived students / archived Mishkat batches
     if (isMishkatBatchArchivedStudent(st, circles, tracks, settings?.mishkatBatches)) return false;
     if (isStudentEffectivelyArchived(st, circles, tracks)) return false;
@@ -466,42 +654,173 @@ export interface RafiqatPairGroup {
   studentB: Student | null;
   circleName: string;
   isUnpaired: boolean;
+  /** True for any temporary/replacement pair or secondary multi-pair entry */
+  isReplacement?: boolean;
+  replacementId?: string;
+  replacementLabel?: string;
+  isPrimary?: boolean;
 }
 
-/** Builds deduplicated reciprocal duo pairs from eligible Mishkat active students only. */
-export const buildRafiqatPairs = (students: Student[], circles: Circle[]): RafiqatPairGroup[] => {
+const makeUnorderedPairSignature = (aId: string, bId: string): string => {
+  const [x, y] = [aId, bId].sort();
+  return `${x}::${y}`;
+};
+
+/**
+ * Builds full challenge pair entries generically for ALL eligible Mishkat students:
+ * 1. Primary reciprocal pairs from `partnerStudentId` (`isPrimary: true`).
+ * 2. Secondary/implicit replacement pairs if a student's `partnerStudentId` points to an already-paired student.
+ * 3. Explicit temporary/replacement pairs configured in `replacementPairs` (where both students are eligible).
+ * Solo students are only emitted as unpaired if they do NOT appear in any valid paired entry above.
+ */
+export const buildRafiqatPairs = (
+  students: Student[],
+  circles: Circle[],
+  replacementPairs: RafiqatReplacementPair[] = []
+): RafiqatPairGroup[] => {
   const byId = new Map(students.map(s => [s.id, s]));
   const circleMap = new Map(circles.map(c => [c.id, c.name]));
   const visited = new Set<string>();
+  const pairedSignatures = new Set<string>();
+  const pairedStudentIds = new Set<string>();
   const pairs: RafiqatPairGroup[] = [];
 
+  // Pass 1: Primary reciprocal pairs
   students.forEach(st => {
     if (visited.has(st.id)) return;
     const partner = st.partnerStudentId ? byId.get(st.partnerStudentId) : undefined;
     if (partner && !visited.has(partner.id) && partner.id !== st.id) {
       visited.add(st.id);
       visited.add(partner.id);
-      const sortedIds = [st.id, partner.id].sort();
+      const sig = makeUnorderedPairSignature(st.id, partner.id);
+      pairedSignatures.add(sig);
+      pairedStudentIds.add(st.id);
+      pairedStudentIds.add(partner.id);
       pairs.push({
-        pairKey: `pair::${sortedIds[0]}::${sortedIds[1]}`,
+        pairKey: `pair::${sig}`,
         studentA: st,
         studentB: partner,
         circleName: circleMap.get(st.circleId) || circleMap.get(partner.circleId) || 'حلقة غير محددة',
-        isUnpaired: false
-      });
-    } else {
-      visited.add(st.id);
-      pairs.push({
-        pairKey: `solo::${st.id}`,
-        studentA: st,
-        studentB: null,
-        circleName: circleMap.get(st.circleId) || 'حلقة غير محددة',
-        isUnpaired: true
+        isUnpaired: false,
+        isReplacement: false,
+        isPrimary: true
       });
     }
   });
 
+  // Pass 2: Implicit secondary/replacement links (e.g., student C points to already-paired student B)
+  students.forEach(st => {
+    if (pairedStudentIds.has(st.id)) return;
+    const partner = st.partnerStudentId ? byId.get(st.partnerStudentId) : undefined;
+    if (partner && partner.id !== st.id) {
+      const sig = makeUnorderedPairSignature(st.id, partner.id);
+      if (!pairedSignatures.has(sig)) {
+        pairedSignatures.add(sig);
+        pairedStudentIds.add(st.id);
+        pairedStudentIds.add(partner.id);
+        pairs.push({
+          pairKey: `pair_rep::${sig}`,
+          studentA: st,
+          studentB: partner,
+          circleName: circleMap.get(st.circleId) || circleMap.get(partner.circleId) || 'حلقة غير محددة',
+          isUnpaired: false,
+          isReplacement: true,
+          replacementLabel: 'ثنائية بديلة',
+          isPrimary: false
+        });
+      }
+    }
+  });
+
+  // Pass 3: Explicit temporary/replacement pairs configured by admin
+  (replacementPairs || []).forEach(rp => {
+    if (!rp || !rp.id || rp.studentAId === rp.studentBId) return;
+    const stA = byId.get(rp.studentAId);
+    const stB = byId.get(rp.studentBId);
+    if (!stA || !stB) return; // Strictly exclude any cross-track, archived, or non-month student!
+    const sig = makeUnorderedPairSignature(stA.id, stB.id);
+    if (pairedSignatures.has(sig)) {
+      // Allow explicit primary flag to upgrade existing pair metadata without duplicating identical unordered pair
+      const existing = pairs.find(p => makeUnorderedPairSignature(p.studentA.id, p.studentB?.id || '') === sig);
+      if (existing && rp.isPrimary) {
+        existing.isPrimary = true;
+      }
+      return;
+    }
+    pairedSignatures.add(sig);
+    pairedStudentIds.add(stA.id);
+    pairedStudentIds.add(stB.id);
+    pairs.push({
+      pairKey: `rep::${rp.id}`,
+      studentA: stA,
+      studentB: stB,
+      circleName: circleMap.get(stA.circleId) || circleMap.get(stB.circleId) || 'حلقة غير محددة',
+      isUnpaired: false,
+      isReplacement: true,
+      replacementId: rp.id,
+      replacementLabel: (rp.label || '').trim() || 'ثنائية بديلة مؤقتة',
+      isPrimary: Boolean(rp.isPrimary)
+    });
+  });
+
+  // Pass 4: Remaining genuinely solo students (not in any primary or replacement pair)
+  students.forEach(st => {
+    if (pairedStudentIds.has(st.id)) return;
+    pairs.push({
+      pairKey: `solo::${st.id}`,
+      studentA: st,
+      studentB: null,
+      circleName: circleMap.get(st.circleId) || 'حلقة غير محددة',
+      isUnpaired: true,
+      isReplacement: false,
+      isPrimary: true
+    });
+  });
+
   return pairs.sort((a, b) => Number(a.isUnpaired) - Number(b.isUnpaired));
+};
+
+export interface LeaderboardDuoCandidate {
+  pairKey: string;
+  studentA: Student;
+  studentB: Student;
+  circleName: string;
+  totalA: number;
+  totalB: number;
+  combined: number;
+  maxCombined: number;
+  isReplacement?: boolean;
+  replacementLabel?: string;
+  isPrimary?: boolean;
+}
+
+/**
+ * Deduplicates multi-paired students in the monthly pairs leaderboard so NO student
+ * is ever double-counted. Selects the highest-scoring pair per student (breaking ties
+ * in favor of `isPrimary === true`).
+ */
+export const deduplicateLeaderboardDuos = (
+  duoRows: LeaderboardDuoCandidate[]
+): LeaderboardDuoCandidate[] => {
+  const sorted = [...duoRows].sort(
+    (a, b) =>
+      b.combined - a.combined ||
+      Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+      a.pairKey.localeCompare(b.pairKey)
+  );
+  const claimedStudentIds = new Set<string>();
+  const deduped: LeaderboardDuoCandidate[] = [];
+
+  for (const row of sorted) {
+    const aId = row.studentA.id;
+    const bId = row.studentB.id;
+    if (claimedStudentIds.has(aId) || claimedStudentIds.has(bId)) continue;
+    claimedStudentIds.add(aId);
+    claimedStudentIds.add(bId);
+    deduped.push(row);
+  }
+
+  return deduped;
 };
 
 export interface SyncAttendanceResult {
@@ -805,10 +1124,453 @@ export const mergeRafiqatConfig = (
     return key === 'phase1Criteria' ? buildDefaultPhase1Criteria() : buildDefaultPhase2Criteria();
   };
 
+  // Merge Honor Card global config by its own updatedAt (fallback to parent config updatedAt)
+  let mergedHonorCardConfig: RafiqatHonorCardConfig | undefined;
+  let mergedHonorCardTs = -1;
+  sorted.forEach(cfg => {
+    if (!cfg.honorCardConfig || typeof cfg.honorCardConfig !== 'object') return;
+    const ts = parseTs(cfg.honorCardConfig.updatedAt) || parseTs(cfg.updatedAt);
+    if (!mergedHonorCardConfig || ts >= mergedHonorCardTs) {
+      mergedHonorCardConfig = cfg.honorCardConfig;
+      mergedHonorCardTs = ts;
+    }
+  });
+
+  // Merge per-period Honor Card configs independently by canonical key timestamp
+  const mergedHonorCardConfigsByPeriod: Record<string, RafiqatHonorCardConfig> = {};
+  const mergedPeriodCardTs: Record<string, number> = {};
+  sorted.forEach(cfg => {
+    if (!cfg.honorCardConfigsByPeriod || typeof cfg.honorCardConfigsByPeriod !== 'object') return;
+    Object.entries(cfg.honorCardConfigsByPeriod).forEach(([key, cardCfg]) => {
+      if (!cardCfg || typeof cardCfg !== 'object') return;
+      const ts = parseTs(cardCfg.updatedAt) || parseTs(cfg.updatedAt);
+      if (!(key in mergedHonorCardConfigsByPeriod) || ts >= (mergedPeriodCardTs[key] ?? -1)) {
+        mergedHonorCardConfigsByPeriod[key] = cardCfg;
+        mergedPeriodCardTs[key] = ts;
+      }
+    });
+  });
+
+  // Preserve replacementPairs from the newest source that explicitly defines the array
+  let mergedReplacementPairs = newest.replacementPairs;
+  if (!Array.isArray(mergedReplacementPairs)) {
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (Array.isArray(sorted[i].replacementPairs)) {
+        mergedReplacementPairs = sorted[i].replacementPairs;
+        break;
+      }
+    }
+  }
+
   return {
     phase1Criteria: chooseCriteria('phase1Criteria'),
     phase2Criteria: chooseCriteria('phase2Criteria'),
     periods: mergedPeriods,
+    ...(Array.isArray(mergedReplacementPairs) ? { replacementPairs: mergedReplacementPairs } : {}),
+    ...(mergedHonorCardConfig ? { honorCardConfig: mergedHonorCardConfig } : {}),
+    ...(Object.keys(mergedHonorCardConfigsByPeriod).length > 0
+      ? { honorCardConfigsByPeriod: mergedHonorCardConfigsByPeriod }
+      : {}),
     updatedAt: newest.updatedAt || new Date().toISOString()
+  };
+};
+
+// =========================================================================
+// Single Source of Truth: Canonical Challenge <-> Rafiqat Al-Uns Mappers
+// =========================================================================
+
+export const THURSDAY_STUDENT_POINT_CAP = 60;
+
+export const inferTaskSyncSource = (
+  task: Partial<ChallengeTask> & { label?: string }
+): 'none' | 'attendance_early_prep' | 'attendance_present_only' => {
+  if (
+    task.syncSource === 'attendance_early_prep' ||
+    task.syncSource === 'attendance_present_only' ||
+    task.syncSource === 'none'
+  ) {
+    return task.syncSource;
+  }
+  const text = String(task.name || task.title || task.label || '');
+  if (text.includes('تحضير مبكر') || text.includes('التحضير المبكر')) {
+    return 'attendance_early_prep';
+  }
+  return 'none';
+};
+
+/** Maps canonical Challenge.tasks directly into RafiqatCriterion[] (1-to-1 by task.id). */
+export const mapChallengeTasksToCriteria = (challenge?: Challenge | null): RafiqatCriterion[] => {
+  if (!challenge || !Array.isArray(challenge.tasks)) return [];
+  const updatedAt = challenge.updatedAt || challenge.createdAt || new Date().toISOString();
+  return challenge.tasks
+    .filter((t: any) => t && (t.id || t.name || t.title))
+    .map((t: any, idx: number) => {
+      const id = String(t.id || `task-${idx + 1}`);
+      const label = String(t.name || t.title || `مهمة ${idx + 1}`);
+      const maxPts = Math.max(0, Number(t.maxPoints ?? t.points ?? 0));
+      return {
+        id,
+        ruleKey: id,
+        label,
+        maxPoints: maxPts,
+        syncSource: inferTaskSyncSource(t),
+        archived: false,
+        isDefault: false,
+        updatedAt
+      };
+    });
+};
+
+/** Maps RafiqatCriterion[] back into canonical ChallengeTask[] (preserving task IDs). */
+export const mapCriteriaToChallengeTasks = (criteria: RafiqatCriterion[]): ChallengeTask[] => {
+  return (criteria || [])
+    .filter(c => c && !c.archived)
+    .map(c => ({
+      id: c.id || c.ruleKey,
+      title: c.label,
+      name: c.label,
+      description: '',
+      targetCount: 1,
+      points: Math.max(0, Number(c.maxPoints) || 0),
+      maxPoints: Math.max(0, Number(c.maxPoints) || 0),
+      syncSource: c.syncSource || 'none'
+    }));
+};
+
+export const getChallengeHijriMonthKey = (challenge?: Challenge | null): string => {
+  const iso = challenge?.startDate || challenge?.endDate || getTodayISO();
+  const parts = isoToHijriPartsSafe(iso);
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}`;
+};
+
+export const getChallengeEffectiveCap = (challenge?: Challenge | null): number => {
+  if (!challenge) return THURSDAY_STUDENT_POINT_CAP;
+  if (challenge.type === 'thursday_challenge' || !challenge.type) {
+    return THURSDAY_STUDENT_POINT_CAP;
+  }
+  const tasksSum = (challenge.tasks || []).reduce(
+    (s: number, t: any) => s + Math.max(0, Number(t?.maxPoints ?? t?.points ?? 0)),
+    0
+  );
+  return Math.max(tasksSum, Number(challenge.maxTotalPoints || 0), THURSDAY_STUDENT_POINT_CAP);
+};
+
+/**
+ * Derives per-student rule scores DIRECTLY from canonical StudentChallengeSubmission[]
+ * for a given Challenge — single source of truth, zero duplicate state.
+ */
+export const deriveStudentScoresFromSubmissions = (params: {
+  challenge: Challenge;
+  criteria: RafiqatCriterion[];
+  submissions: StudentChallengeSubmission[];
+  eligibleStudentIds?: Set<string>;
+}): Record<string, Record<string, RafiqatStudentRuleScore>> => {
+  const { challenge, criteria, submissions, eligibleStudentIds } = params;
+  const result: Record<string, Record<string, RafiqatStudentRuleScore>> = {};
+
+  const subByStudent = new Map<string, StudentChallengeSubmission>();
+  (submissions || []).forEach(sub => {
+    if (!sub || sub.challengeId !== challenge.id) return;
+    if (eligibleStudentIds && !eligibleStudentIds.has(sub.studentId)) return;
+    const prev = subByStudent.get(sub.studentId);
+    const prevTs = Date.parse(prev?.updatedAt || prev?.evaluatedAt || '') || 0;
+    const nextTs = Date.parse(sub.updatedAt || sub.evaluatedAt || '') || 0;
+    if (!prev || nextTs >= prevTs) {
+      subByStudent.set(sub.studentId, sub);
+    }
+  });
+
+  subByStudent.forEach((sub, studentId) => {
+    const map: Record<string, RafiqatStudentRuleScore> = {};
+    const isNotCompleted = sub.status === 'not_completed';
+    const rawTasks = Array.isArray(sub.tasksCompleted) ? sub.tasksCompleted : [];
+    const taskObjMap = new Map<string, any>();
+    const legacyIdSet = new Set<string>();
+    rawTasks.forEach((entry: any) => {
+      if (typeof entry === 'string') {
+        legacyIdSet.add(entry);
+      } else if (entry && typeof entry === 'object' && entry.taskId) {
+        taskObjMap.set(String(entry.taskId), entry);
+      }
+    });
+
+    criteria.forEach(crit => {
+      const found = taskObjMap.get(crit.id) || taskObjMap.get(crit.ruleKey);
+      const isLegacyHit = legacyIdSet.has(crit.id) || legacyIdSet.has(crit.ruleKey);
+      const label = crit.label || '';
+      const isEarlyTask =
+        crit.syncSource === 'attendance_early_prep' ||
+        label.includes('المبكر') ||
+        label.includes('التحضير');
+      const isPeerTask =
+        label.includes('الرفيقة') ||
+        label.includes('الثنائية') ||
+        label.includes('المراجعة');
+
+      if (isNotCompleted) {
+        map[crit.ruleKey] = {
+          ruleKey: crit.ruleKey,
+          points: 0,
+          completed: false,
+          source: found?.source === 'attendance_sync' ? 'attendance_sync' : 'manual',
+          manualOverride: Boolean(found?.manualOverride),
+          updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+        };
+        return;
+      }
+
+      if (found) {
+        const completed = Boolean(found.completed);
+        const rawPts = Number(found.earnedPoints ?? (completed ? crit.maxPoints : 0));
+        const clamped = completed ? Math.min(crit.maxPoints, Math.max(0, Number.isFinite(rawPts) ? rawPts : 0)) : 0;
+        map[crit.ruleKey] = {
+          ruleKey: crit.ruleKey,
+          points: clamped,
+          completed: completed && clamped > 0,
+          source: found.source === 'attendance_sync' ? 'attendance_sync' : 'manual',
+          manualOverride: Boolean(found.manualOverride),
+          syncedAttendanceId: found.syncedAttendanceId,
+          syncedDate: found.syncedDate,
+          updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+        };
+        return;
+      }
+
+      if (isLegacyHit) {
+        map[crit.ruleKey] = {
+          ruleKey: crit.ruleKey,
+          points: crit.maxPoints,
+          completed: crit.maxPoints > 0,
+          source: 'manual',
+          updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+        };
+        return;
+      }
+
+      // Legacy fallback ONLY when this specific task entry wasn't recorded yet in tasksCompleted
+      if (isEarlyTask && ((sub.earlyPrepPointsEarned ?? 0) > 0 || sub.earlyAchievementCompleted)) {
+        const pts = Math.min(crit.maxPoints, Math.max(0, Number(sub.earlyPrepPointsEarned || crit.maxPoints)));
+        map[crit.ruleKey] = {
+          ruleKey: crit.ruleKey,
+          points: pts,
+          completed: pts > 0,
+          source: 'manual',
+          updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+        };
+        return;
+      }
+
+      if (isPeerTask && sub.peerReviewEvaluation?.jointRevisionCompleted) {
+        map[crit.ruleKey] = {
+          ruleKey: crit.ruleKey,
+          points: crit.maxPoints,
+          completed: crit.maxPoints > 0,
+          source: 'manual',
+          updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+        };
+        return;
+      }
+
+      map[crit.ruleKey] = {
+        ruleKey: crit.ruleKey,
+        points: 0,
+        completed: false,
+        source: 'manual',
+        updatedAt: sub.updatedAt || sub.evaluatedAt || ''
+      };
+    });
+
+    result[studentId] = map;
+  });
+
+  return result;
+};
+
+/**
+ * Computes a student's earned total for a canonical Challenge (strictly capped at 60 for Thursday).
+ */
+export const computeCanonicalStudentTotal = (params: {
+  challenge: Challenge;
+  criteria: RafiqatCriterion[];
+  studentScoreMap?: Record<string, RafiqatStudentRuleScore>;
+  submission?: StudentChallengeSubmission;
+  cap?: number;
+}): number => {
+  const { challenge, criteria, studentScoreMap, submission, cap = THURSDAY_STUDENT_POINT_CAP } = params;
+  if (submission?.status === 'not_completed') return 0;
+  if (criteria.length === 0) {
+    const raw = Number(submission?.totalPointsEarned || 0);
+    return Math.round(Math.min(cap, Math.max(0, raw)) * 100) / 100;
+  }
+  let sum = 0;
+  criteria.forEach(c => {
+    const entry = studentScoreMap?.[c.ruleKey];
+    if (!entry) return;
+    const pts = Math.min(c.maxPoints, Math.max(0, Number(entry.points) || 0));
+    if (entry.completed && pts > 0) sum += pts;
+  });
+  return Math.round(Math.min(cap, sum) * 100) / 100;
+};
+
+/**
+ * Pure in-memory attendance overlay onto canonical Thursday rule scores.
+ * Shows live "تحضير مبكر" / "حاضر" synced credits without spamming Firestore writes!
+ */
+export const overlayAttendanceOntoChallengeScores = (params: {
+  challenge: Challenge;
+  criteria: RafiqatCriterion[];
+  baseScores: Record<string, Record<string, RafiqatStudentRuleScore>>;
+  students: Student[];
+  attendanceRecords: AttendanceRecord[];
+}): Record<string, Record<string, RafiqatStudentRuleScore>> => {
+  const { challenge, criteria, baseScores, students, attendanceRecords } = params;
+  const syncable = criteria.filter(c => c.syncSource && c.syncSource !== 'none');
+  if (syncable.length === 0 || students.length === 0 || attendanceRecords.length === 0) {
+    return baseScores;
+  }
+  const start = challenge.startDate || '';
+  const end = challenge.endDate || start;
+  const inRange = (d?: string) => {
+    if (!d) return false;
+    if (start && d < start) return false;
+    if (end && d > end) return false;
+    return true;
+  };
+
+  const attByStudent = new Map<string, AttendanceRecord[]>();
+  attendanceRecords.forEach(rec => {
+    if (!rec || !rec.studentId || !inRange(rec.date)) return;
+    const list = attByStudent.get(rec.studentId) || [];
+    list.push(rec);
+    attByStudent.set(rec.studentId, list);
+  });
+
+  const merged: Record<string, Record<string, RafiqatStudentRuleScore>> = { ...baseScores };
+
+  students.forEach(st => {
+    const recs = attByStudent.get(st.id);
+    if (!recs || recs.length === 0) return;
+    const presentRecs = recs.filter(r => r.status === 'present');
+    const earlyRec = presentRecs.find(r => Boolean(r.earlyPrepCardSent));
+    const presentRec = earlyRec || presentRecs[0] || recs.find(r => r.status === 'late');
+    const stMap = { ...(merged[st.id] || {}) };
+    let touched = false;
+
+    syncable.forEach(crit => {
+      const existing = stMap[crit.ruleKey];
+      if (existing?.manualOverride) return;
+      if (crit.syncSource === 'attendance_early_prep' && earlyRec) {
+        if (!existing?.completed || (existing?.points ?? 0) < crit.maxPoints) {
+          stMap[crit.ruleKey] = {
+            ruleKey: crit.ruleKey,
+            points: crit.maxPoints,
+            completed: true,
+            source: 'attendance_sync',
+            manualOverride: false,
+            syncedAttendanceId: earlyRec.id,
+            syncedDate: earlyRec.date,
+            updatedAt: earlyRec.recordedAt || ''
+          };
+          touched = true;
+        }
+      } else if (crit.syncSource === 'attendance_present_only' && presentRec) {
+        if (!existing?.completed || (existing?.points ?? 0) < crit.maxPoints) {
+          stMap[crit.ruleKey] = {
+            ruleKey: crit.ruleKey,
+            points: crit.maxPoints,
+            completed: true,
+            source: 'attendance_sync',
+            manualOverride: false,
+            syncedAttendanceId: presentRec.id,
+            syncedDate: presentRec.date,
+            updatedAt: presentRec.recordedAt || ''
+          };
+          touched = true;
+        }
+      }
+    });
+
+    if (touched) {
+      merged[st.id] = stMap;
+    }
+  });
+
+  return merged;
+};
+
+/**
+ * Builds a canonical StudentChallengeSubmission payload from Rafiqat rule scores,
+ * preserving full bi-directional parity with ChallengesView.
+ */
+export const buildCanonicalSubmissionFromScores = (params: {
+  challenge: Challenge;
+  criteria: RafiqatCriterion[];
+  student: Student;
+  studentScoreMap: Record<string, RafiqatStudentRuleScore>;
+  existingSub?: StudentChallengeSubmission;
+  trackId: string;
+  hijriDate: string;
+  hijriDateLabel: string;
+}): Partial<StudentChallengeSubmission> => {
+  const { challenge, criteria, student, studentScoreMap, existingSub, trackId, hijriDate, hijriDateLabel } = params;
+  const cap = getChallengeEffectiveCap(challenge);
+
+  let tasksSum = 0;
+  let earlyPoints = 0;
+  let peerDone = false;
+
+  const tasksCompleted = criteria.map(crit => {
+    const entry = studentScoreMap[crit.ruleKey];
+    const pts = entry?.completed ? Math.min(crit.maxPoints, Math.max(0, Number(entry.points) || 0)) : 0;
+    const completed = Boolean(entry?.completed && pts > 0);
+    if (completed) tasksSum += pts;
+
+    const label = crit.label || '';
+    if (crit.syncSource === 'attendance_early_prep' || label.includes('المبكر') || label.includes('التحضير')) {
+      if (completed) earlyPoints += pts;
+    }
+    if (label.includes('الرفيقة') || label.includes('الثنائية') || label.includes('المراجعة')) {
+      if (completed) peerDone = true;
+    }
+
+    return {
+      taskId: crit.id,
+      completed,
+      earnedPoints: completed ? pts : 0,
+      ...(entry?.source ? { source: entry.source } : {}),
+      ...(entry?.manualOverride !== undefined ? { manualOverride: entry.manualOverride } : {}),
+      ...(entry?.syncedAttendanceId ? { syncedAttendanceId: entry.syncedAttendanceId } : {}),
+      ...(entry?.syncedDate ? { syncedDate: entry.syncedDate } : {})
+    };
+  });
+
+  const finalTotal = Number(Math.min(cap, tasksSum).toFixed(2));
+  const anyCompleted = tasksCompleted.some(t => t.completed);
+
+  return {
+    ...(existingSub || {}),
+    challengeId: challenge.id,
+    studentId: student.id,
+    trackId: student.trackId || trackId || challenge.trackId,
+    status: anyCompleted ? 'completed' : 'not_completed',
+    hijriDate: existingSub?.hijriDate || hijriDate,
+    hijriDateLabel: existingSub?.hijriDateLabel || hijriDateLabel,
+    partnerStudentId: student.partnerStudentId ?? existingSub?.partnerStudentId,
+    partnerStudentName: student.partnerStudentName ?? existingSub?.partnerStudentName,
+    tasksCompleted,
+    earlyPrepPointsEarned: earlyPoints,
+    earlyAchievementCompleted: earlyPoints > 0,
+    peerReviewEvaluation: {
+      ...(existingSub?.peerReviewEvaluation || {}),
+      jointRevisionCompleted: peerDone,
+      commitmentScore: existingSub?.peerReviewEvaluation?.commitmentScore ?? (peerDone ? 2 : 0),
+      detectedErrorsScore: existingSub?.peerReviewEvaluation?.detectedErrorsScore ?? (peerDone ? 2 : 0),
+      correctionScore: existingSub?.peerReviewEvaluation?.correctionScore ?? (peerDone ? 1 : 0),
+      collaborationScore: existingSub?.peerReviewEvaluation?.collaborationScore ?? (peerDone ? 1 : 0),
+      onTimeScore: existingSub?.peerReviewEvaluation?.onTimeScore ?? (peerDone ? 2 : 0),
+      totalEarned: finalTotal,
+      notes: existingSub?.peerReviewEvaluation?.notes || ''
+    },
+    totalPointsEarned: finalTotal
   };
 };

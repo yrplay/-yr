@@ -21,39 +21,62 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
-  Unlink
+  Unlink,
+  Copy
 } from 'lucide-react';
 import {
   AttendanceRecord,
+  Challenge,
   Circle,
   InstitutionSettings,
   RafiqatAlUnsConfig,
   RafiqatCriterion,
+  RafiqatHonorCardConfig,
   RafiqatPeriodRecord,
   RafiqatPhaseKey,
+  RafiqatReplacementPair,
   RafiqatStudentRuleScore,
   Student,
-  Track
+  StudentChallengeSubmission,
+  Track,
+  User
 } from '../types';
 import { CANONICAL_HIJRI_MONTHS } from '../services/subscriptionMath';
 import { HIJRI_MONTHS, HIJRI_YEARS, getHijriMonthLength, getHijriParts, getTodayISO } from '../utils/hijriDate';
 import {
   RAFIQAT_PHASES,
+  THURSDAY_STUDENT_POINT_CAP,
+  buildCanonicalSubmissionFromScores,
+  buildHonorCardGlobalPresetKey,
+  buildHonorCardPeriodKey,
   buildRafiqatPeriodId,
   buildRafiqatPairs,
+  cloneCriteriaAsDraft,
+  computeCanonicalStudentTotal,
   computeMaxPointsForCriteria,
   computeStudentPeriodTotal,
+  createIndependentThursdayPeriod,
+  deduplicateLeaderboardDuos,
+  deriveStudentScoresFromSubmissions,
   ensureRafiqatAlUnsConfig,
   formatHijriDisplay,
+  getChallengeHijriMonthKey,
+  getEffectiveCriteriaByPeriodId,
   getEffectiveCriteriaForPeriod,
-  getOrCreatePeriodRecord,
+  getOrCreatePeriodRecordById,
   getPhasePointCap,
   hijriPartsToIsoSafe,
   isoToHijriPartsSafe,
+  listAllThursdayPeriods,
+  listThursdayPeriodIds,
+  mapChallengeTasksToCriteria,
+  mapCriteriaToChallengeTasks,
+  overlayAttendanceOntoChallengeScores,
   partitionRafiqatRoster,
   stripRafiqatUndefinedDeep,
   syncAttendanceIntoRafiqatPeriod
 } from '../utils/rafiqatAlUns';
+import { RafiqatHonorCardStudioModal } from './RafiqatHonorCardStudioModal';
 
 interface RafiqatAlUnsModuleProps {
   trackId: string;
@@ -61,7 +84,15 @@ interface RafiqatAlUnsModuleProps {
   tracks: Track[];
   allStudents: Student[];
   circles: Circle[];
+  staffUsers?: User[];
   attendanceRecords: AttendanceRecord[];
+  challenges?: Challenge[];
+  selectedChallengeId?: string;
+  onSelectChallenge?: (id: string) => void;
+  studentChallengeSubmissions?: StudentChallengeSubmission[];
+  onCreateChallenge?: (challenge: Partial<Challenge>) => Promise<Challenge | undefined>;
+  onUpdateChallenge?: (id: string, challenge: Partial<Challenge>) => Promise<void>;
+  onSaveChallengeSubmission?: (sub: Partial<StudentChallengeSubmission>) => Promise<any>;
   settings: InstitutionSettings;
   defaultDate: string;
   isPrivacyMode: boolean;
@@ -153,7 +184,15 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
   tracks,
   allStudents,
   circles,
+  staffUsers = [],
   attendanceRecords,
+  challenges = [],
+  selectedChallengeId = '',
+  onSelectChallenge,
+  studentChallengeSubmissions = [],
+  onCreateChallenge,
+  onUpdateChallenge,
+  onSaveChallengeSubmission,
   settings,
   defaultDate,
   isPrivacyMode,
@@ -169,6 +208,22 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     buildMonthKey(activeYear, activeMonth)
   );
   const [activeView, setActiveView] = useState<RafiqatPhaseKey | 'leaderboard'>('phase1_thursday');
+  const [selectedThursdayId, setSelectedThursdayId] = useState<string>('');
+  const [showNewThursdayForm, setShowNewThursdayForm] = useState<boolean>(false);
+  const [newThursdayIso, setNewThursdayIso] = useState<string>(() => defaultDate || getTodayISO());
+  const [newThursdayTitle, setNewThursdayTitle] = useState<string>('');
+  const [newThursdayIdea, setNewThursdayIdea] = useState<string>('');
+  const [showCopyDraftPicker, setShowCopyDraftPicker] = useState<boolean>(false);
+
+  const [studioOpen, setStudioOpen] = useState<boolean>(false);
+  const [studioInitialPairKey, setStudioInitialPairKey] = useState<string | null>(null);
+
+  const [showAddReplacementForm, setShowAddReplacementForm] = useState<boolean>(false);
+  const [repStudentAId, setRepStudentAId] = useState<string>('');
+  const [repStudentBId, setRepStudentBId] = useState<string>('');
+  const [repLabel, setRepLabel] = useState<string>('');
+  const [repIsPrimary, setRepIsPrimary] = useState<boolean>(false);
+
   const [circleFilter, setCircleFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showCriteriaEditor, setShowCriteriaEditor] = useState<boolean>(false);
@@ -208,24 +263,114 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     RAFIQAT_PHASES.find(p => p.key === activePhaseKey) || RAFIQAT_PHASES[0];
   const activePhaseCap = getPhasePointCap(activePhaseKey);
 
-  const activePeriodId = useMemo(
-    () => buildRafiqatPeriodId(selectedMonthKey, activePhaseKey),
-    [selectedMonthKey, activePhaseKey]
+  // Independent Thursday sessions list for the selected Hijri month
+  const monthThursdayIds = useMemo(
+    () => listThursdayPeriodIds(draftConfig, selectedMonthKey),
+    [draftConfig, selectedMonthKey]
   );
+
+  const allSavedThursdays = useMemo(
+    () => listAllThursdayPeriods(draftConfig),
+    [draftConfig]
+  );
+
+  useEffect(() => {
+    if (!monthThursdayIds.includes(selectedThursdayId)) {
+      setSelectedThursdayId(monthThursdayIds[0] || buildRafiqatPeriodId(selectedMonthKey, 'phase1_thursday'));
+    }
+  }, [monthThursdayIds, selectedThursdayId, selectedMonthKey]);
+
+  const activePeriodId = useMemo(() => {
+    if (activePhaseKey === 'phase1_thursday') {
+      return selectedThursdayId && monthThursdayIds.includes(selectedThursdayId)
+        ? selectedThursdayId
+        : monthThursdayIds[0] || buildRafiqatPeriodId(selectedMonthKey, 'phase1_thursday');
+    }
+    return buildRafiqatPeriodId(selectedMonthKey, activePhaseKey);
+  }, [activePhaseKey, selectedThursdayId, monthThursdayIds, selectedMonthKey]);
 
   const activePeriod = useMemo(
-    () => getOrCreatePeriodRecord(draftConfig, selectedMonthKey, activePhaseKey, defaultDate || getTodayISO()),
-    [draftConfig, selectedMonthKey, activePhaseKey, defaultDate]
+    () => getOrCreatePeriodRecordById(draftConfig, activePeriodId, selectedMonthKey, activePhaseKey, defaultDate || getTodayISO()),
+    [draftConfig, activePeriodId, selectedMonthKey, activePhaseKey, defaultDate]
   );
 
-  const activeCriteria = useMemo(
-    () => getEffectiveCriteriaForPeriod(draftConfig, selectedMonthKey, activePhaseKey),
-    [draftConfig, selectedMonthKey, activePhaseKey]
+  // =====================================================================
+  // Single Source of Truth: Canonical Active Thursday Challenges (Mishkat)
+  // =====================================================================
+  const activeTrackChallenges = useMemo(() => {
+    return (challenges || []).filter(
+      ch =>
+        ch &&
+        !ch.archived &&
+        !ch.isArchived &&
+        ch.status !== 'archived' &&
+        (!ch.trackId || ch.trackId === trackId)
+    );
+  }, [challenges, trackId]);
+
+  const monthThursdayChallenges = useMemo(() => {
+    const inMonth = activeTrackChallenges.filter(
+      ch => getChallengeHijriMonthKey(ch) === selectedMonthKey
+    );
+    return inMonth.length > 0 ? inMonth : activeTrackChallenges;
+  }, [activeTrackChallenges, selectedMonthKey]);
+
+  const activeCanonicalChallenge: Challenge | null = useMemo(() => {
+    if (monthThursdayChallenges.length === 0) return null;
+    return (
+      monthThursdayChallenges.find(ch => ch.id === selectedChallengeId) ||
+      monthThursdayChallenges.find(ch => ch.type === 'thursday_challenge') ||
+      monthThursdayChallenges[0] ||
+      null
+    );
+  }, [monthThursdayChallenges, selectedChallengeId]);
+
+  const isCanonicalThursdayMode =
+    activePhaseKey === 'phase1_thursday' && Boolean(activeCanonicalChallenge);
+
+  const canonicalCriteria = useMemo(
+    () => (activeCanonicalChallenge ? mapChallengeTasksToCriteria(activeCanonicalChallenge) : []),
+    [activeCanonicalChallenge]
   );
+
+  const periodCriteria = useMemo(
+    () => getEffectiveCriteriaByPeriodId(draftConfig, activePeriodId, activePhaseKey),
+    [draftConfig, activePeriodId, activePhaseKey]
+  );
+
+  const activeCriteria = isCanonicalThursdayMode ? canonicalCriteria : periodCriteria;
 
   const maxPointsPerStudent = useMemo(
-    () => computeMaxPointsForCriteria(activeCriteria, activePhaseKey),
-    [activeCriteria, activePhaseKey]
+    () => (isCanonicalThursdayMode ? THURSDAY_STUDENT_POINT_CAP : getPhasePointCap(activePhaseKey)),
+    [isCanonicalThursdayMode, activePhaseKey]
+  );
+
+  // Local smooth text inputs for canonical Thursday title/idea (committed on blur / enter)
+  const [canonicalMetaDraft, setCanonicalMetaDraft] = useState<{ title: string; idea: string }>({
+    title: '',
+    idea: ''
+  });
+  useEffect(() => {
+    if (activeCanonicalChallenge) {
+      setCanonicalMetaDraft({
+        title: activeCanonicalChallenge.title || '',
+        idea: activeCanonicalChallenge.description || ''
+      });
+    }
+  }, [activeCanonicalChallenge?.id, activeCanonicalChallenge?.title, activeCanonicalChallenge?.description]);
+
+  const studioPeriodKey = isCanonicalThursdayMode && activeCanonicalChallenge
+    ? activeCanonicalChallenge.id
+    : activeView === 'leaderboard'
+      ? `${selectedMonthKey}::leaderboard`
+      : activePeriodId;
+  const canonicalStudioPeriodKey = useMemo(
+    () => buildHonorCardPeriodKey(trackId, studioPeriodKey),
+    [trackId, studioPeriodKey]
+  );
+  const canonicalStudioPresetKey = useMemo(
+    () => buildHonorCardGlobalPresetKey(trackId),
+    [trackId]
   );
 
   // Strict Mishkat, Active Circle & Monthly Enrollment Isolation + Cross-Track Quarantine
@@ -241,6 +386,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
         periodScores: activePeriod.studentScores
       }),
     [trackId, selectedMonthKey, allStudents, circles, tracks, settings, activePeriod.studentScores]
+  );
+
+  const eligibleStudentIds = useMemo(
+    () => new Set(eligibleStudents.map(s => s.id)),
+    [eligibleStudents]
   );
 
   const effectiveCircleFilter =
@@ -262,33 +412,90 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     });
   }, [eligibleStudents, effectiveCircleFilter, searchQuery]);
 
-  const pairs = useMemo(
-    () => buildRafiqatPairs(filteredStudents, activeMishkatCircles),
-    [filteredStudents, activeMishkatCircles]
+  const allMonthPairs = useMemo(
+    () => buildRafiqatPairs(eligibleStudents, activeMishkatCircles, draftConfig.replacementPairs || []),
+    [eligibleStudents, activeMishkatCircles, draftConfig.replacementPairs]
   );
 
-  const allMonthPairs = useMemo(
-    () => buildRafiqatPairs(eligibleStudents, activeMishkatCircles),
-    [eligibleStudents, activeMishkatCircles]
-  );
+  const pairs = useMemo(() => {
+    const filteredIds = new Set(filteredStudents.map(s => s.id));
+    if (effectiveCircleFilter === 'all' && !searchQuery.trim()) {
+      return allMonthPairs;
+    }
+    return allMonthPairs.filter(
+      p => filteredIds.has(p.studentA.id) || (p.studentB && filteredIds.has(p.studentB.id))
+    );
+  }, [allMonthPairs, filteredStudents, effectiveCircleFilter, searchQuery]);
 
   // Scoped Mishkat attendance records ONLY (never cross-track!)
   const scopedAttendance = useMemo(() => {
-    const eligibleIds = new Set(eligibleStudents.map(s => s.id));
     return (attendanceRecords || []).filter(
-      a => a && eligibleIds.has(a.studentId)
+      a => a && eligibleStudentIds.has(a.studentId)
     );
-  }, [attendanceRecords, eligibleStudents]);
+  }, [attendanceRecords, eligibleStudentIds]);
 
-  // Automatic, silent, idempotent Attendance-to-Challenges sync in the background
+  // Live canonical Thursday submission map keyed by studentId (ZERO dual storage!)
+  const canonicalSubmissionByStudent = useMemo(() => {
+    const map = new Map<string, StudentChallengeSubmission>();
+    if (!activeCanonicalChallenge) return map;
+    (studentChallengeSubmissions || []).forEach(sub => {
+      if (!sub || sub.challengeId !== activeCanonicalChallenge.id) return;
+      if (!eligibleStudentIds.has(sub.studentId)) return;
+      const prev = map.get(sub.studentId);
+      const prevTs = Date.parse(prev?.updatedAt || prev?.evaluatedAt || '') || 0;
+      const nextTs = Date.parse(sub.updatedAt || sub.evaluatedAt || '') || 0;
+      if (!prev || nextTs >= prevTs) {
+        map.set(sub.studentId, sub);
+      }
+    });
+    return map;
+  }, [activeCanonicalChallenge, studentChallengeSubmissions, eligibleStudentIds]);
+
+  // Live canonical Thursday scores derived DIRECTLY from StudentChallengeSubmission[] + in-memory attendance sync
+  const canonicalThursdayScores = useMemo(() => {
+    if (!activeCanonicalChallenge) return {} as Record<string, Record<string, RafiqatStudentRuleScore>>;
+    const base = deriveStudentScoresFromSubmissions({
+      challenge: activeCanonicalChallenge,
+      criteria: canonicalCriteria,
+      submissions: studentChallengeSubmissions,
+      eligibleStudentIds
+    });
+    return overlayAttendanceOntoChallengeScores({
+      challenge: activeCanonicalChallenge,
+      criteria: canonicalCriteria,
+      baseScores: base,
+      students: eligibleStudents,
+      attendanceRecords: scopedAttendance
+    });
+  }, [activeCanonicalChallenge, canonicalCriteria, studentChallengeSubmissions, eligibleStudentIds, eligibleStudents, scopedAttendance]);
+
+  const activeStudentScores = isCanonicalThursdayMode
+    ? canonicalThursdayScores
+    : (activePeriod.studentScores || {});
+
+  const getStudentTotalForActive = (studentId: string): number => {
+    if (isCanonicalThursdayMode && activeCanonicalChallenge) {
+      return computeCanonicalStudentTotal({
+        challenge: activeCanonicalChallenge,
+        criteria: canonicalCriteria,
+        studentScoreMap: canonicalThursdayScores[studentId],
+        submission: canonicalSubmissionByStudent.get(studentId),
+        cap: THURSDAY_STUDENT_POINT_CAP
+      });
+    }
+    return computeStudentPeriodTotal(activePeriod, activeCriteria, studentId, activePhaseKey);
+  };
+
+  // Automatic, silent, idempotent Attendance-to-Challenges sync for Weeks 2–4 (legacy period records)
   useEffect(() => {
+    if (isCanonicalThursdayMode) return;
     if (activePeriod.finalized) return;
     if (eligibleStudents.length === 0) return;
 
     const result = syncAttendanceIntoRafiqatPeriod({
       trackId,
       period: activePeriod,
-      criteria: activeCriteria,
+      criteria: periodCriteria,
       students: eligibleStudents,
       attendanceRecords: scopedAttendance,
       startDate: activePeriod.startDate,
@@ -303,7 +510,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
           ...prev.periods,
           [activePeriodId]: {
             ...result.nextPeriod,
-            criteriaSnapshot: activeCriteria,
+            criteriaSnapshot: periodCriteria,
             updatedAt: now
           }
         },
@@ -311,6 +518,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
       }));
     }
   }, [
+    isCanonicalThursdayMode,
     trackId,
     activePeriodId,
     activePeriod.startDate,
@@ -318,13 +526,13 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     activePeriod.finalized,
     eligibleStudents,
     scopedAttendance,
-    activeCriteria
+    periodCriteria
   ]);
 
   const mutateActivePeriod = (updater: (rec: RafiqatPeriodRecord) => RafiqatPeriodRecord) => {
     const now = new Date().toISOString();
     setDraftConfig(prev => {
-      const current = getOrCreatePeriodRecord(prev, selectedMonthKey, activePhaseKey, defaultDate || getTodayISO());
+      const current = getOrCreatePeriodRecordById(prev, activePeriodId, selectedMonthKey, activePhaseKey, defaultDate || getTodayISO());
       const nextRec = updater(current);
       return {
         ...prev,
@@ -334,7 +542,9 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
             ...nextRec,
             criteriaSnapshot: nextRec.finalized
               ? nextRec.criteriaSnapshot
-              : getEffectiveCriteriaForPeriod(prev, selectedMonthKey, activePhaseKey),
+              : nextRec.criteriaSnapshot?.length > 0
+                ? nextRec.criteriaSnapshot
+                : getEffectiveCriteriaByPeriodId(prev, activePeriodId, activePhaseKey),
             updatedAt: now
           }
         },
@@ -364,9 +574,64 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     });
   };
 
+  const persistCanonicalChallengeTasks = async (nextCriteria: RafiqatCriterion[]) => {
+    if (!activeCanonicalChallenge || !onUpdateChallenge) return;
+    const nextTasks = mapCriteriaToChallengeTasks(nextCriteria);
+    const tasksSum = nextTasks.reduce((s, t) => s + Math.max(0, Number(t.maxPoints ?? t.points ?? 0)), 0);
+    const earlyTask = nextTasks.find(
+      t => t.syncSource === 'attendance_early_prep' || String(t.name || '').includes('المبكر')
+    );
+    await onUpdateChallenge(activeCanonicalChallenge.id, {
+      tasks: nextTasks,
+      maxTotalPoints: tasksSum > 0 ? Math.min(THURSDAY_STUDENT_POINT_CAP, tasksSum) : activeCanonicalChallenge.maxTotalPoints,
+      ...(earlyTask ? { earlyPrepPoints: earlyTask.maxPoints ?? earlyTask.points } : {})
+    });
+  };
+
+  const persistCanonicalStudentScores = async (
+    studentId: string,
+    nextStudentMap: Record<string, RafiqatStudentRuleScore>
+  ) => {
+    if (!activeCanonicalChallenge || !onSaveChallengeSubmission) return;
+    const studentObj = eligibleStudents.find(s => s.id === studentId);
+    if (!studentObj) return;
+    const dateIso = activeCanonicalChallenge.startDate || defaultDate || getTodayISO();
+    const payload = buildCanonicalSubmissionFromScores({
+      challenge: activeCanonicalChallenge,
+      criteria: canonicalCriteria,
+      student: studentObj,
+      studentScoreMap: nextStudentMap,
+      existingSub: canonicalSubmissionByStudent.get(studentId),
+      trackId,
+      hijriDate: dateIso,
+      hijriDateLabel: formatHijriDisplay(dateIso)
+    });
+    await onSaveChallengeSubmission(payload);
+  };
+
   const handleToggleRule = (studentId: string, criterion: RafiqatCriterion) => {
-    if (activePeriod.finalized) return;
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
     const now = new Date().toISOString();
+
+    if (isCanonicalThursdayMode && activeCanonicalChallenge && onSaveChallengeSubmission) {
+      const stMap = { ...(canonicalThursdayScores[studentId] || {}) };
+      const existing = stMap[criterion.ruleKey];
+      const nextCompleted = !(existing?.completed && (existing.points ?? 0) > 0);
+      const isSyncedRule = criterion.syncSource && criterion.syncSource !== 'none';
+      stMap[criterion.ruleKey] = {
+        ruleKey: criterion.ruleKey,
+        points: nextCompleted ? criterion.maxPoints : 0,
+        completed: nextCompleted,
+        source: existing?.source === 'attendance_sync' && !isSyncedRule ? existing.source : 'manual',
+        manualOverride: Boolean(isSyncedRule),
+        syncedAttendanceId: existing?.syncedAttendanceId,
+        syncedDate: existing?.syncedDate,
+        updatedAt: now
+      };
+      void persistCanonicalStudentScores(studentId, stMap);
+      return;
+    }
+
     mutateActivePeriod(rec => {
       const stMap = { ...(rec.studentScores[studentId] || {}) };
       const existing = stMap[criterion.ruleKey];
@@ -395,9 +660,28 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
   };
 
   const handleSetRulePoints = (studentId: string, criterion: RafiqatCriterion, rawValue: number) => {
-    if (activePeriod.finalized) return;
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
     const clamped = Math.min(criterion.maxPoints, Math.max(0, Number.isFinite(rawValue) ? rawValue : 0));
     const now = new Date().toISOString();
+
+    if (isCanonicalThursdayMode && activeCanonicalChallenge && onSaveChallengeSubmission) {
+      const stMap = { ...(canonicalThursdayScores[studentId] || {}) };
+      const existing = stMap[criterion.ruleKey];
+      const isSyncedRule = criterion.syncSource && criterion.syncSource !== 'none';
+      stMap[criterion.ruleKey] = {
+        ruleKey: criterion.ruleKey,
+        points: clamped,
+        completed: clamped > 0,
+        source: 'manual',
+        manualOverride: Boolean(isSyncedRule),
+        syncedAttendanceId: existing?.syncedAttendanceId,
+        syncedDate: existing?.syncedDate,
+        updatedAt: now
+      };
+      void persistCanonicalStudentScores(studentId, stMap);
+      return;
+    }
+
     mutateActivePeriod(rec => {
       const stMap = { ...(rec.studentScores[studentId] || {}) };
       const existing = stMap[criterion.ruleKey];
@@ -423,7 +707,29 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
   };
 
   const handleReleaseOverride = (studentId: string, criterion: RafiqatCriterion) => {
-    if (activePeriod.finalized) return;
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
+
+    if (isCanonicalThursdayMode && activeCanonicalChallenge && onSaveChallengeSubmission) {
+      const stMap = { ...(canonicalThursdayScores[studentId] || {}) };
+      if (stMap[criterion.ruleKey]) {
+        stMap[criterion.ruleKey] = {
+          ...stMap[criterion.ruleKey],
+          manualOverride: false
+        };
+      }
+      const studentObj = eligibleStudents.find(s => s.id === studentId);
+      if (!studentObj) return;
+      const reSynced = overlayAttendanceOntoChallengeScores({
+        challenge: activeCanonicalChallenge,
+        criteria: canonicalCriteria,
+        baseScores: { [studentId]: stMap },
+        students: [studentObj],
+        attendanceRecords: scopedAttendance
+      });
+      void persistCanonicalStudentScores(studentId, reSynced[studentId] || stMap);
+      return;
+    }
+
     mutateActivePeriod(rec => {
       const stMap = { ...(rec.studentScores[studentId] || {}) };
       if (stMap[criterion.ruleKey]) {
@@ -462,14 +768,17 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
   const templateField: 'phase1Criteria' | 'phase2Criteria' =
     activePhaseKey === 'phase1_thursday' ? 'phase1Criteria' : 'phase2Criteria';
 
+  const isEditingThursdayIndependent = activePhaseKey === 'phase1_thursday';
+
   const handleSaveCriterionEdit = (id: string) => {
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
     const cleanLabel = editingCriterionDraft.label.trim();
     if (!cleanLabel) return;
     const pts = Math.max(0, Number(editingCriterionDraft.maxPoints) || 0);
     const now = new Date().toISOString();
-    setDraftConfig(prev => ({
-      ...prev,
-      [templateField]: prev[templateField].map(c =>
+
+    if (isCanonicalThursdayMode) {
+      const nextCrits = canonicalCriteria.map(c =>
         c.id === id
           ? {
               ...c,
@@ -479,33 +788,86 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
               updatedAt: now
             }
           : c
-      ),
-      updatedAt: now
-    }));
+      );
+      void persistCanonicalChallengeTasks(nextCrits);
+      setEditingCriterionId(null);
+      return;
+    }
+
+    if (isEditingThursdayIndependent) {
+      mutateActivePeriod(rec => ({
+        ...rec,
+        criteriaSnapshot: (rec.criteriaSnapshot || activeCriteria).map(c =>
+          c.id === id
+            ? {
+                ...c,
+                label: cleanLabel,
+                maxPoints: pts,
+                syncSource: editingCriterionDraft.syncSource,
+                updatedAt: now
+              }
+            : c
+        )
+      }));
+    } else {
+      setDraftConfig(prev => ({
+        ...prev,
+        [templateField]: prev[templateField].map(c =>
+          c.id === id
+            ? {
+                ...c,
+                label: cleanLabel,
+                maxPoints: pts,
+                syncSource: editingCriterionDraft.syncSource,
+                updatedAt: now
+              }
+            : c
+        ),
+        updatedAt: now
+      }));
+      setIsDirty(true);
+    }
     setEditingCriterionId(null);
-    setIsDirty(true);
   };
 
   const handleArchiveCriterion = (id: string) => {
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
     const now = new Date().toISOString();
-    setDraftConfig(prev => ({
-      ...prev,
-      [templateField]: prev[templateField].map(c =>
-        c.id === id ? { ...c, archived: true, updatedAt: now } : c
-      ),
-      updatedAt: now
-    }));
-    setIsDirty(true);
+
+    if (isCanonicalThursdayMode) {
+      const nextCrits = canonicalCriteria.filter(c => c.id !== id);
+      void persistCanonicalChallengeTasks(nextCrits);
+      return;
+    }
+
+    if (isEditingThursdayIndependent) {
+      mutateActivePeriod(rec => ({
+        ...rec,
+        criteriaSnapshot: (rec.criteriaSnapshot || activeCriteria).map(c =>
+          c.id === id ? { ...c, archived: true, updatedAt: now } : c
+        )
+      }));
+    } else {
+      setDraftConfig(prev => ({
+        ...prev,
+        [templateField]: prev[templateField].map(c =>
+          c.id === id ? { ...c, archived: true, updatedAt: now } : c
+        ),
+        updatedAt: now
+      }));
+      setIsDirty(true);
+    }
   };
 
   const handleAddCriterion = () => {
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
     const cleanLabel = newCriterionDraft.label.trim();
     if (!cleanLabel) return;
     const pts = Math.max(0, Number(newCriterionDraft.maxPoints) || 0);
     const now = new Date().toISOString();
-    const ruleKey = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const ruleKey = `t-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const nextItem: RafiqatCriterion = {
-      id: `rc-${Date.now()}`,
+      id: ruleKey,
       ruleKey,
       label: cleanLabel,
       maxPoints: pts,
@@ -514,14 +876,189 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
       isDefault: false,
       updatedAt: now
     };
-    setDraftConfig(prev => ({
-      ...prev,
-      [templateField]: [...prev[templateField], nextItem],
-      updatedAt: now
-    }));
+
+    if (isCanonicalThursdayMode) {
+      void persistCanonicalChallengeTasks([...canonicalCriteria, nextItem]);
+      setNewCriterionDraft({ label: '', maxPoints: '5', syncSource: 'none' });
+      setShowAddCriterionRow(false);
+      return;
+    }
+
+    if (isEditingThursdayIndependent) {
+      mutateActivePeriod(rec => ({
+        ...rec,
+        criteriaSnapshot: [...(rec.criteriaSnapshot || activeCriteria), nextItem]
+      }));
+    } else {
+      setDraftConfig(prev => ({
+        ...prev,
+        [templateField]: [...prev[templateField], nextItem],
+        updatedAt: now
+      }));
+      setIsDirty(true);
+    }
     setNewCriterionDraft({ label: '', maxPoints: '5', syncSource: 'none' });
     setShowAddCriterionRow(false);
+  };
+
+  const handleCreateIndependentThursday = async () => {
+    const iso = newThursdayIso || getTodayISO();
+    if (onCreateChallenge) {
+      const defaultTasks = mapCriteriaToChallengeTasks(draftConfig.phase1Criteria);
+      const tasksSum = defaultTasks.reduce((s, t) => s + Math.max(0, Number(t.maxPoints ?? t.points ?? 0)), 0);
+      const created = await onCreateChallenge({
+        trackId,
+        title: newThursdayTitle.trim() || `تحدي الخميس ${formatHijriDisplay(iso)}`,
+        type: 'thursday_challenge',
+        description: newThursdayIdea.trim(),
+        startDate: iso,
+        endDate: iso,
+        maxTotalPoints: tasksSum > 0 ? Math.min(THURSDAY_STUDENT_POINT_CAP, tasksSum) : THURSDAY_STUDENT_POINT_CAP,
+        earlyPrepPoints: 5,
+        includesPeerReview: true,
+        tasks: defaultTasks
+      });
+      if (created?.id && onSelectChallenge) {
+        onSelectChallenge(created.id);
+      }
+      setNewThursdayTitle('');
+      setNewThursdayIdea('');
+      setShowNewThursdayForm(false);
+      return;
+    }
+
+    const newRec = createIndependentThursdayPeriod({
+      monthKey: selectedMonthKey,
+      thursdayIso: iso,
+      title: newThursdayTitle,
+      idea: newThursdayIdea
+    });
+    const now = new Date().toISOString();
+    setDraftConfig(prev => ({
+      ...prev,
+      periods: {
+        ...prev.periods,
+        [newRec.periodId]: prev.periods?.[newRec.periodId] || newRec
+      },
+      updatedAt: now
+    }));
+    setSelectedThursdayId(newRec.periodId);
+    setNewThursdayTitle('');
+    setNewThursdayIdea('');
+    setShowNewThursdayForm(false);
     setIsDirty(true);
+  };
+
+  const handleCopyPreviousThursdayDraft = (sourceId: string) => {
+    if (!isCanonicalThursdayMode && activePeriod.finalized) return;
+
+    if (isCanonicalThursdayMode && activeCanonicalChallenge) {
+      const sourceCh = activeTrackChallenges.find(ch => ch.id === sourceId);
+      const sourceCriteria = sourceCh
+        ? mapChallengeTasksToCriteria(sourceCh)
+        : (draftConfig.periods?.[sourceId]?.criteriaSnapshot || []);
+      if (sourceCriteria.length === 0) return;
+      const cloned = cloneCriteriaAsDraft(sourceCriteria);
+      void persistCanonicalChallengeTasks(cloned);
+      setShowCopyDraftPicker(false);
+      setFeedback({
+        type: 'success',
+        message: 'تم نسخ بنود الخميس السابق إلى هذا التحدي فوراً ✓'
+      });
+      return;
+    }
+
+    const sourceRec = draftConfig.periods?.[sourceId];
+    if (!sourceRec || !Array.isArray(sourceRec.criteriaSnapshot)) return;
+    const cloned = cloneCriteriaAsDraft(sourceRec.criteriaSnapshot);
+    mutateActivePeriod(rec => ({
+      ...rec,
+      criteriaSnapshot: cloned
+    }));
+    setShowCopyDraftPicker(false);
+    setFeedback({
+      type: 'success',
+      message: 'تم نسخ بنود الخميس السابق كمسودة مستقلة قابلة للتعديل ✓'
+    });
+  };
+
+  const handleAddReplacementPair = () => {
+    if (!repStudentAId || !repStudentBId || repStudentAId === repStudentBId) return;
+    const now = new Date().toISOString();
+    const newPair: RafiqatReplacementPair = {
+      id: `rp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      studentAId: repStudentAId,
+      studentBId: repStudentBId,
+      label: repLabel.trim() || 'ثنائية بديلة مؤقتة',
+      isPrimary: repIsPrimary,
+      createdAt: now
+    };
+    setDraftConfig(prev => ({
+      ...prev,
+      replacementPairs: [...(prev.replacementPairs || []), newPair],
+      updatedAt: now
+    }));
+    setRepStudentAId('');
+    setRepStudentBId('');
+    setRepLabel('');
+    setRepIsPrimary(false);
+    setShowAddReplacementForm(false);
+    setIsDirty(true);
+    setFeedback({
+      type: 'success',
+      message: 'تمت إضافة الثنائية البديلة وتضمينها في التحدي وبطاقات التكريم ✓'
+    });
+  };
+
+  const handleRemoveReplacementPair = (replacementId: string) => {
+    const now = new Date().toISOString();
+    setDraftConfig(prev => ({
+      ...prev,
+      replacementPairs: (prev.replacementPairs || []).filter(rp => rp.id !== replacementId),
+      updatedAt: now
+    }));
+    setIsDirty(true);
+  };
+
+  const handleSaveHonorCardConfig = async (
+    cfg: RafiqatHonorCardConfig,
+    scope: 'global' | 'period',
+    targetKey?: string
+  ) => {
+    const now = new Date().toISOString();
+    const cleanedCfg: RafiqatHonorCardConfig = stripRafiqatUndefinedDeep({
+      ...cfg,
+      presetId: scope === 'global' ? (targetKey || canonicalStudioPresetKey) : cfg.presetId,
+      updatedAt: now
+    });
+    const periodMapKey = targetKey || canonicalStudioPeriodKey;
+
+    const mergedPeriodCards = {
+      ...(persistedConfig.honorCardConfigsByPeriod || {}),
+      ...(draftConfig.honorCardConfigsByPeriod || {}),
+      ...(scope === 'period' ? { [periodMapKey]: cleanedCfg } : {})
+    };
+
+    const nextConfig: RafiqatAlUnsConfig = stripRafiqatUndefinedDeep({
+      ...draftConfig,
+      ...(scope === 'period'
+        ? {
+            honorCardConfigsByPeriod: mergedPeriodCards
+          }
+        : {
+            honorCardConfig: cleanedCfg,
+            ...(Object.keys(mergedPeriodCards).length > 0
+              ? { honorCardConfigsByPeriod: mergedPeriodCards }
+              : {})
+          }),
+      updatedAt: now
+    });
+
+    setDraftConfig(nextConfig);
+    const res = await onUpdateSettings({ rafiqatAlUns: nextConfig }, true);
+    if (res && !res.cloudSynced && !res.queuedOffline && res.error) {
+      throw new Error(res.error);
+    }
   };
 
   const handleSaveToCloud = async () => {
@@ -563,20 +1100,66 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     }
   };
 
-  // Monthly Leaderboard strictly using eligible Mishkat students only!
+  // Monthly Leaderboard strictly using eligible Mishkat students across live canonical Thursday challenges + Weeks 2–4!
   const monthlyLeaderboard = useMemo(() => {
-    const phaseSnapshots = RAFIQAT_PHASES.map(phase => {
-      const rec = draftConfig.periods?.[buildRafiqatPeriodId(selectedMonthKey, phase.key)];
+    const useCanonicalThursdays = monthThursdayChallenges.length > 0;
+
+    const canonicalThursdayEntries = useCanonicalThursdays
+      ? monthThursdayChallenges.map(ch => {
+          const crits = mapChallengeTasksToCriteria(ch);
+          const base = deriveStudentScoresFromSubmissions({
+            challenge: ch,
+            criteria: crits,
+            submissions: studentChallengeSubmissions,
+            eligibleStudentIds
+          });
+          const scores = overlayAttendanceOntoChallengeScores({
+            challenge: ch,
+            criteria: crits,
+            baseScores: base,
+            students: eligibleStudents,
+            attendanceRecords: scopedAttendance
+          });
+          const subMap = new Map<string, StudentChallengeSubmission>();
+          (studentChallengeSubmissions || []).forEach(sub => {
+            if (sub && sub.challengeId === ch.id && eligibleStudentIds.has(sub.studentId)) {
+              subMap.set(sub.studentId, sub);
+            }
+          });
+          return { challenge: ch, crits, scores, subMap, maxPts: THURSDAY_STUDENT_POINT_CAP };
+        })
+      : [];
+
+    const legacyThursdaySnapshots = !useCanonicalThursdays
+      ? monthThursdayIds.map(pid => {
+          const rec = draftConfig.periods?.[pid];
+          const crits = getEffectiveCriteriaByPeriodId(draftConfig, pid, 'phase1_thursday');
+          return {
+            phaseKey: 'phase1_thursday' as RafiqatPhaseKey,
+            rec,
+            crits,
+            maxPts: getPhasePointCap('phase1_thursday')
+          };
+        })
+      : [];
+
+    const weekSnapshots = RAFIQAT_PHASES.filter(p => p.key !== 'phase1_thursday').map(phase => {
+      const pid = buildRafiqatPeriodId(selectedMonthKey, phase.key);
+      const rec = draftConfig.periods?.[pid];
       const crits = getEffectiveCriteriaForPeriod(draftConfig, selectedMonthKey, phase.key);
       return {
-        phase,
+        phaseKey: phase.key,
         rec,
         crits,
-        maxPts: computeMaxPointsForCriteria(crits, phase.key)
+        maxPts: getPhasePointCap(phase.key)
       };
     });
 
-    const totalPossiblePerStudent = phaseSnapshots.reduce((s, p) => s + p.maxPts, 0);
+    const totalPossiblePerStudent =
+      (useCanonicalThursdays
+        ? canonicalThursdayEntries.reduce((s, e) => s + e.maxPts, 0)
+        : legacyThursdaySnapshots.reduce((s, p) => s + p.maxPts, 0)) +
+      weekSnapshots.reduce((s, p) => s + p.maxPts, 0);
 
     const individualRows = eligibleStudents
       .map(st => {
@@ -587,11 +1170,33 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
           phase2_week4: 0
         };
         let total = 0;
-        phaseSnapshots.forEach(({ phase, rec, crits }) => {
-          const pts = computeStudentPeriodTotal(rec, crits, st.id, phase.key);
-          byPhase[phase.key] = pts;
+
+        if (useCanonicalThursdays) {
+          canonicalThursdayEntries.forEach(({ challenge, crits, scores, subMap }) => {
+            const pts = computeCanonicalStudentTotal({
+              challenge,
+              criteria: crits,
+              studentScoreMap: scores[st.id],
+              submission: subMap.get(st.id),
+              cap: THURSDAY_STUDENT_POINT_CAP
+            });
+            byPhase.phase1_thursday += pts;
+            total += pts;
+          });
+        } else {
+          legacyThursdaySnapshots.forEach(({ rec, crits }) => {
+            const pts = computeStudentPeriodTotal(rec, crits, st.id, 'phase1_thursday');
+            byPhase.phase1_thursday += pts;
+            total += pts;
+          });
+        }
+
+        weekSnapshots.forEach(({ phaseKey, rec, crits }) => {
+          const pts = computeStudentPeriodTotal(rec, crits, st.id, phaseKey);
+          byPhase[phaseKey] += pts;
           total += pts;
         });
+
         return {
           student: st,
           circleName: activeMishkatCircles.find(c => c.id === st.circleId)?.name || 'غير محدد',
@@ -604,7 +1209,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
 
     const scoreByStudent = new Map(individualRows.map(r => [r.student.id, r]));
 
-    const duoRows = allMonthPairs
+    const rawDuoRows = allMonthPairs
       .filter(p => !p.isUnpaired && p.studentB)
       .map(p => {
         const a = scoreByStudent.get(p.studentA.id);
@@ -621,10 +1226,15 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
           totalA,
           totalB,
           combined,
-          maxCombined
+          maxCombined,
+          isReplacement: p.isReplacement,
+          replacementLabel: p.replacementLabel,
+          isPrimary: p.isPrimary
         };
-      })
-      .sort((a, b) => b.combined - a.combined);
+      });
+
+    // Generic deduplication: never double-count any multi-paired student in monthly pairs leaderboard!
+    const duoRows = deduplicateLeaderboardDuos(rawDuoRows);
 
     return {
       individualRows,
@@ -633,7 +1243,18 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
       topIndividual: individualRows[0] || null,
       totalPossiblePerStudent
     };
-  }, [draftConfig, selectedMonthKey, eligibleStudents, activeMishkatCircles, allMonthPairs]);
+  }, [
+    draftConfig,
+    selectedMonthKey,
+    monthThursdayIds,
+    monthThursdayChallenges,
+    studentChallengeSubmissions,
+    eligibleStudentIds,
+    eligibleStudents,
+    scopedAttendance,
+    activeMishkatCircles,
+    allMonthPairs
+  ]);
 
   const monthOptions = useMemo(
     () =>
@@ -648,8 +1269,8 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
     monthOptions.find(m => m.key === selectedMonthKey)?.label || selectedMonthKey;
 
   const renderStudentScoreBox = (student: Student) => {
-    const stScores = activePeriod.studentScores?.[student.id] || {};
-    const total = computeStudentPeriodTotal(activePeriod, activeCriteria, student.id, activePhaseKey);
+    const stScores = activeStudentScores[student.id] || {};
+    const total = getStudentTotalForActive(student.id);
     const pct = maxPointsPerStudent > 0 ? Math.min(100, Math.round((total / maxPointsPerStudent) * 100)) : 0;
 
     return (
@@ -667,7 +1288,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
             </span>
           </div>
           <div className="text-left shrink-0">
-            <span className={`font-mono font-bold text-sm text-[#8E5364] ${privacyBlur}`}>
+            <span
+              dir="ltr"
+              style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+              className={`inline-block font-mono font-bold text-sm text-[#8E5364] ${privacyBlur}`}
+            >
               {total} <span className="text-[10px] text-stone-400">/ {maxPointsPerStudent}</span>
             </span>
             <span className={`block text-[10px] font-bold text-[#2D5A43] ${privacyBlur}`}>{pct}%</span>
@@ -693,7 +1318,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
               >
                 <button
                   type="button"
-                  disabled={activePeriod.finalized}
+                  disabled={!isCanonicalThursdayMode && activePeriod.finalized}
                   onClick={() => handleToggleRule(student.id, crit)}
                   className="flex items-center gap-2 flex-1 min-w-0 text-right cursor-pointer disabled:cursor-not-allowed"
                 >
@@ -720,7 +1345,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {isOverridden && !activePeriod.finalized && (
+                  {isOverridden && (isCanonicalThursdayMode || !activePeriod.finalized) && (
                     <button
                       type="button"
                       onClick={() => handleReleaseOverride(student.id, crit)}
@@ -735,7 +1360,7 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                     min={0}
                     max={crit.maxPoints}
                     step="any"
-                    disabled={activePeriod.finalized}
+                    disabled={!isCanonicalThursdayMode && activePeriod.finalized}
                     value={currentPts}
                     onChange={e => handleSetRulePoints(student.id, crit, Number(e.target.value))}
                     className={`w-12 px-1.5 py-0.5 rounded-md bg-white border border-stone-200 text-center font-mono font-bold text-[11px] text-stone-800 disabled:bg-stone-100 ${privacyBlur}`}
@@ -782,6 +1407,18 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                 ))}
               </select>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStudioInitialPairKey(null);
+                setStudioOpen(true);
+              }}
+              className="h-9 px-3.5 rounded-xl bg-[#FBF3EE] hover:bg-[#F3E2D8] text-[#8E5364] border border-[#E5C9D0] text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Award className="w-3.5 h-3.5" />
+              <span>بطاقات التكريم</span>
+            </button>
 
             <button
               type="button"
@@ -933,7 +1570,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                       {monthlyLeaderboard.topDuo.studentB.name}
                     </div>
                     <span className="text-[11px] text-stone-500">{monthlyLeaderboard.topDuo.circleName}</span>
-                    <div className={`mt-1 px-4 py-1 rounded-full bg-[#FDF6F2] border border-[#E5C3B3] font-mono font-bold text-sm text-[#9A5643] ${privacyBlur}`}>
+                    <div
+                      dir="ltr"
+                      style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                      className={`mt-1 px-4 py-1 rounded-full bg-[#FDF6F2] border border-[#E5C3B3] font-mono font-bold text-sm text-[#9A5643] ${privacyBlur}`}
+                    >
                       {monthlyLeaderboard.topDuo.combined} / {monthlyLeaderboard.topDuo.maxCombined}
                     </div>
                   </>
@@ -953,7 +1594,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                       {monthlyLeaderboard.topIndividual.student.name}
                     </div>
                     <span className="text-[11px] text-stone-500">{monthlyLeaderboard.topIndividual.circleName}</span>
-                    <div className={`mt-1 px-4 py-1 rounded-full bg-[#FAF2F4] border border-[#E5C9D0] font-mono font-bold text-sm text-[#8E5364] ${privacyBlur}`}>
+                    <div
+                      dir="ltr"
+                      style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                      className={`mt-1 px-4 py-1 rounded-full bg-[#FAF2F4] border border-[#E5C9D0] font-mono font-bold text-sm text-[#8E5364] ${privacyBlur}`}
+                    >
                       {monthlyLeaderboard.topIndividual.total} / {monthlyLeaderboard.topIndividual.maxPossible}
                     </div>
                   </>
@@ -986,7 +1631,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                       <div className="flex items-center gap-1.5 mt-1 text-[10px] text-stone-500">
                         <span>{row.circleName}</span>
                         <span>•</span>
-                        <span className={`font-mono font-bold text-[#8E5364] ${privacyBlur}`}>
+                        <span
+                          dir="ltr"
+                          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                          className={`inline-block font-mono font-bold text-[#8E5364] ${privacyBlur}`}
+                        >
                           {row.combined} / {row.maxCombined}
                         </span>
                       </div>
@@ -1022,7 +1671,11 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                     <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-stone-500">
                       <span>{row.circleName}</span>
                       <span>•</span>
-                      <span className={`font-mono font-bold text-[#8E5364] ${privacyBlur}`}>
+                      <span
+                        dir="ltr"
+                        style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                        className={`inline-block font-mono font-bold text-[#8E5364] ${privacyBlur}`}
+                      >
                         {row.total} / {row.maxPossible}
                       </span>
                     </div>
@@ -1035,23 +1688,239 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
       ) : (
         /* عرض رصد المرحلة / الأسبوع */
         <div className="space-y-4">
+          {/* شريط خميس مستقل: التنقل بين تواريخ الخميس + عنوان/فكرة مستقلة + إضافة خميس جديد + نسخ بنود خميس سابق كمسودة */}
+          {activePhaseKey === 'phase1_thursday' && (
+            <div className="bg-white p-3.5 rounded-3xl border border-[#E2D5CC] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {monthThursdayChallenges.length > 0
+                    ? monthThursdayChallenges.map(ch => {
+                        const isActive = activeCanonicalChallenge?.id === ch.id;
+                        const label = ch.title || formatHijriDisplay(ch.startDate);
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => onSelectChallenge?.(ch.id)}
+                            className={`h-8 px-3 rounded-xl text-[11px] font-bold border inline-flex items-center gap-1.5 cursor-pointer transition ${
+                              isActive
+                                ? 'bg-[#8E5364] text-white border-[#8E5364]'
+                                : 'bg-[#FAF7F5] text-stone-700 border-[#E2D5CC] hover:border-[#8E5364]'
+                            }`}
+                          >
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })
+                    : monthThursdayIds.map((pid, idx) => {
+                        const rec = draftConfig.periods?.[pid];
+                        const isActive = pid === activePeriodId;
+                        const dateLabel = rec?.thursdayDate || rec?.startDate
+                          ? formatHijriDisplay(rec.thursdayDate || rec.startDate)
+                          : `خميس ${idx + 1}`;
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() => setSelectedThursdayId(pid)}
+                            className={`h-8 px-3 rounded-xl text-[11px] font-bold border inline-flex items-center gap-1.5 cursor-pointer transition ${
+                              isActive
+                                ? 'bg-[#8E5364] text-white border-[#8E5364]'
+                                : 'bg-[#FAF7F5] text-stone-700 border-[#E2D5CC] hover:border-[#8E5364]'
+                            }`}
+                          >
+                            {rec?.finalized && <Lock className="w-3 h-3 opacity-80" />}
+                            <span>{dateLabel}</span>
+                          </button>
+                        );
+                      })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canEditRules &&
+                    (activeTrackChallenges.length > 1 || allSavedThursdays.length > 0) &&
+                    (isCanonicalThursdayMode || !activePeriod.finalized) && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCopyDraftPicker(p => !p)}
+                        className="h-8 px-3 rounded-xl bg-[#FDF6F2] hover:bg-[#F7E9E1] text-[#9A5643] border border-[#E5C3B3] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>نسخ بنود خميس سابق كمسودة</span>
+                      </button>
+                    )}
+
+                  {canEditRules && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewThursdayIso(defaultDate || getTodayISO());
+                        setShowNewThursdayForm(p => !p);
+                      }}
+                      className="h-8 px-3 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>خميس جديد</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* اختيار خميس سابق لنسخ بنوده كمسودة */}
+              {showCopyDraftPicker && (isCanonicalThursdayMode || !activePeriod.finalized) && (
+                <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-2xl bg-[#FDF6F2] border border-[#E5C3B3] text-xs">
+                  {isCanonicalThursdayMode
+                    ? activeTrackChallenges
+                        .filter(ch => ch.id !== activeCanonicalChallenge?.id)
+                        .slice(0, 8)
+                        .map(ch => (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => handleCopyPreviousThursdayDraft(ch.id)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#8E5364] hover:text-white border border-[#E5C3B3] text-[11px] font-bold text-[#7A4B37] cursor-pointer transition"
+                          >
+                            {ch.title || formatHijriDisplay(ch.startDate)}
+                          </button>
+                        ))
+                    : allSavedThursdays
+                        .filter(p => p.periodId !== activePeriodId)
+                        .slice(0, 8)
+                        .map(p => (
+                          <button
+                            key={p.periodId}
+                            type="button"
+                            onClick={() => handleCopyPreviousThursdayDraft(p.periodId)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#8E5364] hover:text-white border border-[#E5C3B3] text-[11px] font-bold text-[#7A4B37] cursor-pointer transition"
+                          >
+                            {p.title || formatHijriDisplay(p.thursdayDate || p.startDate)}
+                          </button>
+                        ))}
+                  {(isCanonicalThursdayMode
+                    ? activeTrackChallenges.filter(ch => ch.id !== activeCanonicalChallenge?.id).length
+                    : allSavedThursdays.filter(p => p.periodId !== activePeriodId).length) === 0 && (
+                    <span className="text-[11px] text-stone-500">لا توجد خميسات سابقة محفوظة</span>
+                  )}
+                </div>
+              )}
+
+              {/* إضافة خميس جديد مستقل بتاريخ هجري وفكرة خاصة */}
+              {showNewThursdayForm && (
+                <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-[#FBF3EE] border border-[#E5C9D0] text-xs">
+                  <CompactHijriDateSelect
+                    label="التاريخ"
+                    valueIso={newThursdayIso}
+                    onChangeIso={setNewThursdayIso}
+                  />
+                  <input
+                    type="text"
+                    placeholder="عنوان وفكرة الخميس..."
+                    value={newThursdayTitle}
+                    onChange={e => setNewThursdayTitle(e.target.value)}
+                    className="flex-1 min-w-[180px] h-9 px-3 rounded-xl bg-white border border-[#E2D5CC] text-xs font-bold outline-hidden focus:border-[#8E5364]"
+                  />
+                  <input
+                    type="text"
+                    placeholder="وصف مختصر (اختياري)..."
+                    value={newThursdayIdea}
+                    onChange={e => setNewThursdayIdea(e.target.value)}
+                    className="flex-1 min-w-[180px] h-9 px-3 rounded-xl bg-white border border-[#E2D5CC] text-xs outline-hidden focus:border-[#8E5364]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreateIndependentThursday}
+                    className="h-9 px-4 rounded-xl bg-[#8E5364] text-white text-xs font-bold cursor-pointer"
+                  >
+                    إنشاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewThursdayForm(false)}
+                    className="h-9 px-3 rounded-xl bg-white text-stone-600 border border-stone-200 text-xs cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              )}
+
+              {/* عنوان وفكرة الخميس النشط (مرتبطة مباشرة بتحدي الخميس الرئيسي) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  disabled={!isCanonicalThursdayMode && activePeriod.finalized}
+                  placeholder="عنوان خميس الانطلاقة..."
+                  value={isCanonicalThursdayMode ? canonicalMetaDraft.title : (activePeriod.title || '')}
+                  onChange={e => {
+                    if (isCanonicalThursdayMode) {
+                      setCanonicalMetaDraft(prev => ({ ...prev, title: e.target.value }));
+                    } else {
+                      mutateActivePeriod(r => ({ ...r, title: e.target.value }));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (isCanonicalThursdayMode && activeCanonicalChallenge && onUpdateChallenge) {
+                      const nextTitle = canonicalMetaDraft.title.trim();
+                      if (nextTitle && nextTitle !== activeCanonicalChallenge.title) {
+                        void onUpdateChallenge(activeCanonicalChallenge.id, { title: nextTitle });
+                      }
+                    }
+                  }}
+                  className="h-9 px-3 rounded-xl bg-[#FAF7F5] border border-[#E2D5CC] text-xs font-bold text-stone-800 disabled:opacity-60 outline-hidden focus:border-[#8E5364]"
+                />
+                <input
+                  type="text"
+                  disabled={!isCanonicalThursdayMode && activePeriod.finalized}
+                  placeholder="فكرة أو محور هذا الخميس (اختياري)..."
+                  value={isCanonicalThursdayMode ? canonicalMetaDraft.idea : (activePeriod.idea || '')}
+                  onChange={e => {
+                    if (isCanonicalThursdayMode) {
+                      setCanonicalMetaDraft(prev => ({ ...prev, idea: e.target.value }));
+                    } else {
+                      mutateActivePeriod(r => ({ ...r, idea: e.target.value }));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (isCanonicalThursdayMode && activeCanonicalChallenge && onUpdateChallenge) {
+                      if (canonicalMetaDraft.idea !== (activeCanonicalChallenge.description || '')) {
+                        void onUpdateChallenge(activeCanonicalChallenge.id, { description: canonicalMetaDraft.idea });
+                      }
+                    }
+                  }}
+                  className="h-9 px-3 rounded-xl bg-[#FAF7F5] border border-[#E2D5CC] text-xs text-stone-700 disabled:opacity-60 outline-hidden focus:border-[#8E5364]"
+                />
+              </div>
+            </div>
+          )}
+
           {/* شريط التاريخ الهجري + سقف النقاط + أزرار تعديل البنود وتثبيت الأسبوع (بدون نصوص شرح أو زر مزامنة يدوي) */}
           <div className="bg-[#FAF7F5] p-4 rounded-3xl border border-[#E2D5CC] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <CompactHijriDateSelect
                 label="من"
-                valueIso={activePeriod.startDate}
-                disabled={activePeriod.finalized}
-                onChangeIso={iso => mutateActivePeriod(r => ({ ...r, startDate: iso }))}
+                valueIso={isCanonicalThursdayMode && activeCanonicalChallenge ? activeCanonicalChallenge.startDate : activePeriod.startDate}
+                disabled={!isCanonicalThursdayMode && activePeriod.finalized}
+                onChangeIso={iso => {
+                  if (isCanonicalThursdayMode && activeCanonicalChallenge && onUpdateChallenge) {
+                    void onUpdateChallenge(activeCanonicalChallenge.id, { startDate: iso });
+                  } else {
+                    mutateActivePeriod(r => ({ ...r, startDate: iso, thursdayDate: activePhaseKey === 'phase1_thursday' ? iso : r.thursdayDate }));
+                  }
+                }}
               />
               <CompactHijriDateSelect
                 label="إلى"
-                valueIso={activePeriod.endDate}
-                disabled={activePeriod.finalized}
-                onChangeIso={iso => mutateActivePeriod(r => ({ ...r, endDate: iso }))}
+                valueIso={isCanonicalThursdayMode && activeCanonicalChallenge ? activeCanonicalChallenge.endDate : activePeriod.endDate}
+                disabled={!isCanonicalThursdayMode && activePeriod.finalized}
+                onChangeIso={iso => {
+                  if (isCanonicalThursdayMode && activeCanonicalChallenge && onUpdateChallenge) {
+                    void onUpdateChallenge(activeCanonicalChallenge.id, { endDate: iso });
+                  } else {
+                    mutateActivePeriod(r => ({ ...r, endDate: iso }));
+                  }
+                }}
               />
               <span className="px-3 py-1.5 rounded-xl bg-white border border-[#E2D5CC] font-bold text-[#8E5364] whitespace-nowrap">
-                الحد الأقصى: <span className={`font-mono ${privacyBlur}`}>{activePhaseCap}</span>
+                الحد الأقصى: <span className={`font-mono ${privacyBlur}`}>{maxPointsPerStudent}</span>
               </span>
             </div>
 
@@ -1097,26 +1966,31 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
             </div>
           </div>
 
-          {/* لوحة تعديل البنود (بدون فقرات شرح مطولة) */}
+          {/* لوحة تعديل البنود (بدون فقرات شرح مطولة — تحمي الأسابيع المثبتة والخميسات الأخرى) */}
           {showCriteriaEditor && (
             <div className="bg-white p-4 sm:p-5 rounded-3xl border border-[#E5C9D0] shadow-xs space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2.5">
                 <h4 className="font-bold text-sm text-[#722F37]">
-                  {activePhaseMeta.phaseGroup === 1 ? 'بنود خميس الانطلاقة' : 'بنود المرحلة 2'}
+                  {isCanonicalThursdayMode && activeCanonicalChallenge
+                    ? activeCanonicalChallenge.title
+                    : activePhaseMeta.phaseGroup === 1
+                      ? (activePeriod.title || 'بنود خميس الانطلاقة')
+                      : 'بنود المرحلة 2'}
                 </h4>
-                <button
-                  type="button"
-                  onClick={() => setShowAddCriterionRow(true)}
-                  className="h-8 px-3 rounded-xl bg-[#FBF3EE] hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E5C9D0] text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>إضافة بند</span>
-                </button>
+                {(isCanonicalThursdayMode || !activePeriod.finalized) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCriterionRow(true)}
+                    className="h-8 px-3 rounded-xl bg-[#FBF3EE] hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E5C9D0] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة بند</span>
+                  </button>
+                )}
               </div>
 
               <div className="space-y-2">
-                {draftConfig[templateField]
-                  .filter(c => !c.archived)
+                {(isEditingThursdayIndependent ? activeCriteria : draftConfig[templateField].filter(c => !c.archived))
                   .map(crit => {
                     const isEditing = editingCriterionId === crit.id;
                     return (
@@ -1287,6 +2161,17 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
               ))}
             </select>
 
+            {canEditRules && (
+              <button
+                type="button"
+                onClick={() => setShowAddReplacementForm(p => !p)}
+                className="h-9 px-3 rounded-xl bg-[#FDF6F2] hover:bg-[#F7E9E1] text-[#9A5643] border border-[#E5C3B3] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>رفيقة بديلة</span>
+              </button>
+            )}
+
             <span className="text-[11px] font-bold text-stone-500 px-2">
               {formatHijriDisplay(activePeriod.startDate)}
               {activePeriod.startDate !== activePeriod.endDate &&
@@ -1294,20 +2179,92 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
             </span>
           </div>
 
+          {/* إضافة ثنائية بديلة مؤقتة لأي طالبتين نشطتين في مشكاة الغيم */}
+          {showAddReplacementForm && canEditRules && (
+            <div className="bg-[#FDF6F2] p-3.5 rounded-2xl border border-[#E5C3B3] flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={repStudentAId}
+                onChange={e => setRepStudentAId(e.target.value)}
+                className={`h-9 px-2.5 rounded-xl bg-white border border-[#E2D5CC] font-bold text-stone-700 min-w-[160px] flex-1 ${privacyBlur}`}
+                aria-label="الرفيقة الأولى"
+              >
+                <option value="">اختاري الطالبة الأولى...</option>
+                {eligibleStudents.map(st => (
+                  <option key={st.id} value={st.id}>
+                    {isPrivacyMode ? `طالبة (${st.code || '—'})` : st.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={repStudentBId}
+                onChange={e => setRepStudentBId(e.target.value)}
+                className={`h-9 px-2.5 rounded-xl bg-white border border-[#E2D5CC] font-bold text-stone-700 min-w-[160px] flex-1 ${privacyBlur}`}
+                aria-label="الرفيقة البديلة"
+              >
+                <option value="">اختاري الرفيقة البديلة...</option>
+                {eligibleStudents
+                  .filter(st => st.id !== repStudentAId)
+                  .map(st => (
+                    <option key={st.id} value={st.id}>
+                      {isPrivacyMode ? `طالبة (${st.code || '—'})` : st.name}
+                    </option>
+                  ))}
+              </select>
+
+              <input
+                type="text"
+                placeholder="مسمى الثنائية (اختياري)..."
+                value={repLabel}
+                onChange={e => setRepLabel(e.target.value)}
+                className="h-9 px-3 rounded-xl bg-white border border-[#E2D5CC] text-xs min-w-[150px] outline-hidden focus:border-[#8E5364]"
+              />
+
+              <label className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-xl bg-white border border-[#E2D5CC] font-bold text-stone-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={repIsPrimary}
+                  onChange={e => setRepIsPrimary(e.target.checked)}
+                  className="accent-[#8E5364] cursor-pointer"
+                />
+                <span>أساسية</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!repStudentAId || !repStudentBId || repStudentAId === repStudentBId}
+                onClick={handleAddReplacementPair}
+                className="h-9 px-4 rounded-xl bg-[#8E5364] hover:bg-[#744251] text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                إضافة
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowAddReplacementForm(false)}
+                className="h-9 px-3 rounded-xl bg-white border border-stone-200 text-stone-600 cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          )}
+
           {/* بطاقات الثنائيات */}
           <div className="space-y-3.5">
             {pairs.map(pair => {
-              const totalA = computeStudentPeriodTotal(activePeriod, activeCriteria, pair.studentA.id, activePhaseKey);
-              const totalB = pair.studentB
-                ? computeStudentPeriodTotal(activePeriod, activeCriteria, pair.studentB.id, activePhaseKey)
-                : 0;
+              const totalA = getStudentTotalForActive(pair.studentA.id);
+              const totalB = pair.studentB ? getStudentTotalForActive(pair.studentB.id) : 0;
               const combined = Math.round((totalA + totalB) * 100) / 100;
               const maxCombined = pair.studentB ? maxPointsPerStudent * 2 : maxPointsPerStudent;
 
               return (
                 <div
                   key={pair.pairKey}
-                  className="bg-[#FAF7F5] p-3.5 sm:p-4 rounded-3xl border border-[#E2D5CC] space-y-3"
+                  className={`p-3.5 sm:p-4 rounded-3xl border space-y-3 ${
+                    pair.isReplacement
+                      ? 'bg-[#FDF6F2] border-[#E5C3B3]'
+                      : 'bg-[#FAF7F5] border-[#E2D5CC]'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -1315,18 +2272,54 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
                         <UsersRound className="w-4 h-4" />
                       </span>
                       <div>
-                        <span className="font-bold text-xs sm:text-sm text-stone-900 block">
-                          {pair.isUnpaired ? 'طالبة منفردة' : 'ثنائية رفيقتا الأُنس'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-xs sm:text-sm text-stone-900">
+                            {pair.isUnpaired ? 'طالبة منفردة' : 'ثنائية رفيقتا الأُنس'}
+                          </span>
+                          {pair.isReplacement && (
+                            <span className="px-2 py-0.5 rounded-full bg-white border border-[#E5C3B3] text-[#9A5643] text-[10px] font-bold">
+                              {pair.replacementLabel || 'ثنائية بديلة'}
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-stone-500">{pair.circleName}</span>
                       </div>
                     </div>
 
-                    <div className="px-3 py-1 rounded-xl bg-white border border-[#E5C9D0] text-xs font-bold text-[#8E5364]">
-                      {pair.isUnpaired ? 'مجموع الطالبة: ' : 'مجموع الثنائية: '}
-                      <span className={`font-mono ${privacyBlur}`}>
-                        {combined} / {maxCombined}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEditRules && pair.replacementId && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveReplacementPair(pair.replacementId!)}
+                          title="إزالة الثنائية البديلة فقط (بدون حذف أي طالبة)"
+                          className="w-8 h-8 rounded-xl bg-white hover:bg-rose-50 text-stone-500 hover:text-rose-600 border border-[#E2D5CC] inline-flex items-center justify-center transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudioInitialPairKey(pair.pairKey);
+                          setStudioOpen(true);
+                        }}
+                        className="h-8 px-3 rounded-xl bg-white hover:bg-[#8E5364] text-[#8E5364] hover:text-white border border-[#E5C9D0] text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Award className="w-3.5 h-3.5" />
+                        <span>بطاقة تكريم</span>
+                      </button>
+
+                      <div className="px-3 py-1 rounded-xl bg-white border border-[#E5C9D0] text-xs font-bold text-[#8E5364]">
+                        {pair.isUnpaired ? 'مجموع الطالبة: ' : 'مجموع الثنائية: '}
+                        <span
+                          dir="ltr"
+                          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+                          className={`inline-block font-mono ${privacyBlur}`}
+                        >
+                          {combined} / {maxCombined}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -1346,6 +2339,78 @@ export const RafiqatAlUnsModule: React.FC<RafiqatAlUnsModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* استوديو بطاقات التكريم لكل ثنائية */}
+      <RafiqatHonorCardStudioModal
+        isOpen={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        initialPairKey={studioInitialPairKey}
+        pairs={activeView === 'leaderboard' ? allMonthPairs : pairs}
+        circles={activeMishkatCircles}
+        staffUsers={staffUsers}
+        trackName={trackName}
+        periodId={studioPeriodKey}
+        periodLabel={
+          activeView === 'leaderboard'
+            ? `حصاد ${selectedMonthLabel}`
+            : isCanonicalThursdayMode && activeCanonicalChallenge
+              ? activeCanonicalChallenge.title || activePhaseMeta.label
+              : activePeriod.title || activePhaseMeta.label
+        }
+        hijriDateLabel={
+          activeView === 'leaderboard'
+            ? selectedMonthLabel
+            : formatHijriDisplay(
+                isCanonicalThursdayMode && activeCanonicalChallenge
+                  ? activeCanonicalChallenge.startDate
+                  : activePeriod.startDate
+              )
+        }
+        hijriMonthLabel={selectedMonthLabel}
+        getPairScores={pair => {
+          if (activeView === 'leaderboard') {
+            const rowA = monthlyLeaderboard.individualRows.find(r => r.student.id === pair.studentA.id);
+            const rowB = pair.studentB
+              ? monthlyLeaderboard.individualRows.find(r => r.student.id === pair.studentB!.id)
+              : undefined;
+            const totalA = rowA?.total ?? 0;
+            const totalB = rowB?.total ?? 0;
+            const maxEach = monthlyLeaderboard.totalPossiblePerStudent;
+            return {
+              totalA,
+              totalB,
+              combined: Math.round((totalA + totalB) * 100) / 100,
+              maxCombined: pair.studentB ? maxEach * 2 : maxEach,
+              maxEach
+            };
+          }
+          const totalA = getStudentTotalForActive(pair.studentA.id);
+          const totalB = pair.studentB ? getStudentTotalForActive(pair.studentB.id) : 0;
+          return {
+            totalA,
+            totalB,
+            combined: Math.round((totalA + totalB) * 100) / 100,
+            maxCombined: pair.studentB ? maxPointsPerStudent * 2 : maxPointsPerStudent,
+            maxEach: maxPointsPerStudent
+          };
+        }}
+        settings={settings}
+        trackId={trackId}
+        canonicalPeriodKey={canonicalStudioPeriodKey}
+        presetId={canonicalStudioPresetKey}
+        savedConfig={draftConfig.honorCardConfig || persistedConfig.honorCardConfig}
+        savedPeriodConfig={
+          draftConfig.honorCardConfigsByPeriod?.[canonicalStudioPeriodKey] ||
+          draftConfig.honorCardConfigsByPeriod?.[studioPeriodKey] ||
+          draftConfig.honorCardConfigsByPeriod?.[buildHonorCardPeriodKey(trackId, activePeriodId)] ||
+          draftConfig.honorCardConfigsByPeriod?.[activePeriodId] ||
+          persistedConfig.honorCardConfigsByPeriod?.[canonicalStudioPeriodKey] ||
+          persistedConfig.honorCardConfigsByPeriod?.[studioPeriodKey] ||
+          persistedConfig.honorCardConfigsByPeriod?.[activePeriodId]
+        }
+        onSaveConfig={handleSaveHonorCardConfig}
+        isPrivacyMode={isPrivacyMode}
+      />
     </div>
   );
 };

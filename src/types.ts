@@ -772,6 +772,7 @@ export interface ChallengeTask {
   targetCount: number;
   points: number;
   maxPoints?: number;
+  syncSource?: 'none' | 'attendance_early_prep' | 'attendance_present_only';
 }
 
 export type ChallengeType =
@@ -1511,16 +1512,112 @@ export interface RafiqatStudentRuleScore {
   updatedAt: string;
 }
 
+export type RafiqatCardElementKey =
+  | 'logo'
+  | 'academy'
+  | 'banner'
+  | 'meta'
+  | 'period'
+  | 'studentA'
+  | 'heart'
+  | 'studentB'
+  | 'combinedScore'
+  | 'quote'
+  | 'notes'
+  | 'signoff';
+
+export interface RafiqatCardElementTransform {
+  x: number;
+  y: number;
+  scale?: number;
+  fontSize?: number;
+}
+
+export interface RafiqatCardCustomText {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  fontSize: number;
+  color: string;
+  bold?: boolean;
+  bgColor?: string;
+}
+
+export interface RafiqatCardColors {
+  outerBg: string;
+  innerBg: string;
+  outerBorder: string;
+  innerBorder: string;
+  bannerBg: string;
+  bannerText: string;
+  pillBg: string;
+  pillBorder: string;
+  pillText: string;
+  studentBg: string;
+  studentBorder: string;
+  studentText: string;
+  scoreBg: string;
+  scoreBorder: string;
+  scoreText: string;
+  dividerColor: string;
+  academyText: string;
+  footerText: string;
+  signoffText: string;
+  cornerColor: string;
+}
+
+export interface RafiqatHonorCardConfig {
+  theme: 'classic_warm' | 'burgundy_royal' | 'sage_serenity';
+  fontFamily: 'thmanyah' | 'quran' | 'naskh' | 'modern';
+  scale: number; // 0.8 to 1.25
+  headerTitle: string;
+  footerQuote: string;
+  showIndividualScores: boolean;
+  showCombinedScore: boolean;
+  supervisorOverride?: string;
+  teacherOverride?: string;
+  // Extended manual text controls
+  academyName?: string;
+  metaTextOverride?: string;
+  periodTextOverride?: string;
+  studentALabel?: string;
+  studentBLabel?: string;
+  soloLabel?: string;
+  combinedScoreLabel?: string;
+  soloScoreLabel?: string;
+  teacherLabel?: string;
+  supervisorLabel?: string;
+  notesText?: string;
+  // Full color freedom
+  colors?: Partial<RafiqatCardColors>;
+  // Freeform drag/resize/fontSize transforms
+  transforms?: Partial<Record<RafiqatCardElementKey, RafiqatCardElementTransform>>;
+  // User-added custom text layers
+  customTexts?: RafiqatCardCustomText[];
+  // Hidden / removed core card elements (non-destructive visual override)
+  hiddenElementKeys?: RafiqatCardElementKey[];
+  // Visual-only per-pair display name overrides (never modifies student docs)
+  pairNameOverrides?: Record<string, { nameA?: string; nameB?: string }>;
+  // Canonical global preset key (when saved globally)
+  presetId?: string;
+  updatedAt?: string;
+}
+
 export interface RafiqatPeriodRecord {
-  periodId: string; // e.g., "1448-07::phase1_thursday"
+  periodId: string; // e.g., "1448-07::phase1_thursday" or "1448-07::phase1_thursday::2027-01-07"
   monthKey: string; // e.g., "1448-07"
   phaseKey: RafiqatPhaseKey;
   label: string;
+  /** Optional independent Thursday title & idea */
+  title?: string;
+  idea?: string;
+  thursdayDate?: string; // ISO YYYY-MM-DD for independent Thursday sessions
   startDate: string; // ISO YYYY-MM-DD
   endDate: string;   // ISO YYYY-MM-DD
   finalized?: boolean;
   finalizedAt?: string;
-  /** Immutable snapshot of criteria used for this period (protects finalized past weeks from future edits) */
+  /** Immutable snapshot of criteria used for this period (protects locked/past weeks from future edits) */
   criteriaSnapshot: RafiqatCriterion[];
   /** Student scores indexed by studentId -> ruleKey -> entry */
   studentScores: Record<string, Record<string, RafiqatStudentRuleScore>>;
@@ -1529,12 +1626,27 @@ export interface RafiqatPeriodRecord {
   updatedAt: string;
 }
 
+export interface RafiqatReplacementPair {
+  id: string;
+  studentAId: string;
+  studentBId: string;
+  label?: string;
+  isPrimary?: boolean;
+  createdAt: string;
+}
+
 export interface RafiqatAlUnsConfig {
   /** Active/future editable criteria templates */
   phase1Criteria: RafiqatCriterion[];
   phase2Criteria: RafiqatCriterion[];
   /** Saved period records keyed by periodId */
   periods: Record<string, RafiqatPeriodRecord>;
+  /** Temporary / replacement pairs applicable generically to any eligible Mishkat students */
+  replacementPairs?: RafiqatReplacementPair[];
+  /** Saved Honor Card Studio global default customization */
+  honorCardConfig?: RafiqatHonorCardConfig;
+  /** Optional per-period/week saved Honor Card Studio layouts */
+  honorCardConfigsByPeriod?: Record<string, RafiqatHonorCardConfig>;
   updatedAt: string;
 }
 

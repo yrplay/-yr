@@ -17,20 +17,27 @@ import {
   isSaqaaTrack,
   deduplicateStudentsByName
 } from '../types';
-import { formatHijriDate, formatHijriShort, formatHijriDateTime, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
+import { formatHijriDate, formatHijriShort, formatHijriDateTime, getHijriParts, getTodayISO, HijriDateNavigationBar, parseDateInput } from '../utils/hijriDate';
 import {
   normalizeActiveTrackId,
   getTrackScopedChallenges,
-  studentBelongsToTrack
+  studentBelongsToTrack,
+  resolveStudentTrackId
 } from '../services/trackScope';
 import { RafiqatAlUnsModule } from '../components/RafiqatAlUnsModule';
+import {
+  getChallengeEffectiveCap,
+  isActiveNonArchivedCircle,
+  isStrictMishkatTrackId,
+  isStudentEnrolledInMonth
+} from '../utils/rafiqatAlUns';
 
 export const ChallengesView: React.FC = () => {
   const {
     challenges, studentChallengeSubmissions, students, circles, tracks,
     createChallenge, updateChallenge, archiveChallenge, restoreChallenge, deleteChallenge,
     saveChallengeSubmission, toggleChallengeEarlyAchievement, toggleChallengeWeeklyStar,
-    currentUser, quickModalAction, clearQuickModal, settings, updateSettings, isPrivacyMode,
+    currentUser, users, quickModalAction, clearQuickModal, settings, updateSettings, isPrivacyMode,
     attendanceRecords, allStudentScores, selectedTrackId, selectedDate, setSelectedDate
   } = useApp();
 
@@ -226,30 +233,91 @@ export const ChallengesView: React.FC = () => {
     [settings?.mishkatBatches]
   );
 
-  const activeStudents = React.useMemo(() => {
-    const filtered = students.filter(s => {
-      if (!studentBelongsToTrack(s, circles, activeTrackId)) return false;
+  const selectedHijriMonthKey = React.useMemo(() => {
+    try {
+      const p = getHijriParts(challengeDate || getTodayISO());
+      return `${p.year}-${String(p.month).padStart(2, '0')}`;
+    } catch {
+      const p = getHijriParts(getTodayISO());
+      return `${p.year}-${String(p.month).padStart(2, '0')}`;
+    }
+  }, [challengeDate]);
 
-      if (!isViewingArchivedChallenge) {
-        return isMishkatMode
-          ? !isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)
-          : !isStudentEffectivelyArchived(s, circles, tracks);
+  const trackCircles = React.useMemo(() => {
+    const trackById = new Map(tracks.map(t => [t.id, t]));
+    return (circles || []).filter(c => {
+      if (!isActiveNonArchivedCircle(c, mishkatArchivedBatchIds)) return false;
+      const parentTrack = c.trackId ? trackById.get(c.trackId) : undefined;
+      if (parentTrack?.isArchived) return false;
+
+      if (isMishkatMode) {
+        if (parentTrack && isSaqaaTrack(parentTrack)) return false;
+        return isStrictMishkatTrackId(c.trackId, tracks) || c.trackId === activeTrackId;
       }
-      const isArchivedSt = isStudentEffectivelyArchived(s, circles, tracks);
-      // عند استعراض تحدٍ مؤرشف سابق، نظهر الطالبات النشطات أو اللاتي لديهن نقاط مرصودة في هذا التحدي
-      const hasSubmissionInChallenge = studentChallengeSubmissions.some(
-        sub => sub.challengeId === currentChallenge?.id && sub.studentId === s.id
-      );
-      return !isArchivedSt || hasSubmissionInChallenge;
-    });
-    return !isViewingArchivedChallenge ? deduplicateStudentsByName(filtered) : filtered;
-  }, [students, circles, tracks, activeTrackId, isViewingArchivedChallenge, studentChallengeSubmissions, currentChallenge?.id, isMishkatMode, settings?.mishkatBatches]);
 
-  const trackCircles = circles.filter(
-    c =>
-      (isViewingArchivedChallenge ? true : !c.isArchived && !(isMishkatMode && c.batchId && mishkatArchivedBatchIds.has(c.batchId))) &&
-      (!selectedTrackId || selectedTrackId === 'all' || c.trackId === selectedTrackId)
+      if (isSaqaaMode) {
+        if (parentTrack && isMishkatTrack(parentTrack)) return false;
+        return c.trackId === activeTrackId;
+      }
+
+      return !activeTrackId || c.trackId === activeTrackId;
+    });
+  }, [circles, tracks, mishkatArchivedBatchIds, isMishkatMode, isSaqaaMode, activeTrackId]);
+
+  const activeCircleIds = React.useMemo(
+    () => new Set(trackCircles.map(c => c.id)),
+    [trackCircles]
   );
+
+  const activeStudents = React.useMemo(() => {
+    const trackById = new Map(tracks.map(t => [t.id, t]));
+    const filtered = (students || []).filter(s => {
+      if (!s) return false;
+      // 1. Strict track isolation
+      if (!studentBelongsToTrack(s, circles, activeTrackId)) return false;
+      const resolvedTid = resolveStudentTrackId(s, circles);
+      const stTrack = resolvedTid ? trackById.get(resolvedTid) : undefined;
+      if (isMishkatMode) {
+        if (stTrack && isSaqaaTrack(stTrack)) return false;
+        if (!isStrictMishkatTrackId(resolvedTid, tracks) && resolvedTid !== activeTrackId) {
+          return false;
+        }
+      } else if (isSaqaaMode) {
+        if (stTrack && isMishkatTrack(stTrack)) return false;
+      }
+
+      // 2. Must belong to an active (non-archived) circle in the active track
+      if (!s.circleId || !activeCircleIds.has(s.circleId)) return false;
+
+      // 3. Strictly active student only (exclude archived, suspended, dropped, transferred, inactive)
+      if (s.status !== 'active') return false;
+      if (s.archived === true) return false;
+      if (typeof s.archivedAt === 'string' ? s.archivedAt.trim().length > 0 : Boolean(s.archivedAt)) {
+        return false;
+      }
+      if (isMishkatMode && isMishkatBatchArchivedStudent(s, circles, tracks, settings?.mishkatBatches)) {
+        return false;
+      }
+      if (isStudentEffectivelyArchived(s, circles, tracks)) return false;
+
+      // 4. Enrolled on or before the selected Hijri month
+      if (!isStudentEnrolledInMonth(s, selectedHijriMonthKey)) return false;
+
+      return true;
+    });
+    return deduplicateStudentsByName(filtered);
+  }, [
+    students,
+    circles,
+    tracks,
+    activeTrackId,
+    activeCircleIds,
+    selectedHijriMonthKey,
+    isMishkatMode,
+    isSaqaaMode,
+    settings?.mishkatBatches
+  ]);
+
   const effectiveCircleFilter = earlyCircleFilter !== 'all' && trackCircles.some(c => c.id === earlyCircleFilter)
     ? earlyCircleFilter
     : 'all';
@@ -381,8 +449,19 @@ export const ChallengesView: React.FC = () => {
   const handleSaveChallenge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!challengeForm.title.trim()) return;
+    const tasksSum = (challengeForm.tasks || []).reduce(
+      (sum, t) => sum + Math.max(0, Number(t.maxPoints ?? 0)),
+      0
+    );
+    const isThu = challengeForm.type === 'thursday_challenge';
+    const computedMax = tasksSum > 0 ? (isThu ? Math.min(60, tasksSum) : tasksSum) : (isThu ? Math.min(60, challengeForm.maxTotalPoints || 10) : challengeForm.maxTotalPoints || 10);
+    const earlyTask = (challengeForm.tasks || []).find(t =>
+      String(t.name || '').includes('تحضير مبكر') || String(t.name || '').includes('التحضير المبكر')
+    );
     const payload = {
       ...challengeForm,
+      maxTotalPoints: computedMax,
+      ...(earlyTask ? { earlyPrepPoints: Number(earlyTask.maxPoints ?? challengeForm.earlyPrepPoints) } : {}),
       targetGroupNames: challengeForm.type === 'group_competitive' ? challengeForm.targetGroupNames : []
     };
     if (editingChallenge) {
@@ -503,7 +582,8 @@ export const ChallengesView: React.FC = () => {
       };
     });
 
-    const finalTotal = isNotCompleted ? 0 : Math.min(currentChallenge.maxTotalPoints || 10, tasksSum);
+    const effectiveCap = getChallengeEffectiveCap(currentChallenge);
+    const finalTotal = isNotCompleted ? 0 : Math.min(effectiveCap, tasksSum);
 
     await saveChallengeSubmission({
       challengeId: currentChallenge.id,
@@ -633,7 +713,7 @@ export const ChallengesView: React.FC = () => {
         </div>
       </div>
 
-      {/* تحدي رفيقتا الأُنس — خاص بمسار مشكاة الغيم */}
+      {/* تحدي رفيقتا الأُنس — خاص بمسار مشكاة الغيم (مصدر بيانات موحّد مع تحديات الخميس) */}
       {isMishkatMode && activeTab === 'rafiqat' && (
         <RafiqatAlUnsModule
           trackId={activeTrackId || selectedTrackObj?.id || 't-1'}
@@ -641,7 +721,15 @@ export const ChallengesView: React.FC = () => {
           tracks={tracks}
           allStudents={students}
           circles={circles}
+          staffUsers={users}
           attendanceRecords={attendanceRecords || []}
+          challenges={activeChallenges}
+          selectedChallengeId={selectedChallengeId}
+          onSelectChallenge={setSelectedChallengeId}
+          studentChallengeSubmissions={studentChallengeSubmissions || []}
+          onCreateChallenge={createChallenge}
+          onUpdateChallenge={updateChallenge}
+          onSaveChallengeSubmission={saveChallengeSubmission}
           settings={settings}
           defaultDate={challengeDate}
           isPrivacyMode={isPrivacyMode}
@@ -1308,10 +1396,13 @@ export const ChallengesView: React.FC = () => {
                                     notes: prevEval?.notes || ''
                                   },
                                   totalPointsEarned: isChallengeNotCompleted
-                                    ? Math.min(currentChallenge.maxTotalPoints || 10, tasksPoints)
-                                    : (sub?.totalPointsEarned
-                                        ? (nextCompleted ? Math.max(sub.totalPointsEarned, earlyPts + 6) : earlyPts)
-                                        : Math.min(currentChallenge.maxTotalPoints || 10, earlyPts + tasksPoints))
+                                    ? Math.min(getChallengeEffectiveCap(currentChallenge), tasksPoints)
+                                    : (nextCompleted
+                                        ? Math.min(
+                                            getChallengeEffectiveCap(currentChallenge),
+                                            tasksPoints > 0 ? tasksPoints : Math.max(sub?.totalPointsEarned || 0, earlyPts + 6)
+                                          )
+                                        : earlyPts)
                                 });
                               }}
                               title={
@@ -1473,9 +1564,7 @@ export const ChallengesView: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {activeStudents.filter(s => s.partnerStudentId).map(student => {
-              const partner = activeTrackId
-                ? activeStudents.find(s => s.id === student.partnerStudentId)
-                : students.find(s => s.id === student.partnerStudentId);
+              const partner = activeStudents.find(s => s.id === student.partnerStudentId);
               const sub = studentChallengeSubmissions.find(
                 c => c.challengeId === currentChallenge?.id && c.studentId === student.id
               );
@@ -1850,8 +1939,17 @@ export const ChallengesView: React.FC = () => {
                         type="button"
                         onClick={async () => {
                           if (!currentChallenge) return;
+                          const tasksSum = editableTasks.reduce(
+                            (sum, t) => sum + Math.max(0, Number(t.maxPoints ?? 0)),
+                            0
+                          );
+                          const isThu = currentChallenge.type === 'thursday_challenge';
+                          const nextMax = tasksSum > 0
+                            ? (isThu ? Math.min(60, tasksSum) : tasksSum)
+                            : currentChallenge.maxTotalPoints;
                           await updateChallenge(currentChallenge.id, {
-                            tasks: editableTasks
+                            tasks: editableTasks,
+                            maxTotalPoints: nextMax
                           });
                           setIsEditingEvalTasks(false);
                         }}
